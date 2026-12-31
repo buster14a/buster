@@ -6,10 +6,14 @@
 // wf_cli_take reads one argument, and the operand of an option that has one. Each option is supported, ignored or
 // rejected:
 //  - supported: -c, -o, -I, -D, -U, -include, -iquote, -isystem, -idirafter (joined and separate), -nostdinc,
-//    -pthread (_REENTRANT), -std= (C99, C11 and C17 values), -ffreestanding, -mcx16, -mno-cx16,
+//    -pthread (_REENTRANT), -ansi and -std= (C90, 1995 amendment, C99, C11, C17/C18 and C23 ISO/GNU aliases),
+//    -ffreestanding, -fhosted, -mcx16, -mno-cx16,
 //    -march=x86-64/x86-64-v2/v3/v4/znver5/native (for 16-byte __sync_* and __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16),
 //    -x c, the depfile options -MD, -MMD, -MF, -MT, -MQ and -MP (wf_cli_write_depfile), and the batch manifest
 //    @FILE, --manifest FILE, --manifest-report FILE (compiler/cli_manifest.c);
+//  - scoped pedantic diagnostics (#6493): -pedantic (warn while keeping outputs) and -pedantic-errors (error and
+//    remove stale outputs), currently wired only for sizeof(void) and sizeof on expressions of void type; other
+//    GNU extensions are not wired yet;
 //  - ignored, because this compiler's object does not depend on them: wf_cli_ignored_exact and
 //    wf_cli_ignored_prefix (-O0..3/s/z/g, -g*, -W*, -mtune=, and the -f flags listed there);
 //  - rejected with a diagnostic naming the option: every other one, -E, -S, -M, -m32 and -funsigned-char among them.
@@ -27,8 +31,8 @@
 #define BUSTER_WF_CLI_MAX_UNDEFS 64u
 #define BUSTER_WF_CLI_MAX_INCLUDES 16u
 #define BUSTER_WF_CLI_MAX_TARGETS 16u
-// -std=, -ffreestanding and -pthread each add one definition ahead of the -D ones.
-#define BUSTER_WF_CLI_IMPLIED_DEFINES 3u
+// -ffreestanding and -pthread each add one definition ahead of the -D ones.
+#define BUSTER_WF_CLI_IMPLIED_DEFINES 2u
 #define BUSTER_WF_CLI_DIR_QUOTE 0u
 #define BUSTER_WF_CLI_DIR_ANGLE 1u
 #define BUSTER_WF_CLI_DIR_SYSTEM 2u
@@ -51,7 +55,6 @@ struct WfCli
     const char* out_path;
     const char* manifest_path;
     const char* manifest_report_path;
-    const char* std_define;
     const char* dep_path;
     uint32_t dir_count;
     uint32_t define_count;
@@ -64,6 +67,8 @@ struct WfCli
     bool no_library_dirs;
     bool no_exceptions;
     bool no_rtti;
+#else
+    uint8_t c_std; // WfCStd
 #endif
     bool strict_ansi;
     uint8_t allowed_conversions; // BUSTER_WF_ALLOW_*
@@ -76,6 +81,7 @@ struct WfCli
     bool dep_write;
     bool dep_user_only;
     bool dep_phony;
+    uint8_t diag_pedantic;
     uint8_t dir_kinds[BUSTER_WF_MAX_INC_DIRS];
     bool dep_target_quoted[BUSTER_WF_CLI_MAX_TARGETS];
     const char* dep_targets[BUSTER_WF_CLI_MAX_TARGETS];
@@ -94,8 +100,6 @@ static const char* const wf_cli_ignored_exact[] = {
     "-c",
     "-pipe",
     "-w",
-    "-pedantic",
-    "-pedantic-errors",
     "-Qunused-arguments",
     "-O",
     "-O0",
@@ -210,31 +214,57 @@ typedef struct WfCliStd WfCliStd;
 struct WfCliStd
 {
     const char* name;
-    const char* define;
+    uint8_t c_std;
     bool strict;
 };
 
 #if !BUSTER_WF_CXX // C++'s are cxx_dialect_names
-// -std= values the engine compiles: C17 as it is, C11 and C99 with their __STDC_VERSION__ (clang 23's values).
+// -std= values the engine accepts (documented ISO and GNU aliases from C90 through C23; experimental C2Y stays rejected).
 static const WfCliStd wf_cli_stds[] = {
-    { "c17", NULL, true },
-    { "c18", NULL, true },
-    { "iso9899:2017", NULL, true },
-    { "iso9899:2018", NULL, true },
-    { "gnu17", NULL, false },
-    { "gnu18", NULL, false },
-    { "c11", "__STDC_VERSION__=201112L", true },
-    { "c1x", "__STDC_VERSION__=201112L", true },
-    { "iso9899:2011", "__STDC_VERSION__=201112L", true },
-    { "gnu11", "__STDC_VERSION__=201112L", false },
-    { "gnu1x", "__STDC_VERSION__=201112L", false },
-    { "c99", "__STDC_VERSION__=199901L", true },
-    { "c9x", "__STDC_VERSION__=199901L", true },
-    { "iso9899:1999", "__STDC_VERSION__=199901L", true },
-    { "iso9899:199x", "__STDC_VERSION__=199901L", true },
-    { "gnu99", "__STDC_VERSION__=199901L", false },
-    { "gnu9x", "__STDC_VERSION__=199901L", false },
+    { "c89", WF_C_STD_90, true },
+    { "c90", WF_C_STD_90, true },
+    { "iso9899:1990", WF_C_STD_90, true },
+    { "gnu89", WF_C_STD_90, false },
+    { "gnu90", WF_C_STD_90, false },
+    { "iso9899:199409", WF_C_STD_95, true },
+    { "c99", WF_C_STD_99, true },
+    { "c9x", WF_C_STD_99, true },
+    { "iso9899:1999", WF_C_STD_99, true },
+    { "iso9899:199x", WF_C_STD_99, true },
+    { "gnu99", WF_C_STD_99, false },
+    { "gnu9x", WF_C_STD_99, false },
+    { "c11", WF_C_STD_11, true },
+    { "c1x", WF_C_STD_11, true },
+    { "iso9899:2011", WF_C_STD_11, true },
+    { "gnu11", WF_C_STD_11, false },
+    { "gnu1x", WF_C_STD_11, false },
+    { "c17", WF_C_STD_17, true },
+    { "c18", WF_C_STD_17, true },
+    { "iso9899:2017", WF_C_STD_17, true },
+    { "iso9899:2018", WF_C_STD_17, true },
+    { "gnu17", WF_C_STD_17, false },
+    { "gnu18", WF_C_STD_17, false },
+    { "c23", WF_C_STD_23, true },
+    { "c2x", WF_C_STD_23, true },
+    { "iso9899:2024", WF_C_STD_23, true },
+    { "gnu23", WF_C_STD_23, false },
+    { "gnu2x", WF_C_STD_23, false },
 };
+
+BUSTER_WF_COLD static bool wf_cli_lookup_std(const char* value, uint8_t* out_std, bool* out_strict)
+{
+    bool found = false;
+    for (uint32_t i = 0u; !found && i < (uint32_t)(sizeof(wf_cli_stds) / sizeof(wf_cli_stds[0])); i += 1u)
+    {
+        if (strcmp(value, wf_cli_stds[i].name) == 0)
+        {
+            *out_std = wf_cli_stds[i].c_std;
+            *out_strict = wf_cli_stds[i].strict;
+            found = true;
+        }
+    }
+    return found;
+}
 #endif
 
 BUSTER_WF_COLD static bool wf_cli_host_has_cx16_cold(void)
@@ -389,15 +419,7 @@ BUSTER_WF_COLD static void wf_cli_std(WfCli* cli, const char* a)
         }
     }
 #else
-    for (uint32_t i = 0u; !found && i < (uint32_t)(sizeof(wf_cli_stds) / sizeof(wf_cli_stds[0])); i += 1u)
-    {
-        if (strcmp(value, wf_cli_stds[i].name) == 0)
-        {
-            cli->std_define = wf_cli_stds[i].define;
-            cli->strict_ansi = wf_cli_stds[i].strict;
-            found = true;
-        }
-    }
+    found = wf_cli_lookup_std(value, &cli->c_std, &cli->strict_ansi);
 #endif
     if (!found)
     {
@@ -590,7 +612,7 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
             }
             else
             {
-                wf_cli_error(cli, "too many -D definitions (253 at most), at", a);
+                wf_cli_error(cli, "too many -D definitions (254 at most), at", a);
             }
         }
     }
@@ -674,6 +696,17 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     {
         cli->nostdinc = true;
     }
+    else if (wf_cli_is(a, "-pedantic"))
+    {
+        if (cli->diag_pedantic == WF_DIAG_PEDANTIC_NONE)
+        {
+            cli->diag_pedantic = WF_DIAG_PEDANTIC_WARN;
+        }
+    }
+    else if (wf_cli_is(a, "-pedantic-errors"))
+    {
+        cli->diag_pedantic = WF_DIAG_PEDANTIC_ERROR;
+    }
     else if (wf_cli_is(a, "-ffreestanding") || wf_cli_is(a, "-fhosted"))
     {
         cli->freestanding = a[2] == 'f';
@@ -740,6 +773,13 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
             cli->error_count += 1u;
         }
     }
+#if !BUSTER_WF_CXX
+    else if (strcmp(a, "-ansi") == 0)
+    {
+        cli->c_std = WF_C_STD_90;
+        cli->strict_ansi = true;
+    }
+#endif
     else if (wf_cli_starts_with(a, "-std="))
     {
         wf_cli_std(cli, a);
@@ -829,6 +869,8 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
     eng->cxx.no_library_dirs = cli->no_library_dirs;
     eng->cxx.no_exceptions = cli->no_exceptions;
     eng->cxx.no_rtti = cli->no_rtti;
+#else
+    eng->pp_c_std = wf_c_std_effective(cli->c_std);
 #endif
     uint32_t dir_count = 0u;
     for (uint32_t kind = 0u; kind < BUSTER_WF_CLI_DIR_KINDS; kind += 1u)
@@ -854,11 +896,6 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
     }
     // The implied definitions come first, so that a -D or -U on the command line overrides them.
     uint32_t define_count = 0u;
-    if (cli->std_define != NULL)
-    {
-        eng->cli_defines[define_count] = cli->std_define;
-        define_count += 1u;
-    }
     if (cli->freestanding)
     {
         eng->cli_defines[define_count] = "__STDC_HOSTED__=0";
@@ -885,6 +922,7 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
         eng->cli_includes[i] = cli->includes[i];
     }
     eng->cli_include_count = cli->include_count;
+    eng->diag_pedantic = cli->diag_pedantic;
 }
 
 // A buffered writer for one depfile (#5826): formats into buf and opens the depfile in place on first flush (so a

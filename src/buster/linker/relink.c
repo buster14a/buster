@@ -2852,11 +2852,15 @@ ForeignLinkResult foreign_relink_write(const ForeignLink* converted, const Forei
                     ehdr.e_shoff = shoff;
                     state.failed = fseek(file, 0, SEEK_SET) != 0 || fwrite(&ehdr, 1, sizeof(ehdr), file) != sizeof(ehdr);
                 }
-                state.failed = state.failed || ((fclose(file) != 0));
-                if (!state.failed && state.build_id_merged != UINT32_MAX)
-                {
-                    state.failed = !relink_build_id_fill(build_id, path, file_size, build_id_descriptor, state.build_id_bytes);
-                }
+            }
+            if (file != 0)
+            {
+                const bool close_failed = fclose(file) != 0;
+                state.failed = state.failed || close_failed;
+            }
+            if (!state.failed && state.build_id_merged != UINT32_MAX)
+            {
+                state.failed = !relink_build_id_fill(build_id, path, file_size, build_id_descriptor, state.build_id_bytes);
             }
         }
     }

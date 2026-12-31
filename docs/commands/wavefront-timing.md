@@ -149,7 +149,44 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     `BUSTER_SWEEP_BASE` names another base. All eight corpora at eight pads give 64 cells before retests. Each hold aims
     for 100 s. To decide whether another cell fits, the runner uses that corpus's time per round and allows for all
     25 rounds with the planned copy count. Until the corpus has run once, it uses the longest cell in the hold.
-  - **What counts.** `DIR/manifest` has the corpora, the driver's flag, both revisions and the hashes of `wf_bench`, the drivers
+  - **Comparing two programs or levels (#7190).** Set `BUSTER_SWEEP_BASE_DRIVER` and `BUSTER_SWEEP_DRIVER` (and
+    optionally `BUSTER_SWEEP_BASE_FLAG` and `BUSTER_SWEEP_FLAG`) to give each side its own program, optimization level,
+    timed command and hot-function list; without these variables everything stays as before. One revision is allowed
+    when the two sides differ in program or optimization level (`BUSTER_SWEEP_BASE=HEAD` or a commit SHA), and still
+    refused when both sides have the same program and level. To time `buster-cc` against `buster-opt -O0` at one
+    revision on `sqlite3,shell` at all eight pads:
+
+    ```sh
+    BUSTER_SWEEP_BASE=HEAD BUSTER_SWEEP_BASE_DRIVER=buster-cc BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_FLAG=-O0 \
+      build/wf_bench --sweep build build/sweep-cc-vs-opt0 /tmp/wf-inputs
+    build/wf_bench --sweep send build/sweep-cc-vs-opt0 OWNER TITLE LINK
+    build/wf_bench --sweep report build/sweep-cc-vs-opt0
+    ```
+
+    When `buster-cc` is paired with `buster-opt -O0` and `BUSTER_SWEEP_BASE_FLAG` is unset, `buster-cc` also receives
+    `-O0` so both sides run identical arguments. Whenever paired arms in `--corpora` or `--sweep` differ in argument
+    count, argument length or executable path length (for instance `BUSTER_SWEEP_BASE_FLAG=-` with
+    `BUSTER_SWEEP_FLAG=-O0`), `wf_bench` adds non-colliding `BUSTER_SWEEP_PAD_*` environment variables (chunked below
+    Linux's per-string `execve` limit) so every arm starts with the same initial stack footprint (`argc + envc` pointers
+    and `exec_path + argv + envp` string bytes, #445). Equal-argument sweeps and standalone `--pair` invocations keep
+    their environment unchanged. The manifest begins with
+    `sweep-v2` naming both sides' drivers and flags (ordinary PR sweeps keep the 4-word manifest, and `report` reads
+    legacy directories byte for byte as before). Before cell 1, each side's binaries are checked independently against
+    that side's program and timed level: `buster-opt -O0` must emit `-O0` code under its exact timed arguments and
+    optimized code (matching `--opt-list`) when `-O2` is appended, telling it apart from `buster-cc`; a mismatch names
+    the offending side (`base` or `head`) and runs zero cells. When the programs differ, placements are checked for
+    eight distinct page offsets per hot function on each side independently with that side's hot list, with no
+    cross-program comparison.
+
+    **What a two-program or two-level sweep does not establish.** Its report names both programs and levels and marks
+    the run diagnostic only; it emits no `evidence result speed` lines, so neither `receipt` nor the merge queue accepts
+    it as pull-request speed evidence. It does not clear a pull request's 1% gate for `buster-cc` or `buster-opt -O2`,
+    nor does it prove object equivalence or generated-program runtime quality (compare objects separately and use the
+    runtime benchmarks for generated code). Because differing programs have different layouts and are not aligned to
+    each other at individual pads, no single pad isolates the code difference from code placement (read all eight pads
+    together). Finally, wall-time ratios do not separate front-end work, page faults, link flags or layout; use
+    `--perf-stages` or `wf_memtrace` to attribute a difference.
+  - **What counts.** `DIR/manifest` has the corpora, the driver's flag (or a `sweep-v2` header naming both sides), both revisions and the hashes of `wf_bench`, the drivers
     and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
     count only with every run of every recorded round once, in order. Use the current `wf_bench` for `report`. It checks
     the receipt's `rounds=` against the samples and recomputes both bounds for short runs. Earlier 25-round receipts
@@ -158,6 +195,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     both the sample count (`8 * copies * rounds`) and the medians. A retry has its own count. Historical `wall.c`,
     `split.c` and `cold.c` scripts with a fixed 25 belong with their original records. Each hold first pins itself
     to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
+    Then each side's driver shows that it is the one of this sweep (#7174, #7190). All are called `buster-cc` there, and the timed copies have
+    names of their own, `wf_bench-…`. So it is a copy with such a name that is asked, and first with the arguments of the
+    timing, on a small unit. A `buster-cc` makes `-O0`'s code of it, under `-O2` as well. A `buster-opt` at `-O2` optimizes it, and with
+    `--opt-list` it says so of the same object; at `-O0` it makes `-O0`'s code under its timed arguments and optimized code (matching `--opt-list`) when `-O2` is appended. A `buster-cxx` takes a good unit and refuses a broken one. A build that is
+    something else names the offending side, ends the hold before its first cell, and already ends `--sweep build` where the CPU runs the drivers. The
+    copies are removed, and the timed ones are new files. A new way to choose the compiler or its mode needs its question in
+    `wfs_asks`.
     Each timed cell also rechecks the selected corpus before taking any samples. SHA-256 of the files and
     descriptor uses the same implementation as `fetch-suite` on x86-64 with SHA, SSSE3 and SSE4.1, and
     the portable object-record implementation elsewhere. No digest is cached across cells.
@@ -170,8 +214,8 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   can
   still build an old revision and a new one. They compile each side from its own tree's description, so a change to how the
   programs are built can break them without anybody noticing. It builds `buster-cc` and `buster-opt` at two pads and
-  `buster-ld` at its four places, of `REV` (`HEAD`) and of each revision that the file names, checks the places and times
-  nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
+  `buster-ld` at its four places, of `REV` (`HEAD`) and of each revision that the file names, asks the drivers what they are
+  as a sweep does, checks the places and times nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
   of [the restructuring](../structure.md) that changes how a revision is built adds the last one before it.
 - **`wf_bench --corpora`** (`src/buster/tools/dev/bench_corpora.c`) runs it once for each of the seven pinned corpora,
   as
@@ -184,16 +228,23 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (17 cases).
+    `--pair`'s split by state (2 cases), arm limit (2 cases), stack equalization (6 cases), M0 output/cycle/CI
+    controls (6 cases) and `--both-orders` (26 numeric oracle rows, 8x1024 capacity, literal live run-order +
+    live-vs-readback equality, positive control + 31 pre-spawn refusals, 35 corrupt/mismatched raw refusals),
+    `--copies` (5 cases) and `--check-placements` (18 cases).
   - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
     `wf_handle_directive` and `wf_warp_inactive_if`, each have pairwise distinct `addr & 0xfff` across an arm's
-    binaries, and so must B1's `wf_opt_ssa_finalize` where they have it: `buster-opt` does. Where none does, the last line
-    says that B1's code is unchecked, and a `--sweep` of `buster-opt` ends. With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
+    binaries. In `buster-opt` the first two are wrappers of 84 and 35 bytes, and its list has the walks behind them instead:
+    `wf_eval_expr_base` and `wf_lower_function_body_base` for `-O0`'s code, B1's `wf_sink_walk_expr` and
+    `wf_sink_walk_body`, and `wf_opt_ssa_finalize` for the rest of B1 (#7174). One program with any function that only
+    `buster-opt` has makes all of them a `buster-opt`, so one that has lost a name is refused. If none has such a function, the
+    last line says that a `buster-opt`'s walks would be unchecked, and a `--sweep` of `buster-opt` ends.
+    With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
     must also have the same `addr & 0xfff` in both arms at each pad (#5237). It names every collision and mismatch.
     `--line-places N` in front of the binaries also asks for `N` different places of each in its 64-byte line, and `--linker`
-    reads the hot functions of `buster-ld` instead. All three lists are in `src/buster/tools/dev/hot_functions.h`.
+    reads the hot functions of `buster-ld` instead. All lists are in `src/buster/tools/dev/hot_functions.h`.
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
   - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. It takes 1 to 8 arms; more exit 2
@@ -253,9 +304,91 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
         physical page-cache placement variance across copies) and `round-trim R [lo, hi]` — 20%
         trimmed mean of paired-round log-ratios of round copy geometric means (capturing
         round-to-round variance). `--copies 1` prints `round-trim` only.
-      - The `#6180` M0–M5 gate uses fixed-round `--pair --core-cycles --out-state` and checks the
-        upper 95% bound of `paired-trim` (single-file) or both `copy-gmean` and `round-trim`
-        (multi-copy) on wall time and whole-core cycles.
+      - Ordinary `--pair --core-cycles --out-state` continues to print `paired-trim` (single-file) or
+        `copy-gmean` + `round-trim` (multi-copy). For `#6180`'s `-g` gate, use `--both-orders` below so slot
+        order bias cancels and both intervals judge one combined B/A ratio.
+  - **Both-orders four-arm comparisons (`--pair --both-orders`, `#7191`).**
+    - **Arms and pre-spawn refusals.** Opt-in `--both-orders` requires `--pair`, `--repeat 2`, `--copies N` in
+      `2..8` (sets of 4 fresh files, at most 32 files), `--reps R` in `2..1024` (full 1,024-round x 8-set capacity
+      without truncation; 25 rounds x 8 sets = 3,200 counted-round compiles, one short 9700X hold per output state),
+      and exactly four arms with canonical names and positions `A1 B1 B2 A2`. `A1` and `A2` must run one identical
+      original full command and `B1` and `B2` the other identical original full command (all four may run the plain
+      command for controls), compared before resolving `{out}` or creating copies. Wrong arm count, wrong/swapped/
+      repeated arm names (even when all four commands are identical), leading/trailing/empty `:::` delimiters,
+      unequal `A1`/`A2` or `B1`/`B2` commands, `--repeat != 2`, malformed/overflowing/out-of-range `--copies` or
+      `--reps`, or `--sweep-receipt` exit 2 before touching outputs, opening `--raw`, creating copies or spawning
+      any process. Pass `--equalize-stack` whenever `B1`/`B2` and `A1`/`A2` differ in command-line or path length
+      (such as adding `-g`, `#445`).
+    - **Orders.** After one untimed `first` run of each of the `4N` files and one uncounted `warmup` round (`round=0`,
+      `F` then `R`), each counted round `r = 0..R-1` (raw rounds `1..R`) visits every set `i = 0..N-1` in increasing
+      order, running `F` then `R` for even `r` (odd raw rounds) and `R` then `F` for odd `r` (even raw rounds) over
+      the same four files of set `i`:
+      - `F` (`order=F`): `A1 A1 B1 B1 B2 B2 A2 A2`
+      - `R` (`order=R`): `B2 B2 A2 A2 A1 A1 B1 B1`
+      Only the second run of each pair (`state=self`) counts; every first repeat (`state=other`) follows a different
+      file, so nothing follows itself by accident.
+    - **One combined B/A comparison per metric (6 decimals).** No per-B-arm ratio against `A1` is printed. From
+      counted second runs only, `y(o, i, r) = (ln B1 + ln B2 - ln A1 - ln A2) / 2`:
+      - `between-files R [lo, hi]`: median over the `R` rounds on the original scale for each `(order, set, file)`,
+        apply `y` to each set's four medians, average equally over `F` and `R` to get `z_i`, and take Student-$t$
+        over the `N` sets (`df = N - 1`, never counting files or rounds as sets).
+      - `between-rounds R [lo, hi]`: mean `d_r` of `y` over all `N` sets and both orders in each round, then 20%
+        trimmed mean with Winsorized variance and Student-$t$ (`k = floor(R/5)`, `df = R - 2k - 1`).
+      Both live output and `--read-raw` print six decimal places (`%.6f`) for every point estimate and bound (the
+      two centres can differ) for wall time and, with `--core-cycles`, for whole-core cycles.
+    - **Unchanged `-g` bounds, plain controls, and 9700X locking.** `#6180`'s `-g` gate keeps the same limits on
+      cold `sqlite3.c`: the upper 95% CI of **both** `between-files` and `between-rounds` in **both** wall time and
+      whole-core cycles must be **<= 1.10 over an existing object (`--out-state existing`) and <= 1.11 into a new
+      object (`--out-state new`)**. Run plain controls with the plain program in all four arms for both output
+      states: both intervals in both metrics must hold `1.00` and stay within half a point each way; if either
+      control misses `1.00` or is wider than half a point each way, repeat the run with a new unique `--raw` filename
+      (never overwrite previous attempts) and retain all attempts. Run every actual 9700X measurement through
+      `~/buster-fast-bench/exclusive.sh` (`EXCLUSIVE_OWNER`, `EXCLUSIVE_TITLE`, `EXCLUSIVE_LINK`) per `AGENTS.md`,
+      one short hold per output state. The `-g` command below is for a build supporting real debug info (`#7191`
+      itself runs plain-only controls today; `#6915` is held separately with no run).
+    - **Raw format and strict readback (`--read-raw FILE`).** Every raw line is newline-terminated with no embedded
+      NUL bytes:
+      - Header (1 line): `both-orders sets=N rounds=R repeat=2 core_cycles=0|1 a1=A1 b1=B1 b2=B2 a2=A2`
+      - Initial untimed runs (`4N` lines): `first order=initial set=S arm=A label=L wall_ns=... faults=... rss_kb=...`
+      - Warm-up (`16N` lines, `round=0`) and counted rounds (`16NR` lines, `round=1..R`):
+        `warmup|sample round=R order=F|R set=S slot=K arm=A label=L prev_set=PS prev_arm=PA prev=PL state=self|other wall_ns=... faults=... rss_kb=...`
+      - When `core_cycles=1`, every `first`, `warmup` and `sample` line appends `cycles=... cycles_u=... cycles_k=...`
+        with `cycles > 0` and `cycles_u + cycles_k == cycles`.
+      - Closing footer (1 line, followed immediately by EOF):
+        `both-orders-end sets=N rounds=R warmup=W samples=M`
+      `--read-raw FILE` validates every line strictly without spawning processes or pinning CPUs, rejecting
+      mislabeled headers or lines (even if `label=`/`prev=` agree with a wrong mapping), missing, duplicated or
+      misplaced samples, single-order rounds, non-newline-terminated lines/footers, embedded NUL or hidden bytes,
+      short/truncated rows, invalid state/order/values/cycles, and incomplete or missing final rounds (exit 1).
+
+  ```sh
+  # -g vs plain on a build supporting real debug info (plain-only today for #7191; #6915 held separately with no run).
+  # Use --equalize-stack because -g changes command length (#445). Run separate holds for --out-state existing and new,
+  # with unique --raw filenames per state and retry (e.g. g-existing-try1.raw, g-new-try1.raw, *-try2.raw):
+  EXCLUSIVE_OWNER=session-id EXCLUSIVE_TITLE="buster #6180 -g existing" EXCLUSIVE_LINK=https://github.com/buster14a/buster/issues/6180 \
+    ~/buster-fast-bench/exclusive.sh \
+    build/wf_bench --cpu 2 --reps 25 --copies 8 --copy-dir /dev/shm --bytes 9507037 --core-cycles --equalize-stack \
+      --out-state existing --raw /dev/shm/g-existing-try1.raw --pair --both-orders -- \
+      A1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+      B1 build/buster-cc -g -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+      B2 build/buster-cc -g -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+      A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
+
+  # Plain control (all four arms plain; run separate holds for --out-state existing and --out-state new with unique raw names):
+  EXCLUSIVE_OWNER=session-id EXCLUSIVE_TITLE="buster #7191 control existing" EXCLUSIVE_LINK=https://github.com/buster14a/buster/issues/7191 \
+    ~/buster-fast-bench/exclusive.sh \
+    build/wf_bench --cpu 2 --reps 25 --copies 8 --copy-dir /dev/shm --bytes 9507037 --core-cycles \
+      --out-state existing --raw /dev/shm/control-existing-try1.raw --pair --both-orders -- \
+      A1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+      B1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+      B2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+      A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
+
+  # Strict readback and validation — run locally on copied samples (not on benchpress outside exclusive.sh):
+  build/wf_bench --pair --both-orders --read-raw /path/to/copied/control-existing-try1.raw --copies 8 --reps 25 --core-cycles --bytes 9507037
+  ```
+
+  Ordinary fixed-order `--pair` remains unchanged outside `--both-orders`:
 
   ```sh
   build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
@@ -343,7 +476,7 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
 
   In `buster-opt`, B1's code (`.text.wf_opt_b1`, `.text.wf_opt_ssa`) comes after the hot sections. So `wf_pad.o`
   alone never moves it within its page, and two pads can leave it at one place in its cache line, as 0 and 528 do at
-  `c1bdd07`. `--check-placements` compares its `wf_opt_ssa_finalize` too.
+  `c1bdd07`. `--check-placements` compares its two walks and `wf_opt_ssa_finalize` too.
 
   In `buster-cxx` two hot functions are marked cold, since C seldom runs them. They stand in `.text.unlikely`, in
   front of everything that `wf_pad.o` moves. So `--sweep` pads that section there, and all behind it moves along.

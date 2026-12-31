@@ -26,6 +26,7 @@
 #include <buster/compiler/opt/verify.c>
 #include <buster/compiler/opt/b2_verify.c>
 #include <buster/compiler/opt/period.c>
+#include <buster/compiler/opt/gang.c>
 
 #define BUSTER_WF_OPT_CG_OPS (UINT32_C(1) << 20)
 
@@ -48,7 +49,7 @@ struct WfOptCodegen
     WfOptIrArena verify;    // the verifiers' own, with --opt-verify only
     WfOptIrArena inl_arena; // stashed between units for wf_inl_begin
     size_t b2_huge_end;     // bytes from b2.arena.base already advised MADV_HUGEPAGE
-    WfOptHome* homes;       // by IR symbol
+    WfOptHome* homes;       // only for symbols added after import, indexed by IR symbol minus mc.object_end
     uint32_t* placing;      // globals whose relocations are still to be written
     uint32_t* homed;        // the symbols that got a home for the function being appended
     uint32_t homed_count;
@@ -178,7 +179,7 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
             wf_opt_codegen_advise_b2_huge(cg, (size_t)eng->opt->store.tok_longest * 320u);
         }
         cg->b2.isa = cg->isa;
-        cg->home_cap = cg->mod.sym_cap;
+        cg->home_cap = cg->mod.sym_cap - cg->mc.object_end;
         cg->homes = (WfOptHome*)wf_opt_ir_arena_zalloc(&cg->mod.arena, (size_t)cg->home_cap * sizeof(WfOptHome), 64u);
         cg->referred_cap = eng->ident_count + 1u;
         cg->referred = (uint8_t*)wf_opt_ir_arena_zalloc(&cg->mod.arena, cg->referred_cap, 64u);
@@ -188,31 +189,7 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
         cg->mc.referred = cg->referred;
         cg->mc.referred_cap = cg->referred_cap;
     }
-    if (ok)
-    {
-        const uint32_t count = eng->sym_count < cg->mc.objsym_cap ? eng->sym_count : cg->mc.objsym_cap;
-        for (uint32_t si = 1u; si < count; si += 1u)
-        {
-            const uint32_t ir_raw = cg->mc.objsym_to_sym[si];
-            if (ir_raw != 0u && ir_raw - 1u < cg->home_cap)
-            {
-                cg->homes[ir_raw - 1u] = (WfOptHome){ .sym = si };
-            }
-        }
-        const uint32_t whole[3][2] = {
-            { cg->mc.sym_rodata, BUSTER_WF_SH_RODATA },
-            { cg->mc.sym_data_anon, BUSTER_WF_SH_DATA },
-            { cg->mc.sym_bss_anon, BUSTER_WF_SH_BSS },
-        };
-        for (uint32_t k = 0u; k < 3u; k += 1u)
-        {
-            if (whole[k][0] < cg->home_cap)
-            {
-                cg->homes[whole[k][0]] = (WfOptHome){ .sym = UINT32_C(0x80000000) | whole[k][1] };
-            }
-        }
-        cg->ready = true;
-    }
+    cg->ready = ok;
     (void)wf_opt_names_for(eng, names);
     return ok;
 }
@@ -433,7 +410,7 @@ static bool wf_opt_codegen_place(WfEngine* eng, uint32_t section, const uint8_t*
 // An address constant in the global that the module has as OWNER, which has its home: at BYTE_OFF, OFF bytes past symbol SYM.
 static void wf_opt_codegen_data_reloc(WfOptCodegen* cg, WfEngine* eng, uint32_t owner, uint32_t byte_off, uint32_t sym, int32_t off)
 {
-    const WfOptHome home = cg->homes[owner];
+    const WfOptHome home = cg->homes[owner - cg->mc.object_end];
     if ((cg->mod.syms[owner].flags & BUSTER_WF_IR_SYM_TLS) != 0u)
     {
         wf_tls_init_swap_cold(eng); // to .tdata's relocations
@@ -446,9 +423,16 @@ static void wf_opt_codegen_data_reloc(WfOptCodegen* cg, WfEngine* eng, uint32_t 
     }
 }
 
-// The IR symbol's home, which it gets here when it has none: an object symbol of its name, or a place in a section, for
-// it and for every global of the module that its relocations lead to.
-static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t ir_sym)
+// File-scope references go straight back to their original object symbol or section. Only later
+// additions need placement, a record in homes and rollback if a function is refused.
+static inline WfOptHome wf_opt_codegen_known_home(const WfOptCodegen* cg, uint32_t sym)
+{
+    const uint32_t i = sym - cg->mc.object_end;
+    return i < cg->home_cap ? cg->homes[i] : (WfOptHome){ .sym = wf_b1_object_ref(&cg->mc, sym) };
+}
+
+// Give an unplaced symbol a home, and place the globals its relocations lead to.
+static WfOptHome wf_opt_codegen_place_symbol(WfOptCodegen* cg, WfEngine* eng, uint32_t ir_sym)
 {
     WfOptModule* const mod = &cg->mod;
     uint32_t top = 0u;
@@ -457,7 +441,16 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
     bool done = false;
     while (!done && cg->why == NULL)
     {
-        if (next < cg->home_cap && cg->homes[next].sym == BUSTER_WF_OPT_HOME_NONE)
+        const uint32_t slot = next - cg->mc.object_end;
+        if (BUSTER_UNLIKELY(next < cg->mc.object_end))
+        {
+            cg->why = "an imported symbol without an object home";
+        }
+        else if (BUSTER_UNLIKELY(next >= mod->sym_count || slot >= cg->home_cap))
+        {
+            cg->why = "an unknown symbol";
+        }
+        else
         {
             const WfOptSymbol* const s = &mod->syms[next];
             const char* const name = mod->str_pool + s->name_off;
@@ -470,6 +463,10 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
                 {
                     wf_sym_set_type(&eng->syms[home.sym], STT_TLS);
                 }
+            }
+            else if (BUSTER_UNLIKELY(s->kind != WF_IR_SYM_GLOBAL_BSS && (uint64_t)s->data_off + s->data_size > mod->data_used))
+            {
+                cg->why = "a global without an object home or initializer bytes";
             }
             else
             {
@@ -492,8 +489,8 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
                 cg->placing[top] = next;
                 top += s->reloc_count != 0u ? 1u : 0u;
             }
-            cg->homes[next] = home;
-            cg->homed[cg->homed_count] = next;
+            cg->homes[slot] = home;
+            cg->homed[cg->homed_count] = slot;
             cg->homed_count += 1u;
         }
         // Then the next relocation of the last global placed: its target first, when that has no home yet.
@@ -511,7 +508,7 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
             else
             {
                 const WfOptGlobalReloc* const r = &mod->relocs[s->reloc_off + reloc];
-                const WfOptHome to = r->target_sym < cg->home_cap ? cg->homes[r->target_sym] : (WfOptHome){ 0 };
+                const WfOptHome to = wf_opt_codegen_known_home(cg, r->target_sym);
                 if (r->target_sym == BUSTER_WF_IR_SYM_NONE)
                 {
                     uint32_t addr = 0u;
@@ -544,7 +541,7 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
         }
         done = !descends;
     }
-    return ir_sym < cg->home_cap ? cg->homes[ir_sym] : (WfOptHome){ 0 };
+    return wf_opt_codegen_known_home(cg, ir_sym);
 }
 
 // ---------------------------------------------------------------------------
@@ -574,7 +571,11 @@ static WfOptHome wf_opt_codegen_operand(WfOptCodegen* cg, WfEngine* eng, uint32_
     }
     else
     {
-        home = wf_opt_codegen_home(cg, eng, sym);
+        home = wf_opt_codegen_known_home(cg, sym);
+        if (home.sym == BUSTER_WF_OPT_HOME_NONE)
+        {
+            home = wf_opt_codegen_place_symbol(cg, eng, sym);
+        }
     }
     return home;
 }
@@ -600,12 +601,13 @@ static WfObjReloc wf_opt_codegen_reloc(WfOptCodegen* cg, WfEngine* eng, const Wf
     };
 }
 
-// The module's symbols have grown past the tables that have a place for each: makes these as large. False without room.
+// The module's symbols have grown. Extend the tables for the part after the imported symbols.
 BUSTER_WF_COLD
 static bool wf_opt_codegen_grow_homes_cold(WfOptCodegen* cg)
 {
     const uint32_t before = cg->home_cap;
-    uint8_t* const room = wf_opt_mod_carve_cold(&cg->mod, &cg->home_cap, cg->mod.sym_cap, sizeof(WfOptHome) + 2u * sizeof(uint32_t));
+    const uint32_t need = cg->mod.sym_cap - cg->mc.object_end;
+    uint8_t* const room = wf_opt_mod_carve_cold(&cg->mod, &cg->home_cap, need, sizeof(WfOptHome) + 2u * sizeof(uint32_t));
     if (room != NULL)
     {
         WfOptHome* const homes = (WfOptHome*)(void*)room;
@@ -678,7 +680,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
     memcpy(helpers, cg->helpers, sizeof(helpers));
     cg->homed_count = 0u;
     uint32_t consts = 0u;
-    if (BUSTER_UNLIKELY(cg->home_cap < cg->mod.sym_cap) && !wf_opt_codegen_grow_homes_cold(cg))
+    if (BUSTER_UNLIKELY(cg->home_cap < cg->mod.sym_cap - cg->mc.object_end) && !wf_opt_codegen_grow_homes_cold(cg))
     {
         cg->why = "no memory for the places of the module's symbols";
         cg->lacks_memory = true;
@@ -805,7 +807,7 @@ struct WfOptReader
 // it, so that both drivers say the same. An error in a caller comes first, as in buster-cc, which reads callers before
 // callees. If that copy finds none, the function is refused like one that B1 can't do.
 BUSTER_WF_COLD
-static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns, uint32_t at)
+static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns, uint32_t at, WfDiagMark diag_mark)
 {
     WfOptCodegen* const cg = c->cg;
     WfEngine* const eng = c->eng;
@@ -815,6 +817,16 @@ static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns,
     const bool in_text = reason == eng->fail_text;
     char text[sizeof(eng->fail_text)];
     memcpy(text, eng->fail_text, sizeof(text));
+    WfDiagErrSite saved_err = { 0 };
+    if (eng->diag_buf != NULL)
+    {
+        saved_err = eng->diag_buf->err;
+        eng->diag_buf->err.valid = false;
+    }
+    if (who != WF_B1_ERROR_STANDS)
+    {
+        wf_diag_rewind(eng, diag_mark);
+    }
     eng->failed = false;
     eng->fail_stays = false;
     for (uint32_t k = 0u; k <= at && !eng->failed; k += 1u)
@@ -828,6 +840,10 @@ static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns,
     if (!eng->failed && who != WF_B1_ERROR_ASKS)
     {
         memcpy(eng->fail_text, text, sizeof(text));
+        if (saved_err.valid && eng->diag_buf != NULL)
+        {
+            eng->diag_buf->err = saved_err;
+        }
         wf_fail_cold(eng, in_text ? eng->fail_text : reason);
     }
     else if (!eng->failed)
@@ -852,6 +868,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     eng->tile->kind = c->own_kind;
     eng->tile->data = c->own_data;
     const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
+    const WfDiagMark diag_mark = wf_diag_mark(eng);
     const uint32_t funcs = cg->mod.func_count;
     if (mc->inl.fns != NULL && mc->inl.fns[fi].state == WF_INL_OPEN)
     {
@@ -863,6 +880,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
         const bool ok = wf_b1_sink_lower_fn(mc, fi);
         if (!ok && mc->last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !eng->failed)
         {
+            wf_diag_rewind(eng, diag_mark);
             wf_b1_drop_rows(mc);
             mc->roomy = true;
             (void)wf_b1_sink_lower_fn(mc, fi);
@@ -886,7 +904,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     }
     if (BUSTER_UNLIKELY(invalid))
     {
-        wf_opt_codegen_word_error(c, fns, at);
+        wf_opt_codegen_word_error(c, fns, at, diag_mark);
     }
     eng->tile->kind = c->own_kind;
     eng->tile->data = c->own_data;
@@ -895,6 +913,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     // order so even a failure in K-Enc can give back the last module entries.
     if (BUSTER_UNLIKELY(built && at != 0u && mc->ssa->first_label_reloc != UINT32_MAX))
     {
+        wf_diag_rewind(eng, diag_mark);
         wf_b1_drop_rows(mc);
         wf_b1_rewind_statics(mc);
         mc->inl.fns[fi].func = UINT32_MAX;
@@ -940,7 +959,15 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     }
     const size_t mark = cg->mod.arena.used;
     WfOptFunc* saved = NULL;
-    if (eng->opt->cfg.periodic_loops && cg->why == NULL && !eng->failed && cg->mod.funcs[built].loop_count != 0u)
+    if (fn->spmd != NULL && cg->why == NULL && !eng->failed)
+    {
+        saved = wf_gang_try(&cg->mod.arena, &cg->mod.funcs[built], fn, &eng->opt->cfg, &cg->why);
+        if (cg->why == NULL && verify)
+        {
+            wf_opt_codegen_verify_ir(cg, eng, fn, built);
+        }
+    }
+    else if (eng->opt->cfg.periodic_loops && cg->why == NULL && !eng->failed && cg->mod.funcs[built].loop_count != 0u)
     {
         saved = wf_period_try(&cg->mod.arena, &cg->mod.funcs[built], eng, fn);
         if (saved != NULL && verify)
@@ -1063,11 +1090,249 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     return ok;
 }
 
+// Check the transitive callees before inline decisions can erase a call
+// or copy an effect into the loop. A draft (no inlining or finalization)
+// supplies qualifiers on the actual accesses. No rows enter the module.
+BUSTER_WF_COLD
+static void wf_spmd_callee(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
+{
+    WfB1ModuleCtx* const mc = &cg->mc;
+    WfEngine* const eng = mc->eng;
+    const WfOptFnDesc* const fn = &eng->opt->store.fns[fi];
+    if (mc->spmd == NULL)
+    {
+        const size_t size = sizeof(*mc->spmd) + (size_t)eng->opt->store.fn_count * sizeof(*mc->spmd->uses);
+        const size_t calls = (size_t)mc->ident_cap * sizeof(*mc->ident_fn_cache);
+        mc->spmd = wf_grow_alloc_cold(eng, size + calls);
+        if (mc->spmd != NULL)
+        {
+            memset(mc->spmd, 0, size + calls);
+            mc->spmd->calls = (uint16_t*)((uint8_t*)mc->spmd + size);
+        }
+    }
+    if (mc->spmd == NULL)
+    {
+        wf_spmd_error(eng, loop, fn->name_id, "no room for callee accesses");
+    }
+    else
+    {
+        mc->spmd->line = loop->line;
+        const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
+        const WfInline saved = mc->inl;
+        // A cached direct call may ask for an inline body. Let the draft
+        // resolve prototypes without reading or recording inline decisions.
+        uint16_t* const cache = mc->ident_fn_cache;
+        const uint32_t cap = mc->fn_cache_cap;
+        mc->ident_fn_cache = mc->spmd->calls;
+        mc->fn_cache_cap = 0u;
+        mc->inl = (WfInline){ 0 };
+        mc->skip_finalize = true;
+        mc->roomy = true;
+        eng->tile->kind = cg->own_kind;
+        eng->tile->data = cg->own_data;
+        const bool read = wf_b1_sink_lower_fn(mc, fi);
+        mc->ident_fn_cache = cache;
+        mc->fn_cache_cap = cap;
+        if (!eng->failed)
+        {
+            if (!read || mc->last_unread)
+            {
+                wf_spmd_error(eng, loop, fn->name_id, "cannot check all effects of this callee");
+            }
+            else
+            {
+                wf_spmd_rows(mc, loop, 0u, fn->name_id);
+            }
+        }
+        wf_b1_drop_rows(mc);
+        if (mc->statics.owner != 0u)
+        {
+            wf_b1_rewind_statics(mc);
+        }
+        wf_opt_codegen_rewind(eng, &mark);
+        mc->roomy = false;
+        mc->skip_finalize = false;
+        mc->inl = saved;
+    }
+}
+
+// The path is explicit so that a long call chain cannot exhaust the C
+// stack. Each reached function is read at most once in the unit. An edge
+// back into the path is recursion, which counts as an unknown effect.
+typedef struct WfSpmdPath WfSpmdPath;
+struct WfSpmdPath
+{
+    WfSpmdPath* prev;
+    uint32_t fn;
+    uint32_t next;
+    uint32_t end;
+    const uint32_t* bindings;
+    const uint8_t* storage;
+    const uint32_t* pids;
+    uint32_t nparams;
+};
+
+BUSTER_WF_COLD
+static void wf_spmd_path_locals(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi, WfSpmdPath* out)
+{
+    WfB1ModuleCtx* const mc = &cg->mc;
+    WfEngine* const eng = mc->eng;
+    WfTile* const tile = eng->tile;
+    WfOptUnitStore* const s = &eng->opt->store;
+    const WfOptFnDesc* const fn = &s->fns[fi];
+    uint8_t* const saved_tk = tile->kind;
+    uint32_t* const saved_td = tile->data;
+    const uint32_t saved_cnt = tile->count;
+    const uint8_t* const saved_ek = eng->tok_kind;
+    const uint32_t* const saved_ed = eng->tok_data;
+    const uint32_t* pids = s->param_ids + fn->param_off;
+    const uint32_t* pwtys = s->param_wf_tys + fn->param_off;
+    uint32_t nparams = fn->nparams;
+    bool is_variadic = (fn->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
+    bool vm_params = fn->wf_fn_flags >> BUSTER_WF_FN_VM_LIST_SHIFT != 0u;
+    if (BUSTER_UNLIKELY((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u))
+    {
+        wf_b1_sink_resolve_lazy_params_cold(eng, fn, cg->own_kind, cg->own_data, &pids, &pwtys, &nparams, &is_variadic, &vm_params);
+        if (nparams > 0u)
+        {
+            uint32_t* const copy = wf_grow_alloc_cold(eng, (size_t)nparams * sizeof(uint32_t));
+            if (copy == NULL)
+            {
+                wf_spmd_error(eng, loop, fn->name_id, "no room for callee parameters");
+                nparams = 0u;
+            }
+            else
+            {
+                memcpy(copy, pids, (size_t)nparams * sizeof(uint32_t));
+                pids = copy;
+            }
+        }
+    }
+    const uint8_t* const kinds = s->tok_kind + fn->tok_off;
+    const uint32_t* const datas = s->tok_data + fn->data_off;
+    tile->kind = (uint8_t*)kinds;
+    tile->data = (uint32_t*)datas;
+    tile->count = fn->tok_count;
+    eng->tok_kind = kinds;
+    eng->tok_data = datas;
+    eng->carry_brace = 0u;
+    eng->carry_paren = 0u;
+    (void)wf_b1_sink_prescan(eng, fn->tok_count);
+    uint8_t saved_aux[BUSTER_WF_MAX_PARAMS];
+    const uint32_t np = nparams < BUSTER_WF_MAX_PARAMS ? nparams : BUSTER_WF_MAX_PARAMS;
+    for (uint32_t pi = 0u; pi < np; pi += 1u)
+    {
+        const uint32_t pid = pids[pi];
+        saved_aux[pi] = pid != 0u && pid < mc->ident_cap ? mc->loc_fast[pid].aux : 0u;
+        if (pid != 0u && pid < mc->ident_cap)
+        {
+            mc->loc_fast[pid].aux |= BUSTER_WF_B1_LOC_BIND_MASK;
+        }
+    }
+    WfB1FnCtx fc = { .mc = mc, .eng = eng };
+    WfSpmdLoop tmp = *loop;
+    tmp.bindings = wf_spmd_locals(&fc, &tmp, fn->tok_count - 1u);
+    for (uint32_t pi = np; pi > 0u; pi -= 1u)
+    {
+        const uint32_t pid = pids[pi - 1u];
+        if (pid != 0u && pid < mc->ident_cap)
+        {
+            mc->loc_fast[pid].aux = saved_aux[pi - 1u];
+        }
+    }
+    out->bindings = tmp.bindings;
+    out->storage = tmp.storage;
+    out->pids = pids;
+    out->nparams = nparams;
+    tile->kind = saved_tk;
+    tile->data = saved_td;
+    tile->count = saved_cnt;
+    eng->tok_kind = saved_ek;
+    eng->tok_data = saved_ed;
+}
+
+BUSTER_WF_COLD
+static void wf_spmd_calls(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
+{
+    WfB1ModuleCtx* const mc = &cg->mc;
+    WfEngine* const eng = mc->eng;
+    WfOptUnitStore* const s = &eng->opt->store;
+    const uint32_t names = wf_opt_names_for(eng, fi);
+    WfSpmdPath root_info = { 0 };
+    if (loop != NULL && !eng->failed)
+    {
+        wf_spmd_path_locals(cg, loop, fi, &root_info);
+    }
+    for (; loop != NULL && !eng->failed; loop = loop->next)
+    {
+        WfSpmdPath root = { NULL, fi, loop->body, loop->end, root_info.bindings, root_info.storage, root_info.pids, root_info.nparams };
+        WfSpmdPath* path = &root;
+        while (path != NULL && !eng->failed)
+        {
+            WfOptFnDesc* const fn = &s->fns[path->fn];
+            if (path->next >= path->end)
+            {
+                if (path != &root)
+                {
+                    wf_spmd_callee(cg, loop, path->fn);
+                    fn->spmd_calls = WF_SPMD_CHECKED;
+                    (void)wf_opt_names_for(eng, path->prev->fn);
+                }
+                path = path->prev;
+                continue;
+            }
+            const uint8_t* const k = s->tok_kind + fn->tok_off;
+            const uint32_t* const d = s->tok_data + fn->data_off;
+            const uint32_t i = path->next++;
+            const uint32_t uend = wf_spmd_unevaluated_end(eng, mc, k, d, path->bindings, path->storage, path->pids, path->nparams, i, path->end);
+            if (uend > i)
+            {
+                path->next = uend;
+                continue;
+            }
+            const uint32_t id = d[i];
+            if (wf_spmd_ident(k, i) && id < mc->ident_cap && mc->ident_to_fn_desc[id] != 0u && !wf_spmd_known_call(mc, id))
+            {
+                const uint32_t first = i > 1u && k[i - 1u] == WF_TOK_STAR ? i - 1u : i;
+                if (k[wf_spmd_use(k, first, i + 1u).after] != WF_TOK_LPAREN)
+                {
+                    continue;
+                }
+                const uint32_t raw = mc->ident_to_fn_desc[id];
+                WfOptFnDesc* const next = &s->fns[raw - 1u];
+                if (raw - 1u == fi || next->spmd_calls == WF_SPMD_ACTIVE)
+                {
+                    wf_spmd_error(eng, loop, id, "recursive call outside _Ordered");
+                }
+                else if (next->fenv_access)
+                {
+                    wf_spmd_error(eng, loop, id, "FENV_ACCESS ON in the callee");
+                }
+                else if (next->spmd_calls == WF_SPMD_UNSEEN)
+                {
+                    WfSpmdPath* const child = wf_grow_alloc_cold(eng, sizeof(*child));
+                    if (child == NULL)
+                    {
+                        wf_spmd_error(eng, loop, id, "no room for the region's call path");
+                        break;
+                    }
+                    *child = (WfSpmdPath){ path, raw - 1u, 1u, next->tok_count - 1u, NULL, NULL, NULL, 0u };
+                    path = child;
+                    next->spmd_calls = WF_SPMD_ACTIVE;
+                    (void)wf_opt_names_for(eng, path->fn);
+                    wf_spmd_path_locals(cg, loop, path->fn, child);
+                }
+            }
+        }
+    }
+    (void)wf_opt_names_for(eng, names);
+}
+
 // Checks FN, which the capture store holds, and with the inliner lowers it, behind the functions that may go into it. The unit's state is made
 // on first use. *WHY is the reason of a refusal, and stays NULL for -O0 itself.
 static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why)
 {
-    bool ok = eng->opt->cfg.opt_level != WF_OPT_O0;
+    bool ok = eng->opt->cfg.opt_level != WF_OPT_O0 || fn->spmd != NULL;
     if (ok && !cg->ready && !cg->no_memory && !wf_opt_codegen_begin(cg, eng))
     {
         wf_opt_codegen_destroy(cg);
@@ -1084,7 +1349,11 @@ static bool wf_opt_codegen_prepare(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc*
         const uint32_t fi = (uint32_t)(fn - eng->opt->store.fns);
         cg->own_kind = own_kind;
         cg->own_data = own_data;
-        if (cg->mc.inl.fns != NULL)
+        if (fn->spmd != NULL)
+        {
+            wf_spmd_calls(cg, fn->spmd, fi);
+        }
+        if (!eng->failed && cg->mc.inl.fns != NULL)
         {
             WfOptReader reader = { cg, eng, own_kind, own_data };
             wf_inl_prepare(&cg->mc, fi, wf_opt_codegen_read, &reader);
@@ -1123,7 +1392,8 @@ static bool wf_opt_codegen_waits(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* f
 {
     const WfOptCfg* const cfg = &eng->opt->cfg;
     const char* why = NULL;
-    bool waits = (!cfg->no_inline || eng->opt->store.always_inline) && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u && wf_opt_check_fallback_compat(cfg, &why) &&
+    bool waits = fn->spmd == NULL && (!cfg->no_inline || eng->opt->store.always_inline) && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
+                 wf_opt_check_lowering_compat(cfg, true, &why) &&
                  wf_opt_codegen_prepare(cg, eng, fn, own_kind, own_data, &why) && cg->mc.inl.fns != NULL;
     return waits && cg->mc.inl.fns[fn - eng->opt->store.fns].state == WF_INL_TAKEN;
 }

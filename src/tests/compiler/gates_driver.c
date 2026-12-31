@@ -34,8 +34,9 @@ static const char* wf_dr_name(const char* program)
 }
 
 // Runs PROGRAM in the directory DIR with the arguments that the text splits into at its spaces; 'a b' is one argument, and
-// nothing else is special. Its input is IN and its output OUT, where they aren't NULL; everything else goes to the log.
-static int wf_dr_exec(const WfFx* fx, const char* program, const char* dir, const char* in, const char* out, char* text)
+// nothing else is special. Its input is IN, its output OUT (where they aren't NULL), and ENV_KV overrides environment variables.
+static int wf_dr_exec_env(const WfFx* fx, const char* program, const char* dir, const char* in, const char* out, char* text,
+                          const char* const* env_kv, uint32_t env_cnt)
 {
     const char* argv[BUSTER_WF_DR_ARGS + 2u];
     uint32_t n = 0u;
@@ -64,7 +65,47 @@ static int wf_dr_exec(const WfFx* fx, const char* program, const char* dir, cons
         }
     }
     argv[n] = NULL;
-    return wf_run_proc((char* const*)argv, wf_dr_at(fx, "%s", dir), in, out != NULL ? out : fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+    return wf_run_proc((char* const*)argv, wf_dr_at(fx, "%s", dir), in, out != NULL ? out : fx->log, fx->log, env_kv, env_cnt, BUSTER_WF_FX_TIMEOUT);
+}
+
+static int wf_dr_exec(const WfFx* fx, const char* program, const char* dir, const char* in, const char* out, char* text)
+{
+    return wf_dr_exec_env(fx, program, dir, in, out, text, NULL, 0u);
+}
+
+__attribute__((format(printf, 7, 8))) static bool wf_dr_need_env(WfFx* fx, const char* what, const char* program, const char* dir,
+                                                                 const char* const* env_kv, uint32_t env_cnt, const char* format, ...)
+{
+    char text[16384], label[512];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    snprintf(label, sizeof(label), "%s, %s", wf_dr_name(program), what);
+    return wf_fx_need(fx, wf_dr_exec_env(fx, program, dir, NULL, NULL, text, env_kv, env_cnt), label);
+}
+
+__attribute__((format(printf, 7, 8))) static void wf_dr_refuse_env(WfFx* fx, const char* message, const char* program, const char* dir,
+                                                                   const char* const* env_kv, uint32_t env_cnt, const char* format, ...)
+{
+    char text[16384], shown[256];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    snprintf(shown, sizeof(shown), "%s", text);
+    const int rc = wf_dr_exec_env(fx, program, dir, NULL, NULL, text, env_kv, env_cnt);
+    if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, message))
+    {
+        wf_fx_fail(fx, "%s %s: not refused with \"%s\" (exit %d):", wf_dr_name(program), shown, message, rc);
+        wf_fx_print_file(fx->log);
+    }
+}
+
+static void wf_dr_set_mtime(WfFx* fx, const char* path, int64_t sec)
+{
+    const struct timespec ts[2] = { { .tv_sec = (time_t)sec }, { .tv_sec = (time_t)sec } };
+    wf_fx_need(fx, utimensat(AT_FDCWD, wf_dr_at(fx, "%s", path), ts, 0) == 0 ? 0 : 1, path);
 }
 
 __attribute__((format(printf, 4, 5))) static int wf_dr_run(const WfFx* fx, const char* program, const char* dir, const char* format, ...)
@@ -464,11 +505,19 @@ static void wf_dr_rejected(WfFx* fx)
     // An option, and its operand after a space.
     static const char* const options[] = {
         "-E", "-S", "-M", "-MM", "-MG", "-m32", "-mx32", "-mno-red-zone", "-funsigned-char", "-fno-signed-char", "-fshort-enums", "-fshort-wchar",
-        "-fpack-struct", "-fpack-struct=4", "-fPIC", "-fpic", "-fcommon", "-ffast-math", "-Ofast", "-ansi", "-std=c89", "-std=gnu89", "-std=c2x",
-        "-std=c23", "-Wp,-MD,x.d", "-Wa,--noexecstack", "-I-", "-x c++", "-xc++", "-imacros m.h", "-imacrosm.h", "-isysroot A", "-isysrootA",
-        "--sysroot A", "--sysroot=A", "-iprefix A", "-iprefixA", "-iwithprefix A", "-iwithprefixA", "-iwithprefixbefore A", "-isystem-after A",
-        "-include-pch m.h", "-Xclang m.h", "-Xpreprocessor m.h", "-Xassembler m.h", "-Xlinker m.h", "-MJ m.h", "-MJm.h", "-target m.h",
-        "--target=x86_64", "--param m.h", "--param=max=1", "-L A", "-lm", "-",
+        "-fpack-struct", "-fpack-struct=4", "-fPIC", "-fpic", "-fcommon", "-ffast-math", "-Ofast", "-std=", "-std=c95", "-std=gnu95",
+        "-std=iso9899:2023", "-std=c2y", "-std=gnu2y", "-std=c++17", "-std=bogus", "-Wp,-MD,x.d", "-Wa,--noexecstack", "-I-", "-x c++", "-xc++",
+        "-imacros m.h", "-imacrosm.h", "-isysroot A", "-isysrootA", "--sysroot A", "--sysroot=A", "-iprefix A", "-iprefixA", "-iwithprefix A",
+        "-iwithprefixA", "-iwithprefixbefore A", "-isystem-after A", "-include-pch m.h", "-Xclang m.h", "-Xpreprocessor m.h", "-Xassembler m.h",
+        "-Xlinker m.h", "-MJ m.h", "-MJm.h", "-target m.h", "--target=x86_64", "--param m.h", "--param=max=1", "-L A", "-lm", "-",
+    };
+    static const char* const bad_stds[] = {
+        "-std=", "-std=c95", "-std=gnu95", "-std=iso9899:2023", "-std=c2y", "-std=gnu2y", "-std=c++17", "-std=bogus",
+    };
+    static const char* const mixed_bad_stds[3][2] = {
+        { "-std=c23 -std=bogus", "'-std=bogus'" },
+        { "-std=bogus -std=c17", "'-std=bogus'" },
+        { "-ansi -std=c2y", "'-std=c2y'" },
     };
     static const char* const operands[] = { "-I", "-D", "-U", "-include", "-iquote", "-isystem", "-idirafter", "-MF", "-MT", "-MQ", "-x" };
     const char* const drivers[2] = { fx->cc, fx->extra };
@@ -486,6 +535,28 @@ static void wf_dr_rejected(WfFx* fx)
             if (wf_dr_take_objects(fx, "rej") != 0u)
             {
                 wf_fx_fail(fx, "%s wrote an object for the rejected %s", wf_dr_name(drivers[d / 2u]), options[i]);
+            }
+        }
+    }
+    // Unknown and experimental C2Y standards stay rejected in buster-opt -O2 as well, including when mixed with valid modes (#6740).
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(bad_stds); i += 1u)
+    {
+        snprintf(named, sizeof(named), "'%s'", bad_stds[i]);
+        wf_dr_refuse(fx, named, opt_driver, "rej", "-O2 -c %s -o o.o t.c", bad_stds[i]);
+        if (wf_dr_take_objects(fx, "rej") != 0u)
+        {
+            wf_fx_fail(fx, "buster-opt -O2 wrote an object for the rejected %s", bad_stds[i]);
+        }
+    }
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(mixed_bad_stds); i += 1u)
+    {
+        const char* const all_drivers[3] = { fx->cc, fx->extra, opt_driver };
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            wf_dr_refuse(fx, mixed_bad_stds[i][1], all_drivers[d], "rej", "%s -c %s -o o.o t.c", d == 2u ? "-O2" : "", mixed_bad_stds[i][0]);
+            if (wf_dr_take_objects(fx, "rej") != 0u)
+            {
+                wf_fx_fail(fx, "%s wrote an object for the rejected %s", wf_dr_name(all_drivers[d]), mixed_bad_stds[i][0]);
             }
         }
     }
@@ -982,21 +1053,194 @@ static void wf_dr_own_source_mapped(WfFx* fx)
 // 3. options: ignored options, macros and the include search
 // ---------------------------------------------------------------------------
 
+// Interim C23/GNU23 `auto` type-inference safety guard (#6740 review, removable when #6763 lands real inference).
+static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "auto_guard/file_plain.c", "auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/file_static.c", "static auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/file_const.c", "const auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/block_plain.c", "int get(void) { auto value = 3L; return (int)sizeof(value); }\n" },
+        { "auto_guard/block_const.c", "int get(void) { const auto value = 3L; return (int)sizeof(value); }\n" },
+        { "auto_guard/for_plain.c", "int get(void) { for (auto i = 0L; i < 1; i += 1L) return (int)sizeof(i); return 0; }\n" },
+        { "auto_guard/for_const.c", "int get(void) { for (const auto i = 0L; i < 1;) return (int)sizeof(i); return 0; }\n" },
+        { "auto_guard/stmt_expr.c", "int get(void) { return ({ auto v = 3L; (int)sizeof(v); }); }\n" },
+        { "auto_guard/implicit_fn.c", "auto f(void) { return 0; }\n" },
+        { "auto_guard/explicit_c23.c",
+          "typedef long my_long;\n"
+          "typedef const long my_clong;\n"
+          "int get(void) {\n"
+          "    auto int a = 1;\n"
+          "    int auto b = 2;\n"
+          "    const auto int c = 3;\n"
+          "    auto const int d = 4;\n"
+          "    my_long auto e = 5L;\n"
+          "    const my_long auto f = 6L;\n"
+          "    my_long const auto g = 7L;\n"
+          "    my_clong auto h = 8L;\n"
+          "    auto unsigned u = 9u;\n"
+          "    _Atomic(long) k = 10L;\n"
+          "    int sum = a + b + c + d + (int)(e + f + g + h + (long)u + (long)k);\n"
+          "    for (auto int i = 0; i < 2; i += 1) { sum += i; }\n"
+          "    for (my_long auto j = 0L; j < 2L; j += 1L) { sum += (int)sizeof(j); }\n"
+          "    return sum * 100 + (int)sizeof(e) * 10 + (int)sizeof(k);\n"
+          "}\n" },
+        { "auto_guard/explicit_td_after.c",
+          "typedef long my_long;\n"
+          "typedef const long my_clong;\n"
+          "int get(void) {\n"
+          "    auto my_long a = 3L;\n"
+          "    const auto my_long b = 4L;\n"
+          "    auto const my_long c = 5L;\n"
+          "    auto my_clong d = 6L;\n"
+          "    int sum = (int)(a + b + c + d);\n"
+          "    for (auto my_long j = 0L; j < 2L; j += 1L) { sum += (int)sizeof(j); }\n"
+          "    return sum * 10 + (int)sizeof(a);\n"
+          "}\n" },
+        { "auto_guard/pre_c23_auto.c",
+          "typedef long my_long;\n"
+          "int get(void) {\n"
+          "    auto int a = 3;\n"
+          "    auto my_long b = 4L;\n"
+          "    auto c = 5;\n"
+          "    return a + (int)b + c + (int)sizeof(b) * 10 + (int)sizeof(c);\n"
+          "}\n" },
+    };
+    static const char* const c23_modes[] = { "-std=c23", "-std=gnu23" };
+    static const char* const refused_cases[] = {
+        "auto_guard/file_plain.c", "auto_guard/file_static.c", "auto_guard/file_const.c",
+        "auto_guard/block_plain.c", "auto_guard/block_const.c",
+        "auto_guard/for_plain.c", "auto_guard/for_const.c",
+    };
+    static const char* const explicit_modes[] = { "-std=c23", "-std=gnu23", "-std=c17", "-std=gnu17" };
+    static const char* const pre_c23_modes[] = { "-std=c90", "-std=gnu90" };
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    static const char* const driver_flags[4] = { "", "", "-O2", "-O2 --opt-strict --opt-verify" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    // Compile-only refusal in C23 and GNU23 (never execute invalid programs); verify zero partial .o/.d outputs.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(refused_cases); c += 1u)
+        {
+            const bool check_dep = c == 0u || c == 3u || c == 5u;
+            for (uint32_t d = 0u; d < 4u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
+                (void)unlink(wf_dr_at(fx, "run/auto_guard.d"));
+                wf_dr_refuse(fx, "C23 'auto' type inference is not yet supported (#6763)", drivers[d], "",
+                             "%s %s %s -c %s -o run/auto_guard.o",
+                             driver_flags[d], c23_modes[m], check_dep ? "-MD -MF run/auto_guard.d" : "", refused_cases[c]);
+                wf_dr_need_absent(fx, "refused C23 auto type inference", "run/auto_guard.o");
+                if (check_dep)
+                {
+                    wf_dr_need_absent(fx, "refused C23 auto depfile", "run/auto_guard.d");
+                }
+            }
+        }
+        // Existing implicit-int function diagnostic stays intact (not replaced by the auto guard).
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
+            wf_dr_refuse(fx, "type specifier missing in function definition", drivers[d], "",
+                         "%s %s -c auto_guard/implicit_fn.c -o run/auto_guard.o", driver_flags[d], c23_modes[m]);
+            wf_dr_need_absent(fx, "refused implicit-int function", "run/auto_guard.o");
+        }
+    }
+    // GNU23 statement-expression block-scope auto type inference is refused too.
+    for (uint32_t d = 0u; d < 4u; d += 1u)
+    {
+        (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
+        wf_dr_refuse(fx, "C23 'auto' type inference is not yet supported (#6763)", drivers[d], "",
+                     "%s -std=gnu23 -c auto_guard/stmt_expr.c -o run/auto_guard.o", driver_flags[d]);
+        wf_dr_need_absent(fx, "refused GNU23 stmt-expr auto", "run/auto_guard.o");
+    }
+
+    // Explicit `auto int`, typedef-qualified explicit types and `_Atomic(long)` remain valid in C23, GNU23, C17 and GNU17.
+    char arguments[256];
+    char opt_arguments[320];
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(explicit_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s auto_guard/explicit_c23.c", explicit_modes[m]);
+        wf_dr_same_value(fx, arguments, "7288");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "7288") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 7288", opt_arguments, got);
+        }
+        // `auto my_long` (typedef after `auto`): cross-check against clang in C17/GNU17 and verify buster drivers in C23/GNU23 too
+        // (clang 23 treats `auto <typedef>` in C23 as a deduced variable name shadowing the typedef).
+        snprintf(arguments, sizeof(arguments), "%s auto_guard/explicit_td_after.c", explicit_modes[m]);
+        if (m >= 2u)
+        {
+            wf_dr_same_value(fx, arguments, "348");
+        }
+        else
+        {
+            const char* const c_got = wf_dr_value(fx, fx->cc, arguments);
+            const char* const w_got = wf_dr_value(fx, fx->extra, arguments);
+            if (strcmp(c_got, "348") != 0 || strcmp(w_got, "348") != 0)
+            {
+                wf_fx_fail(fx, "%s: buster-cc=%s buster-wf=%s, want 348", arguments, c_got, w_got);
+            }
+        }
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const o_got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(o_got, "348") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 348", opt_arguments, o_got);
+        }
+    }
+    // Valid pre-C23 behavior (C90/GNU90 implicit-int `auto c = 5;`) stays intact across all drivers.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_c23_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s auto_guard/pre_c23_auto.c", pre_c23_modes[m]);
+        wf_dr_same_value(fx, arguments, "96");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "96") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 96", opt_arguments, got);
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
     static const char* const ignored[] = {
         "-O", "-O0", "-O1", "-O2", "-O3", "-Os", "-Oz", "-Og", "-g", "-g0", "-g3", "-ggdb", "-gdwarf-5", "-Wall", "-Wextra", "-Werror", "-Wno-unused",
-        "-Wl,--as-needed", "-w", "-pedantic", "-pipe", "-march=znver5", "-mtune=generic", "-m64", "-mcx16", "-std=c17", "-std=gnu17", "-std=gnu18",
+        "-Wl,--as-needed", "-w", "-pedantic", "-pedantic-errors", "-pipe", "-march=znver5", "-mtune=generic", "-m64", "-mcx16", "-std=c17", "-std=gnu17", "-std=gnu18",
         "-fno-strict-aliasing", "-fwrapv", "-fno-omit-frame-pointer", "-fno-common", "-fsigned-char", "-fno-stack-protector", "-fPIE", "-fpie",
         "-fno-pic", "-fno-PIE", "-fno-builtin", "-fno-builtin-memcpy", "-fno-asynchronous-unwind-tables", "-fdiagnostics-color=always",
         "-fvisibility=default", "-x c", "-xc",
     };
-    // The predefined macros' values are clang's.
+    // The predefined macros' values are clang's (default GNU17, all documented C90..C23 ISO/GNU aliases, -ansi, last-option-wins, hosted/freestanding, -D/-U).
     static const char* const macros[] = {
-        "", "-pthread", "-pthread -U_REENTRANT", "-std=c99", "-std=gnu99", "-std=c11", "-std=gnu11", "-std=iso9899:2011", "-std=c17", "-std=gnu17",
-        "-std=c99 -std=gnu17", "-ffreestanding", "-ffreestanding -fhosted", "-U_REENTRANT -D_REENTRANT=7", "-D_REENTRANT=7 -U_REENTRANT",
+        "", "-pthread", "-pthread -U_REENTRANT",
+        "-ansi", "-std=c89", "-std=c90", "-std=iso9899:1990", "-std=gnu89", "-std=gnu90",
+        "-std=iso9899:199409",
+        "-std=c99", "-std=c9x", "-std=iso9899:1999", "-std=iso9899:199x", "-std=gnu99", "-std=gnu9x",
+        "-std=c11", "-std=c1x", "-std=iso9899:2011", "-std=gnu11", "-std=gnu1x",
+        "-std=c17", "-std=c18", "-std=iso9899:2017", "-std=iso9899:2018", "-std=gnu17", "-std=gnu18",
+        "-std=c23", "-std=c2x", "-std=iso9899:2024", "-std=gnu23", "-std=gnu2x",
+        "-std=c99 -std=gnu17", "-ansi -std=gnu17", "-std=gnu17 -ansi", "-ansi -std=c23", "-std=c23 -ansi",
+        "-std=c17 -std=c23", "-std=c23 -std=c17", "-std=c90 -std=gnu90", "-std=gnu90 -std=c90",
+        "-std=c90 -std=iso9899:199409", "-std=iso9899:199409 -std=c90", "-std=c23 -std=gnu23", "-std=gnu23 -std=c23",
+        "-ffreestanding", "-ffreestanding -fhosted", "-fhosted -ffreestanding",
+        "-std=c90 -ffreestanding", "-std=c90 -fhosted", "-ansi -ffreestanding",
+        "-std=iso9899:199409 -ffreestanding", "-std=c23 -ffreestanding", "-std=gnu23 -ffreestanding",
+        "-std=c23 -ffreestanding -fhosted",
+        "-U_REENTRANT -D_REENTRANT=7", "-D_REENTRANT=7 -U_REENTRANT",
         "-D_REENTRANT=7 -U_REENTRANT -D_REENTRANT=8", "-U_REENTRANT -pthread",
+        "-std=c90 -D__STDC_VERSION__=123", "-D__STDC_VERSION__=123 -std=c90",
+        "-std=c23 -U__STDC_VERSION__", "-U__STDC_VERSION__ -std=c23",
+        "-std=c23 -D__STDC_VERSION__=123", "-D__STDC_VERSION__=123 -std=c23",
+        "-std=c23 -D__STDC_VERSION__=5 -U__STDC_VERSION__", "-std=c23 -U__STDC_VERSION__ -D__STDC_VERSION__=5",
+        "-std=c23 -U__STRICT_ANSI__", "-std=c17 -U__STRICT_ANSI__",
+        "-std=c90 -Dlinux=1", "-Dlinux=1 -std=c90",
+        "-std=c23 -ffreestanding -U__STDC_HOSTED__", "-std=c23 -ffreestanding -D__STDC_HOSTED__=1",
     };
     // The header found is clang's: -iquote, -I, -isystem, the system directories, -idirafter, joined and separate.
     static const char* const searches[] = {
@@ -1023,10 +1267,27 @@ static void wf_dr_accepted(WfFx* fx)
                      "int get(void) { return which + (int)sizeof(time_t); }\n#endif\n" },
         { "next.c", "#include <next.h>\nint get(void) { return which; }\n" },
         { "after.c", "#include <after.h>\nint get(void) { return which; }\n" },
-        { "macros.c", "#ifndef _REENTRANT\n#define _REENTRANT 0\n#endif\n#ifndef __STRICT_ANSI__\n#define __STRICT_ANSI__ 0\n#endif\n"
-                      "int get(void) { return (int)(__STDC_VERSION__ % 100000) * 1000 + __STDC_HOSTED__ * 100 + _REENTRANT * 10 + __STRICT_ANSI__; }\n" },
+        { "macros.c", "#ifdef __STDC_VERSION__\n#define WF_HAS_VER 1\n#define WF_VER_VAL ((int)(__STDC_VERSION__ / 100L) * 100 + (int)(__STDC_VERSION__ % 100L))\n"
+                      "#else\n#define WF_HAS_VER 0\n#define WF_VER_VAL 0\n#endif\n"
+                      "#ifdef __STDC_HOSTED__\n#define WF_HOSTED __STDC_HOSTED__\n#else\n#define WF_HOSTED 9\n#endif\n"
+                      "#ifndef _REENTRANT\n#define _REENTRANT 0\n#endif\n"
+                      "#ifndef __STRICT_ANSI__\n#define __STRICT_ANSI__ 0\n#endif\n"
+                      "#ifdef linux\n#define WF_LINUX linux\n#else\n#define WF_LINUX 0\n#endif\n"
+                      "#ifdef unix\n#define WF_UNIX unix\n#else\n#define WF_UNIX 0\n#endif\n"
+                      "int get(void) {\n"
+                      "    int v = WF_HAS_VER ? (WF_VER_VAL == 199409 ? 1 : WF_VER_VAL == 199901 ? 2 : WF_VER_VAL == 201112 ? 3 : WF_VER_VAL == 201710 ? 4 : WF_VER_VAL == 202311 ? 5 : 6 + (WF_VER_VAL & 15)) : 0;\n"
+                      "#ifdef __STDC_VERSION__\n    int sz = (int)sizeof(__STDC_VERSION__);\n#else\n    int sz = 0;\n#endif\n"
+                      "    return v * 1000000 + sz * 100000 + WF_HOSTED * 10000 + _REENTRANT * 1000 + __STRICT_ANSI__ * 100 + WF_LINUX * 10 + WF_UNIX;\n"
+                      "}\n" },
+        { "ver_spell.c", "#define WF_STR1(x) #x\n#define WF_STR(x) WF_STR1(x)\nstatic const char s[] = WF_STR(__STDC_VERSION__);\n"
+                         "int get(void) { int v = (int)sizeof(s); unsigned i; for (i = 0u; i < sizeof(s); i += 1u) v = v * 31 % 65521 + (unsigned char)s[i]; return v; }\n" },
+        { "strict_asm.c", "int asm = 11;\nint get(void) { return asm; }\n" },
+        { "gnu_desig.c", "struct S { int a; };\nint get(void) { struct S s = { a: 1 }; return s.a; }\n" },
     };
     char arguments[256];
+    char opt_arguments[320];
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
     wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
     wf_dr_need(fx, "t.c", fx->cc, "", "-c t.c -o base.o");
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(ignored); i += 1u)
@@ -1041,7 +1302,63 @@ static void wf_dr_accepted(WfFx* fx)
     {
         snprintf(arguments, sizeof(arguments), "%s macros.c", macros[i]);
         wf_dr_same_value(fx, arguments, NULL);
+        const char* const want = wf_dr_value(fx, fx->cc, arguments);
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(want, got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+        }
     }
+    // Check stringized __STDC_VERSION__ spelling across absent, 199409L, 201710L and 202311L.
+    static const char* const spell_modes[] = { "-ansi", "-std=c90", "-std=iso9899:199409", "-std=c17", "-std=c23", "-std=gnu23" };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(spell_modes); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s ver_spell.c", spell_modes[i]);
+        wf_dr_same_value(fx, arguments, NULL);
+        const char* const want = wf_dr_value(fx, fx->cc, arguments);
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(want, got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+        }
+    }
+    // Ordinary strictness stays intact in C23, C95 and C90 (asm is an identifier; GNU old-style designator is refused),
+    // while GNU modes accept old-style designators. Never execute invalid programs.
+    static const char* const strict_modes[] = { "-ansi", "-std=c90", "-std=iso9899:199409", "-std=c17", "-std=c23" };
+    static const char* const gnu_modes[] = { "", "-std=gnu90", "-std=gnu17", "-std=gnu23" };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(strict_modes); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s strict_asm.c", strict_modes[i]);
+        wf_dr_same_value(fx, arguments, "11");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "11") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 11", opt_arguments, got);
+        }
+        const char* const all_drivers[3] = { fx->cc, fx->extra, opt_driver };
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/desig.o"));
+            wf_dr_refuse(fx, "old-style field designator", all_drivers[d], "", "%s %s -c gnu_desig.c -o run/desig.o",
+                         d == 2u ? "-O2" : "", strict_modes[i]);
+            wf_dr_need_absent(fx, "refused strict old-style designator", "run/desig.o");
+        }
+    }
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(gnu_modes); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s gnu_desig.c", gnu_modes[i]);
+        wf_dr_same_value(fx, arguments, "1");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "1") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 1", opt_arguments, got);
+        }
+    }
+    wf_dr_c23_auto_guard(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);
@@ -1232,6 +1549,129 @@ static void wf_dr_host_tier(WfFx* fx)
     wf_dr_same(fx, fx->cc, own_flag, "tier/err0.txt", "tier/err1.txt");
 }
 
+// The levels of -march whose macros don't depend on the machine that asks. The first one is what a driver has without the option.
+static const char* const wf_dr_march_levels[] = { "x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4", "znver5" };
+#define BUSTER_WF_DR_MARCHES BUSTER_WF_FX_COUNT(wf_dr_march_levels)
+
+static bool wf_dr_has_text(const WfFxLines* lines, const char* text, size_t length)
+{
+    bool found = false;
+    for (uint32_t i = 0u; !found && i < lines->count; i += 1u)
+    {
+        found = strncmp(lines->line[i], text, length) == 0 && (lines->line[i][length] == '\0' || lines->line[i][length] == ' ');
+    }
+    return found;
+}
+
+// Which macros -march defines (#7174). clang says it for each level, and of all its lines the ones that some level lacks count: what a level adds, takes
+// away and changes. A unit for each level then refuses to compile where one of them is missing, has another value, or is there and shouldn't be.
+// buster-opt has clang's at each level, also at -O0. buster-cc and buster-wf compile for baseline x86-64 whatever -march says and keep the
+// baseline's macros, but for the 16-byte __sync operations, which -march lets them do. One macro of clang's baseline is in none of the drivers,
+// __tune_k8__: once it is, this says so.
+static void wf_dr_march_macros(WfFx* fx)
+{
+    static const char sync16[] = "#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16";
+    WfFxLines level[BUSTER_WF_DR_MARCHES] = { 0 };
+    bool ok = true;
+    wf_dr_mkdir(fx, "march");
+    wf_dr_write(fx, "march/empty.c", "");
+    for (uint32_t m = 0u; m < BUSTER_WF_DR_MARCHES; m += 1u)
+    {
+        char arguments[128], line[1024];
+        snprintf(arguments, sizeof(arguments), "-O0 -march=%s -dM -E march/empty.c", wf_dr_march_levels[m]);
+        const char* const out = wf_dr_at(fx, "march/%s.txt", wf_dr_march_levels[m]);
+        ok = wf_fx_need(fx, wf_dr_exec(fx, fx->clang, "", NULL, out, arguments), "clang's macros") && ok;
+        FILE* const fp = fopen(wf_dr_at(fx, "march/%s.txt", wf_dr_march_levels[m]), "r");
+        level[m].ok = fp != NULL;
+        while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+        {
+            line[strcspn(line, "\n")] = '\0';
+            wf_fx_add(&level[m], "%s", line);
+        }
+        if (fp != NULL)
+        {
+            fclose(fp);
+        }
+        ok = ok && level[m].ok && level[m].count > 100u;
+    }
+    // Each macro once: the first level that has it lists it.
+    WfFxLines moving = { .ok = true };
+    for (uint32_t m = 0u; ok && m < BUSTER_WF_DR_MARCHES; m += 1u)
+    {
+        for (uint32_t i = 0u; i < level[m].count; i += 1u)
+        {
+            const char* const line = level[m].line[i];
+            const size_t name = strlen("#define ") + strcspn(line + strlen("#define "), " (");
+            uint32_t same = 0u;
+            for (uint32_t other = 0u; other < BUSTER_WF_DR_MARCHES; other += 1u)
+            {
+                same += wf_dr_has_text(&level[other], line, strlen(line)) ? 1u : 0u;
+            }
+            if (same != BUSTER_WF_DR_MARCHES && !wf_dr_has_text(&moving, line, name))
+            {
+                wf_fx_add(&moving, "%.*s", (int)name, line);
+            }
+        }
+    }
+    ok = ok && moving.ok && moving.count >= 40u && wf_dr_has_text(&moving, "#define __AVX2__", 16u) && wf_dr_has_text(&moving, sync16, sizeof(sync16) - 1u);
+    if (!ok)
+    {
+        wf_fx_fail(fx, "-march: clang's lists give %u macros that depend on it, and __AVX2__ has to be among them", moving.count);
+    }
+    // A unit for each level, and the last one for the drivers that stay at the baseline.
+    for (uint32_t m = 0u; ok && m <= BUSTER_WF_DR_MARCHES; m += 1u)
+    {
+        const uint32_t at = m % BUSTER_WF_DR_MARCHES;
+        FILE* const fp = fopen(m < BUSTER_WF_DR_MARCHES ? wf_dr_at(fx, "march/%s.c", wf_dr_march_levels[m]) : wf_dr_at(fx, "march/baseline.c"), "w");
+        ok = fp != NULL;
+        for (uint32_t i = 0u; ok && i < moving.count; i += 1u)
+        {
+            const char* const name = moving.line[i] + strlen("#define ");
+            const char* value = m == BUSTER_WF_DR_MARCHES && strcmp(moving.line[i], sync16) == 0 ? "1" : NULL;
+            for (uint32_t k = 0u; value == NULL && strcmp(name, "__tune_k8__") != 0 && k < level[at].count; k += 1u)
+            {
+                const size_t length = strlen(moving.line[i]);
+                value = strncmp(level[at].line[k], moving.line[i], length) == 0 && level[at].line[k][length] == ' ' ? level[at].line[k] + length + 1u : NULL;
+            }
+            ok = (value == NULL ? fprintf(fp, "#ifdef %s\n_Static_assert(0, \"%s is there\");\n#endif\n", name, name)
+                                : fprintf(fp, "#if !defined(%s) || (%s) != (%s)\n_Static_assert(0, \"%s is not %s\");\n#endif\n", name, name, value, name, value)) > 0;
+        }
+        ok = ok && fputs("int march;\n", fp) >= 0;
+        ok = fp != NULL && fclose(fp) == 0 && ok;
+        wf_fx_need(fx, ok ? 0 : 1, "a unit of -march's macros");
+    }
+    char opt_driver[BUSTER_WF_FX_PATH], what[64];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    for (uint32_t m = 0u; ok && m < BUSTER_WF_DR_MARCHES; m += 1u)
+    {
+        const char* const name = wf_dr_march_levels[m];
+        snprintf(what, sizeof(what), "the macros of -march=%s", name);
+        wf_dr_need(fx, what, fx->clang, "", "-O0 -march=%s%s -c march/%s.c -o march/clang.o", name, m == 0u ? " -U__tune_k8__" : "", name);
+        wf_dr_need(fx, what, opt_driver, "", "-O0 -march=%s -c march/%s.c -o march/o0.o", name, name);
+        wf_dr_need(fx, what, opt_driver, "", "-O2 -march=%s -c march/%s.c -o march/o2.o", name, name);
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            wf_dr_need(fx, what, d == 0u ? fx->cc : fx->extra, "", "-march=%s -c march/%s.c -o march/cc.o", name, m == 0u ? name : "baseline");
+        }
+        // The units tell each level from the next one, in both directions.
+        if (m != 0u)
+        {
+            wf_dr_refuse(fx, "is not 1", opt_driver, "", "-O0 -march=%s -c march/%s.c -o march/no.o", wf_dr_march_levels[m - 1u], name);
+            wf_dr_refuse(fx, "is there", opt_driver, "", "-O0 -march=%s -c march/%s.c -o march/no.o", name, wf_dr_march_levels[m - 1u]);
+        }
+    }
+    if (ok)
+    {
+        wf_dr_need(fx, "the macros without -march", opt_driver, "", "-O0 -c march/x86-64.c -o march/o0.o");
+        wf_dr_need(fx, "the macros without -march", fx->cc, "", "-c march/x86-64.c -o march/cc.o");
+    }
+    wf_fx_free(&moving);
+    for (uint32_t m = 0u; m < BUSTER_WF_DR_MARCHES; m += 1u)
+    {
+        wf_fx_free(&level[m]);
+    }
+}
+
 // buster-wf --bench-front (#6135): a unit that every pass reads prints its report. One that stops at an #error or a missing
 // header is refused with the engine's reason and prints no report, whose time would be that of the part it had read.
 static void wf_dr_bench_front(WfFx* fx)
@@ -1335,6 +1775,1302 @@ static void wf_dr_long_definitions(WfFx* fx)
     free(text);
 }
 
+static uint32_t wf_dr_count_in_file(const char* path, const char* needle)
+{
+    uint32_t count = 0u;
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        char buf[65536];
+        const size_t got = fread(buf, 1u, sizeof(buf) - 1u, fp);
+        buf[got] = '\0';
+        (void)fclose(fp);
+        const size_t nlen = strlen(needle);
+        const char* p = buf;
+        while (nlen != 0u && (p = strstr(p, needle)) != NULL)
+        {
+            count += 1u;
+            p += nlen;
+        }
+    }
+    return count;
+}
+
+static bool wf_dr_is_elf_object(const WfFx* fx, const char* rel)
+{
+    bool ok = false;
+    FILE* const fp = fopen(wf_dr_at(fx, "%s", rel), "rb");
+    if (fp != NULL)
+    {
+        uint8_t magic[4] = { 0u };
+        ok = fread(magic, 1u, 4u, fp) == 4u && magic[0] == 0x7fu && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F';
+        (void)fclose(fp);
+    }
+    return ok;
+}
+
+// -pedantic and -pedantic-errors shared warning/error machinery with sizeof(void) and void expressions (#6493).
+static void wf_dr_pedantic(WfFx* fx)
+{
+    static const char rule_msg[] = "invalid application of 'sizeof' to a void type";
+    static const WfDrFile files[] = {
+        { "ped/t.c", "int f(void) { return sizeof(void); }\n" },
+        { "ped/ok.c", "int f(void) { void *p = 0; return (int)(sizeof(void *) + sizeof(p)); }\n" },
+        { "ped/exprs.c",
+          "typedef const void cvoid_t;\n"
+          "extern void ext_v;\n"
+          "void vf(void);\n"
+          "enum { E1 = sizeof(void) };\n"
+          "_Static_assert(sizeof(cvoid_t) == 1, \"ok\");\n"
+          "int arr[sizeof(const volatile void)];\n"
+          "int f(void *vp, int x) {\n"
+          "    int a = (int)sizeof(*vp);\n"
+          "    int b = (int)sizeof(vf());\n"
+          "    int c = (int)sizeof((void)0);\n"
+          "    int d = (int)sizeof(1 ? (void)0 : (void)1);\n"
+          "    int e = (int)sizeof(sizeof(void));\n"
+          "    int g = (int)sizeof(ext_v);\n"
+          "    int h = 0 ? (int)sizeof(void) : 1;\n"
+          "    int k = (int)sizeof(x, (void)0);\n"
+          "    if (0) { (void)sizeof(void); }\n"
+          "    return a + b + c + d + e + g + h + k + E1 + (int)sizeof(arr);\n"
+          "}\n" },
+        { "ped/order.c",
+          "static inline int h1(void) { return (int)sizeof(void); }\n"
+          "static inline __attribute__((always_inline)) int h2(void) { return (int)sizeof(void); }\n"
+          "int top(void) {\n"
+          "    int a = (int)sizeof(void);\n"
+          "    int b = h2() + h2();\n"
+          "    int c = h1();\n"
+          "    return a + b + c + (int)sizeof(void);\n"
+          "}\n" },
+        { "ped/sys/sysh.h",
+          "#define SYS_M sizeof(void)\n"
+          "#define SYS_WRAP(x) (1 + (x))\n"
+          "static inline int sys_fn(void) { return (int)sizeof(void); }\n" },
+        { "ped/usr/usrh.h",
+          "#define USR_M sizeof(void)\n"
+          "#define USR_MP (sizeof(void))\n"
+          "static inline int usr_fn(void) { return (int)sizeof(void); }\n" },
+        { "ped/mac.c",
+          "#include <sysh.h>\n"
+          "#include \"usrh.h\"\n"
+          "#define LOC_M sizeof(void)\n"
+          "#define LOC_MP (sizeof(void))\n"
+          "#define LOC_PAIR (sizeof(void) + sizeof(void))\n"
+          "__extension__ int g1 = (int)sizeof(void);\n"
+          "int f(void *vp) {\n"
+          "    int a = (int)SYS_M + sys_fn();\n"
+          "    int b = (int)SYS_WRAP(sizeof(void));\n"
+          "    int c = usr_fn() + usr_fn();\n"
+          "    int d = (int)USR_M + (int)USR_MP;\n"
+          "    int e = (int)LOC_M + (int)LOC_M + (int)LOC_MP + (int)LOC_MP;\n"
+          "    int h = (int)LOC_PAIR;\n"
+          "    int x1 = __extension__ (int)sizeof(void);\n"
+          "    int x2 = (int)(__extension__ (sizeof(void) + sizeof(void)));\n"
+          "    int x3 = __extension__ ({ int z = 1; (int)sizeof(void); });\n"
+          "    int bad1 = (int)(__extension__ 1 + sizeof(void));\n"
+          "    int bad2 = (int)(__extension__ (1) + sizeof(void));\n"
+          "    int bad3 = (int)sizeof(__extension__ *vp);\n"
+          "    int bad4 = (int)(__extension__ sizeof(int) + sizeof(void));\n"
+          "    int bad5 = (int)_Generic(0, int: 1, double: __extension__ sizeof(int) + sizeof(void));\n"
+          "    return a + b + c + d + e + h + x1 + x2 + x3 + bad1 + bad2 + bad3 + bad4 + bad5 + g1;\n"
+          "}\n" },
+        { "ped/sys_ok.c",
+          "#include <sysh.h>\n"
+          "int f(void) { return (int)SYS_M + sys_fn(); }\n" },
+        { "ped/ext_ok.c",
+          "int g(int);\n"
+          "extern int a[2];\n"
+          "__extension__ int g1 = (int)sizeof(void);\n"
+          "int f(void) {\n"
+          "    int x1 = __extension__ (int)sizeof(void);\n"
+          "    int x2 = (int)(__extension__ (sizeof(void) + sizeof(void)));\n"
+          "    int x3 = __extension__ ({ int z = 1; (int)sizeof(void); });\n"
+          "    int x4 = (int)(__extension__ (sizeof(int) + sizeof(void)));\n"
+          "    int x5 = __extension__ g((int)sizeof(void));\n"
+          "    int x6 = __extension__ a[sizeof(void)];\n"
+          "    int x7 = __extension__ (g)((int)sizeof(void));\n"
+          "    __extension__ int arr[] = {1}, x8 = (int)sizeof(void);\n"
+          "    __extension__ struct __attribute__((packed)) { int i; } s = {(int)sizeof(void)};\n"
+          "    int x9 = 0;\n"
+          "    __extension__ (x9 = (int)sizeof(void));\n"
+          "    int x10 = __extension__ (int[1][1]){{(int)sizeof(void)}}[0][0];\n"
+          "    return g1 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + arr[0] + x8 + s.i + x9 + x10;\n"
+          "}\n" },
+        { "ped/ext_bin.c",
+          "int f(void) { return (int)(__extension__ sizeof(int) + sizeof(void)); }\n" },
+        { "ped/ext_bin_gen.c",
+          "int f(void) { return (int)_Generic(0, int: 1, double: __extension__ sizeof(int) + sizeof(void)); }\n" },
+        { "ped/ext_call_bin.c",
+          "int g(int);\n"
+          "int f(void) { return (int)(__extension__ g(0) + sizeof(void)); }\n" },
+        { "ped/ext_decl_semi.c",
+          "int f(void) { __extension__ int arr[] = {1}; int x = (int)sizeof(void); return arr[0] + x; }\n" },
+        { "ped/ext_nested_paren.c",
+          "int f(void) { return (int)(__extension__ (__extension__ 1) + sizeof(void)); }\n" },
+        { "ped/ext_repeat_assign.c",
+          "int f(void) { int x; __extension__ __extension__ x = (int)sizeof(void); return x; }\n" },
+        { "ped/ext_member_nested.c",
+          "struct A { __extension__ struct { int a[sizeof(void)]; } inner; int b[sizeof(void)]; };\n"
+          "int f(void) { return (int)sizeof(struct A); }\n" },
+        { "ped/ext_alignas_arg.c",
+          "struct B { _Alignas(__extension__ 4) int a[sizeof(void)]; };\n"
+          "int f(void) { return (int)sizeof(struct B); }\n" },
+        { "ped/ext_nested_init_plus.c",
+          "int f(void) { return __extension__ (int[1][1]){{1}}[0][0] + (int)sizeof(void); }\n" },
+        { "ped/spec.c",
+          "struct S { int a[4]; };\n"
+          "int spec(int x) {\n"
+          "    const int k = (int)sizeof(void);\n"
+          "    int arr[k];\n"
+          "    int o = (int)__builtin_offsetof(struct S, a[sizeof(void)]);\n"
+          "    int r = (sizeof(void) == 1) ? (arr[0] = x) : 2;\n"
+          "    return o + r;\n"
+          "}\n" },
+        { "ped/wberr.c",
+          "int f(void) {\n"
+          "    int a = (int)sizeof(void);\n"
+          "    return a + missing_ident;\n"
+          "}\n" },
+        { "ped/fb.c",
+          "int f(void) {\n"
+          "    int a = (int)sizeof(void);\n"
+          "    _Complex double z = 1.0;\n"
+          "    int b = (int)sizeof(void);\n"
+          "    return a + b + (int)__real__ z;\n"
+          "}\n" },
+        { "ped/fb_after.c",
+          "int f(void) {\n"
+          "    _Complex double z = 1.0;\n"
+          "    int b = (int)sizeof(void);\n"
+          "    return b + (int)__real__ z;\n"
+          "}\n" },
+        { "ped/fb_valid.c",
+          "int f(void) {\n"
+          "    _Complex double z = 1.0;\n"
+          "    return (int)__real__ z;\n"
+          "}\n" },
+        { "ped/batch/shared.h", "enum { SHARED_SZ = sizeof(void) };\n" },
+        { "ped/batch/u1.c", "#include \"shared.h\"\nint u1(void) { return SHARED_SZ; }\n" },
+        { "ped/batch/u2.c", "#include \"shared.h\"\nint u2(void) { return SHARED_SZ; }\n" },
+        { "ped/pre/ph.h",
+          "typedef int my_i;\n"
+          "static inline my_i ph_warn(void) { return (int)sizeof(void); }\n"
+          "static inline my_i ph_clean(void) { return (int)sizeof(void *); }\n"
+          "__extension__ static inline my_i ph_ext(void) { return (int)sizeof(void); }\n" },
+        { "ped/pre/p1.c", "#include \"ph.h\"\nint p1(void) { return ph_warn(); }\n" },
+        { "ped/pre/p2.c", "#include \"ph.h\"\nint p2(void) { return ph_warn(); }\n" },
+        { "ped/pre/p3.c", "#include \"ph.h\"\nint p3(void) { return ph_clean() + ph_ext(); }\n" },
+        { "ped/presys/sys/sh.h",
+          "enum { SYS_E = sizeof(void) };\n"
+          "static inline int sh_fn(void) { return (int)sizeof(void); }\n" },
+        { "ped/presys/s1.c", "#include <sh.h>\nint s1(void) { return sh_fn() + SYS_E; }\n" },
+        { "ped/presys/s2.c", "#include <sh.h>\nint s2(void) { return sh_fn() + SYS_E; }\n" },
+        { "ped/presys/s3.c", "#include <sh.h>\nint s3(void) { return sh_fn() + SYS_E; }\n" },
+        { "ped/unity/part.c", "static inline int unity_helper(void) {\n    return (int)sizeof(void);\n}\n" },
+        { "ped/unity/unity.c", "#include \"part.c\"\nint main_u(void) { return unity_helper() + unity_helper(); }\n" },
+        { "ped/man/m1.c", "int f(void) { return (int)sizeof(void); }\n" },
+        { "ped/man/man.txt", "#buster-wf-manifest-v1\njob j1\nsrc m1.c\nobj m1.o\ndep m1.d\ntarget m1.o\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    char opt_driver[BUSTER_WF_FX_PATH];
+    const char* const cc_base = wf_dr_name(fx->cc);
+    snprintf(opt_driver, sizeof(opt_driver), "%.*s%s", (int)(cc_base - fx->cc), fx->cc,
+             strcmp(cc_base, "wf-edit-cc") == 0 ? "wf-edit-opt" : "buster-opt");
+    const bool have_opt = access(opt_driver, X_OK) == 0;
+    const char* const drivers[2] = { fx->cc, opt_driver };
+    const char* const extra_flags[2] = { "", "-O2" };
+    const char* const verify_flags[2] = { "", "-O2 --opt-strict --opt-verify" };
+    const uint32_t ndrv = have_opt ? 2u : 1u;
+
+    // 1. Core GNU/ISO/-pedantic/-pedantic-errors matrix + output & depfile freshness/removal hygiene.
+    static const struct
+    {
+        const char* flags;
+        bool want_fail;
+        uint32_t want_warns;
+        uint32_t want_errs;
+    } modes[] = {
+        { "-std=gnu17", false, 0u, 0u },
+        { "-std=c17", false, 0u, 0u },
+        { "-std=gnu17 -pedantic", false, 1u, 0u },
+        { "-std=c17 -pedantic", false, 1u, 0u },
+        { "-std=gnu17 -pedantic-errors", true, 0u, 1u },
+        { "-std=c17 -pedantic-errors", true, 0u, 1u },
+        { "-std=c17 -pedantic-errors -pedantic", true, 0u, 1u },
+    };
+    for (uint32_t di = 0u; di < ndrv; di += 1u)
+    {
+        for (uint32_t mi = 0u; mi < BUSTER_WF_FX_COUNT(modes); mi += 1u)
+        {
+            wf_dr_write(fx, "ped/out.o", "STALE_OBJ");
+            wf_dr_write(fx, "ped/out.d", "STALE_DEP");
+            const int rc = wf_dr_run(fx, drivers[di], "ped", "%s %s -MD -MF out.d -c t.c -o out.o",
+                                     verify_flags[di], modes[mi].flags);
+            const uint32_t nw = wf_dr_count_in_file(fx->log, "t.c:1: warning: invalid application of 'sizeof' to a void type");
+            const uint32_t ne = wf_dr_count_in_file(fx->log, "t.c:1: error: invalid application of 'sizeof' to a void type");
+            if ((modes[mi].want_fail ? !wf_fx_exited_refusing(rc) : rc != 0) || nw != modes[mi].want_warns || ne != modes[mi].want_errs)
+            {
+                wf_fx_fail(fx, "%s %s on ped/t.c: rc=%d warns=%u errs=%u (want fail=%d w=%u e=%u)",
+                           wf_dr_name(drivers[di]), modes[mi].flags, rc, nw, ne, (int)modes[mi].want_fail,
+                           modes[mi].want_warns, modes[mi].want_errs);
+                wf_fx_print_file(fx->log);
+            }
+            if (modes[mi].want_fail)
+            {
+                wf_dr_need_absent(fx, "pedantic-errors stale object", "ped/out.o");
+                wf_dr_need_absent(fx, "pedantic-errors stale depfile", "ped/out.d");
+            }
+            else
+            {
+                if (!wf_dr_is_elf_object(fx, "ped/out.o") || !wf_file_has(wf_dr_at(fx, "ped/out.d"), "out.o:") ||
+                    wf_file_has(wf_dr_at(fx, "ped/out.d"), "STALE_DEP"))
+                {
+                    wf_fx_fail(fx, "%s %s: expected fresh ELF out.o and fresh out.d", wf_dr_name(drivers[di]), modes[mi].flags);
+                }
+            }
+        }
+    }
+
+    // 2. Valid control sizeof(void *) is silent and byte-identical in every mode.
+    for (uint32_t di = 0u; di < ndrv; di += 1u)
+    {
+        wf_dr_need(fx, "ped/ok base", drivers[di], "ped", "%s -std=c17 -c ok.c -o ok0.o", verify_flags[di]);
+        wf_dr_need(fx, "ped/ok -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ok.c -o ok1.o", verify_flags[di]);
+        if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+        {
+            wf_fx_fail(fx, "%s -pedantic warned on valid sizeof(void *)", wf_dr_name(drivers[di]));
+        }
+        wf_dr_need(fx, "ped/ok -pedantic-errors", drivers[di], "ped", "%s -std=c17 -pedantic-errors -c ok.c -o ok2.o", verify_flags[di]);
+        if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+        {
+            wf_fx_fail(fx, "%s -pedantic-errors warned on valid sizeof(void *)", wf_dr_name(drivers[di]));
+        }
+        wf_dr_same(fx, drivers[di], "sizeof(void *) -pedantic", "ped/ok0.o", "ped/ok1.o");
+        wf_dr_same(fx, drivers[di], "sizeof(void *) -pedantic-errors", "ped/ok0.o", "ped/ok2.o");
+    }
+
+    // 3. All void expression forms, deterministic order, macros, -isystem, __extension__, speculative rollback, unity.
+    for (uint32_t di = 0u; di < ndrv; di += 1u)
+    {
+        if (wf_dr_need(fx, "ped/exprs -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c exprs.c -o exprs.o", verify_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, rule_msg);
+            if (n != 12u || !wf_file_has(fx->log, "exprs.c:4: warning:") || !wf_file_has(fx->log, "exprs.c:16: warning:"))
+            {
+                wf_fx_fail(fx, "%s ped/exprs.c: expected 12 warnings (lines 4..16), got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        if (wf_dr_need(fx, "ped/order -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c order.c -o order.o", verify_flags[di]))
+        {
+            wf_fx_need(fx, wf_copy_file(fx->log, wf_dr_at(fx, "ped/order_%u.log", di)) ? 0 : 1, "copy order log");
+            const uint32_t n = wf_dr_count_in_file(fx->log, rule_msg);
+            if (n != 4u)
+            {
+                wf_fx_fail(fx, "%s ped/order.c: expected 4 warnings (deduped always_inline), got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        if (wf_dr_need(fx, "ped/mac -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -isystem sys -I usr -c mac.c -o mac.o", extra_flags[di]))
+        {
+            wf_fx_need(fx, wf_copy_file(fx->log, wf_dr_at(fx, "ped/mac_%u.log", di)) ? 0 : 1, "copy mac log");
+            const uint32_t n = wf_dr_count_in_file(fx->log, rule_msg);
+            if (n != 15u || !wf_file_has(fx->log, "mac.c:9: warning:") || !wf_file_has(fx->log, "mac.c:17: warning:") ||
+                !wf_file_has(fx->log, "mac.c:18: warning:") || !wf_file_has(fx->log, "mac.c:19: warning:") ||
+                !wf_file_has(fx->log, "mac.c:20: warning:") || !wf_file_has(fx->log, "mac.c:21: warning:") ||
+                !wf_file_has(fx->log, "usrh.h:3: warning:") || wf_file_has(fx->log, "sysh.h"))
+            {
+                wf_fx_fail(fx, "%s ped/mac.c: unexpected warning set (count=%u)", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_need(fx, "ped/sys_ok -pedantic-errors", drivers[di], "ped", "%s -std=c17 -pedantic-errors -isystem sys -c sys_ok.c -o sys_ok.o", verify_flags[di]);
+        wf_dr_need(fx, "ped/ext_ok -pedantic-errors", drivers[di], "ped", "%s -std=c17 -pedantic-errors -c ext_ok.c -o ext_ok.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_bin -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_bin.c -o ext_bin.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_bin.c:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_bin.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_bin.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_bin.c -o ext_bin_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_bin_gen -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_bin_gen.c -o ext_bin_gen.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_bin_gen.c:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_bin_gen.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_bin_gen.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_bin_gen.c -o ext_bin_gen_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_call_bin -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_call_bin.c -o ext_call_bin.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_call_bin.c:2: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_call_bin.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_call_bin.c:2: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_call_bin.c -o ext_call_bin_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_decl_semi -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_decl_semi.c -o ext_decl_semi.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_decl_semi.c:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_decl_semi.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_decl_semi.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_decl_semi.c -o ext_decl_semi_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_nested_paren -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_nested_paren.c -o ext_nested_paren.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_nested_paren.c:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_nested_paren.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_nested_paren.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_nested_paren.c -o ext_nested_paren_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_repeat_assign -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_repeat_assign.c -o ext_repeat_assign.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_repeat_assign.c:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_repeat_assign.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_repeat_assign.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_repeat_assign.c -o ext_repeat_assign_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_member_nested -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_member_nested.c -o ext_member_nested.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_member_nested.c:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_member_nested.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_member_nested.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_member_nested.c -o ext_member_nested_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_alignas_arg -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_alignas_arg.c -o ext_alignas_arg.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_alignas_arg.c:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_alignas_arg.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_alignas_arg.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_alignas_arg.c -o ext_alignas_arg_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_nested_init_plus -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_nested_init_plus.c -o ext_nested_init_plus.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_nested_init_plus.c:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_nested_init_plus.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_nested_init_plus.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_nested_init_plus.c -o ext_nested_init_plus_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/spec -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c spec.c -o spec.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, rule_msg);
+            if (n != 3u)
+            {
+                wf_fx_fail(fx, "%s ped/spec.c: expected 3 warnings (no speculative duplicate), got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, rule_msg, drivers[di], "ped", "%s -std=c17 -pedantic-errors -c spec.c -o spec_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/unity -pedantic", drivers[di], "ped/unity", "%s -std=c17 -pedantic -c unity.c -o unity.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "part.c:2: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/unity.c: expected 1 warning at part.c:2, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        // Warning before fatal error: warning appears first, stale outputs removed, exit 1.
+        wf_dr_write(fx, "ped/wberr.o", "STALE_OBJ");
+        wf_dr_write(fx, "ped/wberr.d", "STALE_DEP");
+        wf_dr_refuse(fx, "use of undeclared identifier 'missing_ident'", drivers[di], "ped",
+                     "%s -std=c17 -pedantic -MD -MF wberr.d -c wberr.c -o wberr.o", extra_flags[di]);
+        wf_dr_need_absent(fx, "warning-before-error stale object", "ped/wberr.o");
+        wf_dr_need_absent(fx, "warning-before-error stale depfile", "ped/wberr.d");
+        {
+            FILE* const fp = fopen(fx->log, "rb");
+            char buf[4096] = "";
+            if (fp != NULL)
+            {
+                buf[fread(buf, 1u, sizeof(buf) - 1u, fp)] = '\0';
+                (void)fclose(fp);
+            }
+            const char* const pw = strstr(buf, "wberr.c:2: warning:");
+            const char* const pe = strstr(buf, "wberr.c:3: error:");
+            if (pw == NULL || pe == NULL || pw > pe)
+            {
+                wf_fx_fail(fx, "%s ped/wberr.c: warning must precede error: %s", wf_dr_name(drivers[di]), buf);
+            }
+        }
+        // Repeated inputs sharing a user header in one batch: every affected TU is diagnosed.
+        if (wf_dr_need(fx, "ped/batch -pedantic", drivers[di], "ped/batch", "%s -std=c17 -pedantic -c u1.c u2.c", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "shared.h:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 2u)
+            {
+                wf_fx_fail(fx, "%s ped/batch: expected 2 warnings (one per TU), got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "shared.h:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped/batch",
+                     "%s -std=c17 -pedantic-errors -c u1.c -o u1e.o", extra_flags[di]);
+    }
+    if (have_opt)
+    {
+        wf_dr_same(fx, opt_driver, "deterministic warning order cc vs opt", "ped/order_0.log", "ped/order_1.log");
+        wf_dr_same(fx, opt_driver, "macro/header warning parity cc vs opt", "ped/mac_0.log", "ped/mac_1.log");
+
+        // 4. Optimizer fallback + --opt-strict contracts.
+        if (wf_dr_need(fx, "ped/fb -O2 -pedantic", opt_driver, "ped", "-O2 -std=c17 -pedantic -c fb.c -o fb.o"))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, rule_msg);
+            if (n != 2u || !wf_file_has(fx->log, "fb.c:2: warning:") || !wf_file_has(fx->log, "fb.c:4: warning:"))
+            {
+                wf_fx_fail(fx, "buster-opt -O2 -pedantic ped/fb.c: expected 2 deduped warnings across fallback, got %u", n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "fb.c:2: error: invalid application of 'sizeof' to a void type", opt_driver, "ped",
+                     "-O2 --opt-strict -std=c17 -pedantic-errors -c fb.c -o fb_s.o");
+        wf_dr_refuse(fx, "fb_after.c:3: error: invalid application of 'sizeof' to a void type", opt_driver, "ped",
+                     "-O2 --opt-strict -std=c17 -pedantic-errors -c fb_after.c -o fb_as.o");
+        wf_dr_need(fx, "ped/fb_valid fallback under -pedantic-errors", opt_driver, "ped",
+                   "-O2 -std=c17 -pedantic-errors -c fb_valid.c -o fb_v.o");
+        wf_dr_refuse(fx, "--opt-strict", opt_driver, "ped",
+                     "-O2 --opt-strict -std=c17 -pedantic-errors -c fb_valid.c -o fb_vs.o");
+    }
+
+    // 5. Preamble reuse with deferred inline warnings and clean system headers.
+    if (wf_dr_need(fx, "ped/pre deferred inline", fx->cc, "ped/pre", "-std=c17 -pedantic -c p1.c p2.c p3.c"))
+    {
+        const uint32_t n = wf_dr_count_in_file(fx->log, "ph.h:2: warning: invalid application of 'sizeof' to a void type");
+        if (n != 2u)
+        {
+            wf_fx_fail(fx, "ped/pre: expected 2 warnings, got %u", n);
+            wf_fx_print_file(fx->log);
+        }
+    }
+    if (wf_dr_need(fx, "ped/presys -isystem batch", fx->cc, "ped/presys", "-std=c17 -pedantic -isystem sys -c s1.c s2.c s3.c"))
+    {
+        if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+        {
+            wf_fx_fail(fx, "ped/presys: expected 0 warnings");
+            wf_fx_print_file(fx->log);
+        }
+    }
+
+    // 6. Many-warning scaling (256 warnings in one TU -> WfDiagBuf growth + heapsort).
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "ped/many.c"), "wb");
+        if (wf_fx_need(fx, fp != NULL ? 0 : 1, "ped/many.c"))
+        {
+            fputs("int many(void) {\n    int s = 0;\n", fp);
+            for (uint32_t i = 0u; i < 256u; i += 1u)
+            {
+                fputs("    s += (int)sizeof(void);\n", fp);
+            }
+            fputs("    return s;\n}\n", fp);
+            (void)fclose(fp);
+            for (uint32_t di = 0u; di < ndrv; di += 1u)
+            {
+                if (wf_dr_need(fx, "ped/many -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c many.c -o many.o", extra_flags[di]))
+                {
+                    const uint32_t n = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (n != 256u || !wf_file_has(fx->log, "many.c:3: warning:") || !wf_file_has(fx->log, "many.c:258: warning:"))
+                    {
+                        wf_fx_fail(fx, "%s ped/many.c: expected 256 warnings (lines 3..258), got %u", wf_dr_name(drivers[di]), n);
+                    }
+                }
+            }
+        }
+    }
+
+    // 7. Manifest mode hygiene with -pedantic and -pedantic-errors.
+    wf_dr_write(fx, "ped/man/m1.o", "STALE_OBJ");
+    wf_dr_write(fx, "ped/man/m1.d", "STALE_DEP");
+    if (wf_dr_need(fx, "ped/man -pedantic", fx->cc, "ped/man", "-std=c17 -pedantic --manifest man.txt"))
+    {
+        if (wf_dr_count_in_file(fx->log, "m1.c:1: warning: [request j1] invalid application of 'sizeof' to a void type") != 1u ||
+            !wf_dr_is_elf_object(fx, "ped/man/m1.o") || !wf_file_has(wf_dr_at(fx, "ped/man/m1.d"), "m1.o:"))
+        {
+            wf_fx_fail(fx, "ped/man -pedantic: expected 1 [request j1] warning and fresh outputs");
+            wf_fx_print_file(fx->log);
+        }
+    }
+    wf_dr_write(fx, "ped/man/m1.o", "STALE_OBJ");
+    wf_dr_write(fx, "ped/man/m1.d", "STALE_DEP");
+    wf_dr_refuse(fx, "m1.c:1: error: [request j1] invalid application of 'sizeof' to a void type",
+                 fx->cc, "ped/man", "-std=c17 -pedantic-errors --manifest man.txt");
+    wf_dr_need_absent(fx, "manifest pedantic-errors stale object", "ped/man/m1.o");
+    wf_dr_need_absent(fx, "manifest pedantic-errors stale depfile", "ped/man/m1.d");
+
+    // 8. Unchosen _Generic associations and __extension__ scope across deferred/captured/inlined bodies (#6493).
+    {
+        static const WfDrFile rev_files[] = {
+            { "ped/gen_unchosen.c",
+              "int f(void) { return _Generic(0, int: 1, default: (int)sizeof(void)); }\n" },
+            { "ped/gen_cases.c",
+              "int h(int x);\n"
+              "enum { GE = _Generic(0, int: 1, default: (int)sizeof(void)) };\n"
+              "int f(void *p) {\n"
+              "    int a = _Generic(0, int: 1, double: (int)sizeof(*p));\n"
+              "    int b = _Generic(0, int: 1, double: _Generic(1.0, double: 2, default: (int)sizeof(void)));\n"
+              "    int c = _Generic(h((int)sizeof(void)), int: 1, default: 2);\n"
+              "    int d = _Generic(0, int: 1, default: ({ void *q = 0; (int)sizeof(*q); }));\n"
+              "    int e = (int)sizeof(h((int)sizeof(void)));\n"
+              "    return a + b + c + d + e + GE;\n"
+              "}\n" },
+            { "ped/gen_ok.c",
+              "int f(int *ip) {\n"
+              "    int a = _Generic(0, int: 1, char *: (int)sizeof(*ip));\n"
+              "    int b = _Generic(0, int: 1, double: (int)sizeof(void *));\n"
+              "    int c = __extension__ _Generic(0, int: 1, default: (int)sizeof(void));\n"
+              "    int d = _Generic(0, int: 1, default: __extension__ (int)sizeof(void));\n"
+              "    return a + b + c + d;\n"
+              "}\n" },
+            { "ped/ext_fn.c",
+              "__extension__ static inline int inner(void) { return (int)sizeof(void); }\n"
+              "int f(void) { return inner(); }\n" },
+            { "ped/ext_fn_ok.c",
+              "static inline int fwd_then_ext(void);\n"
+              "__extension__ static inline int fwd_then_ext(void) { return (int)sizeof(void); }\n"
+              "__extension__ static inline __attribute__((always_inline)) int ai_ext(int x) { return x + (int)sizeof(void); }\n"
+              "__extension__ int plain_ext(void) { return (int)sizeof(void); }\n"
+              "int caller(void) { return fwd_then_ext() + fwd_then_ext() + ai_ext(1) + ai_ext(2) + plain_ext(); }\n" },
+            { "ped/ext_fn_nobleed.c",
+              "__extension__ static inline int inner_ext(void) { return (int)sizeof(void); }\n"
+              "int after_inline(void) { return inner_ext() + (int)sizeof(void); }\n"
+              "__extension__ int f_ext(void) { return (int)sizeof(void); }\n"
+              "int after_plain(void) { return f_ext() + (int)sizeof(void); }\n"
+              "__extension__ static inline int fwd_ext_only(void);\n"
+              "static inline int fwd_ext_only(void) { return (int)sizeof(void); }\n"
+              "static inline __attribute__((always_inline)) int ai_bad(void) { return (int)sizeof(void); }\n"
+              "__extension__ int caller_ext(void) { return ai_bad() + ai_bad() + fwd_ext_only() + fwd_ext_only(); }\n" },
+        };
+        static const char* const stds[2] = { "-std=c17", "-std=gnu17" };
+        wf_dr_write_files(fx, rev_files, BUSTER_WF_FX_COUNT(rev_files));
+
+        // Multi-tile (non-in_tile_lazy) __extension__ static inline test (>64K tokens -> out-of-tile deferred store).
+        FILE* const bfp = fopen(wf_dr_at(fx, "ped/ext_big.c"), "wb");
+        if (wf_fx_need(fx, bfp != NULL ? 0 : 1, "ped/ext_big.c"))
+        {
+            fputs("__extension__ static inline int big_ext(void) { return (int)sizeof(void); }\n", bfp);
+            for (uint32_t i = 0u; i < 18000u; i += 1u)
+            {
+                fprintf(bfp, "extern int pad_%u;\n", i);
+            }
+            fputs("int big_ok(void) { return big_ext(); }\n", bfp);
+            (void)fclose(bfp);
+        }
+
+        for (uint32_t di = 0u; di < ndrv; di += 1u)
+        {
+            for (uint32_t si = 0u; si < 2u; si += 1u)
+            {
+                // Unchosen _Generic arm: warn under -pedantic keeping fresh outputs; error under -pedantic-errors removing stale outputs.
+                wf_dr_write(fx, "ped/gen_u.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/gen_u.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/gen_unchosen -pedantic", drivers[di], "ped",
+                               "%s %s -pedantic -MD -MF gen_u.d -c gen_unchosen.c -o gen_u.o", verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "gen_unchosen.c:1: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 1u || !wf_dr_is_elf_object(fx, "ped/gen_u.o") || !wf_file_has(wf_dr_at(fx, "ped/gen_u.d"), "gen_u.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s -pedantic ped/gen_unchosen.c: expected 1 warning and fresh outputs, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                wf_dr_write(fx, "ped/gen_u.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/gen_u.d", "STALE_DEP");
+                wf_dr_refuse(fx, "gen_unchosen.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                             "%s %s -pedantic-errors -MD -MF gen_u.d -c gen_unchosen.c -o gen_u.o", verify_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "gen_unchosen stale object", "ped/gen_u.o");
+                wf_dr_need_absent(fx, "gen_unchosen stale depfile", "ped/gen_u.d");
+
+                // Valid and __extension__-suppressed _Generic controls stay silent.
+                if (wf_dr_need(fx, "ped/gen_ok -pedantic-errors", drivers[di], "ped",
+                               "%s %s -pedantic-errors -c gen_ok.c -o gen_ok.o", verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s -pedantic-errors ped/gen_ok.c: unexpected diagnostic", wf_dr_name(drivers[di]), stds[si]);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+
+                // __extension__ static inline callee: silent under both -pedantic and -pedantic-errors with fresh outputs.
+                wf_dr_write(fx, "ped/ext_fn.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/ext_fn.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/ext_fn -pedantic", drivers[di], "ped",
+                               "%s %s -pedantic -MD -MF ext_fn.d -c ext_fn.c -o ext_fn.o", verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u || !wf_dr_is_elf_object(fx, "ped/ext_fn.o") ||
+                        !wf_file_has(wf_dr_at(fx, "ped/ext_fn.d"), "ext_fn.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s -pedantic ped/ext_fn.c: expected 0 warnings and fresh outputs",
+                                   wf_dr_name(drivers[di]), stds[si]);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                wf_dr_write(fx, "ped/ext_fn.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/ext_fn.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/ext_fn -pedantic-errors", drivers[di], "ped",
+                               "%s %s -pedantic-errors -MD -MF ext_fn.d -c ext_fn.c -o ext_fn.o", verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u || !wf_dr_is_elf_object(fx, "ped/ext_fn.o") ||
+                        !wf_file_has(wf_dr_at(fx, "ped/ext_fn.d"), "ext_fn.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s -pedantic-errors ped/ext_fn.c: expected 0 diagnostics and fresh outputs",
+                                   wf_dr_name(drivers[di]), stds[si]);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+            }
+
+            // Nested, constant-expression, controlling-expr, and statement-expr _Generic cases.
+            if (wf_dr_need(fx, "ped/gen_cases -pedantic", drivers[di], "ped",
+                           "%s -std=c17 -pedantic -c gen_cases.c -o gen_cases.o", extra_flags[di]))
+            {
+                wf_fx_need(fx, wf_copy_file(fx->log, wf_dr_at(fx, "ped/gen_cases_%u.log", di)) ? 0 : 1, "copy gen_cases log");
+                const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                if (nw != 6u || !wf_file_has(fx->log, "gen_cases.c:2: warning:") || !wf_file_has(fx->log, "gen_cases.c:4: warning:") ||
+                    !wf_file_has(fx->log, "gen_cases.c:5: warning:") || !wf_file_has(fx->log, "gen_cases.c:6: warning:") ||
+                    !wf_file_has(fx->log, "gen_cases.c:7: warning:") || !wf_file_has(fx->log, "gen_cases.c:8: warning:"))
+                {
+                    wf_fx_fail(fx, "%s ped/gen_cases.c: expected 6 warnings (lines 2,4,5,6,7,8), got %u", wf_dr_name(drivers[di]), nw);
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            wf_dr_refuse(fx, "gen_cases.c:2: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                         "%s -std=c17 -pedantic-errors -c gen_cases.c -o gen_cases_e.o", extra_flags[di]);
+
+            // Extended valid __extension__ function forms (forward decl, always_inline, plain, multi-tile).
+            if (wf_dr_need(fx, "ped/ext_fn_ok -pedantic-errors", drivers[di], "ped",
+                           "%s -std=c17 -pedantic-errors -c ext_fn_ok.c -o ext_fn_ok.o", verify_flags[di]))
+            {
+                if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                {
+                    wf_fx_fail(fx, "%s ped/ext_fn_ok.c: expected 0 diagnostics", wf_dr_name(drivers[di]));
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            if (wf_dr_need(fx, "ped/ext_big -pedantic-errors", drivers[di], "ped",
+                           "%s -std=c17 -pedantic-errors -c ext_big.c -o ext_big.o", verify_flags[di]))
+            {
+                if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                {
+                    wf_fx_fail(fx, "%s ped/ext_big.c: expected 0 diagnostics", wf_dr_name(drivers[di]));
+                    wf_fx_print_file(fx->log);
+                }
+            }
+
+            // Non-bleed and TU-wide uniqueness: next function, forward-decl only, caller->always_inline callee isolation.
+            if (wf_dr_need(fx, "ped/ext_fn_nobleed -pedantic", drivers[di], "ped",
+                           "%s -std=c17 -pedantic -c ext_fn_nobleed.c -o ext_fn_nobleed.o", verify_flags[di]))
+            {
+                wf_fx_need(fx, wf_copy_file(fx->log, wf_dr_at(fx, "ped/nobleed_%u.log", di)) ? 0 : 1, "copy nobleed log");
+                const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                if (nw != 4u || !wf_file_has(fx->log, "ext_fn_nobleed.c:2: warning:") ||
+                    !wf_file_has(fx->log, "ext_fn_nobleed.c:4: warning:") ||
+                    !wf_file_has(fx->log, "ext_fn_nobleed.c:6: warning:") ||
+                    !wf_file_has(fx->log, "ext_fn_nobleed.c:7: warning:"))
+                {
+                    wf_fx_fail(fx, "%s ped/ext_fn_nobleed.c: expected 4 warnings (lines 2,4,6,7), got %u", wf_dr_name(drivers[di]), nw);
+                    wf_fx_print_file(fx->log);
+                }
+            }
+            wf_dr_refuse(fx, "ext_fn_nobleed.c:2: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                         "%s -std=c17 -pedantic-errors -c ext_fn_nobleed.c -o ext_fn_nobleed_e.o", verify_flags[di]);
+        }
+        if (have_opt)
+        {
+            wf_dr_same(fx, opt_driver, "_Generic warning parity cc vs opt", "ped/gen_cases_0.log", "ped/gen_cases_1.log");
+            wf_dr_same(fx, opt_driver, "__extension__ non-bleed parity cc vs opt", "ped/nobleed_0.log", "ped/nobleed_1.log");
+        }
+    }
+
+    // 9. Mixed user/system header occurrence identity, cold/batch replay parity, system forwarding, and #include_next (#6493).
+    {
+        static const WfDrFile mix_files[] = {
+            { "ped/mix/shared/un.h",
+              "#ifdef MIX_A\n"
+              "#define MIX_MAC_A sizeof(void)\n"
+              "static inline int mix_fn_a(void) { return (int)sizeof(void); }\n"
+              "#endif\n"
+              "#ifdef MIX_B\n"
+              "#define MIX_MAC_B sizeof(void)\n"
+              "static inline int mix_fn_b(void) { return (int)sizeof(void); }\n"
+              "#endif\n"
+              "#ifdef MIX_C\n"
+              "static inline int mix_fn_c(void) { return (int)sizeof(void); }\n"
+              "#endif\n" },
+            { "ped/mix/sys_then_usr.c",
+              "#define MIX_A\n"
+              "#include <un.h>\n"
+              "#undef MIX_A\n"
+              "#define MIX_B\n"
+              "#include \"un.h\"\n"
+              "#undef MIX_B\n"
+              "int f(void) { return (int)MIX_MAC_A + mix_fn_a() + (int)MIX_MAC_B + mix_fn_b(); }\n" },
+            { "ped/mix/usr_then_sys.c",
+              "#define MIX_A\n"
+              "#include \"un.h\"\n"
+              "#undef MIX_A\n"
+              "#define MIX_B\n"
+              "#include <un.h>\n"
+              "#undef MIX_B\n"
+              "#define MIX_C\n"
+              "#include <un.h>\n"
+              "#undef MIX_C\n"
+              "int f(void) { return (int)MIX_MAC_A + mix_fn_a() + (int)MIX_MAC_B + mix_fn_b() + mix_fn_c(); }\n" },
+            { "ped/mix/shared/gh.h",
+              "#ifndef MIX_GH_H\n"
+              "#define MIX_GH_H\n"
+              "enum { GH_E = sizeof(void) };\n"
+              "static inline int gh_fn(void) { return (int)sizeof(void); }\n"
+              "#endif\n" },
+            { "ped/mix/b_sys.c", "#include <gh.h>\nint b_sys(void) { return GH_E + gh_fn(); }\n" },
+            { "ped/mix/b_usr.c", "#include \"gh.h\"\nint b_usr(void) { return GH_E + gh_fn(); }\n" },
+            { "ped/mix/b_sys2.c", "#include <gh.h>\nint b_sys2(void) { return GH_E + gh_fn(); }\n" },
+            { "ped/mix/b_usr2.c", "#include \"gh.h\"\nint b_usr2(void) { return GH_E + gh_fn(); }\n" },
+            { "ped/mix/usr/uonly.h", "static inline int uonly_fn(void) { return (int)sizeof(void); }\n" },
+            { "ped/mix/sys/sys_fwd.h", "#include \"uonly.h\"\nstatic inline int sys_fwd_fn(void) { return uonly_fn(); }\n" },
+            { "ped/mix/fwd_sys.c", "#include <sys_fwd.h>\nint fwd_s(void) { return sys_fwd_fn(); }\n" },
+            { "ped/mix/fwd_usr.c", "#include \"uonly.h\"\nint fwd_u(void) { return uonly_fn(); }\n" },
+            { "ped/mix/fwd_sys2.c", "#include <sys_fwd.h>\nint fwd_s2(void) { return sys_fwd_fn(); }\n" },
+            { "ped/mix/usr/uwrap.h",
+              "#ifndef UWRAP_H\n"
+              "#define UWRAP_H\n"
+              "#include_next <uwrap.h>\n"
+              "static inline int uwrap_fn(void) { return (int)sizeof(void); }\n"
+              "#endif\n" },
+            { "ped/mix/sys/uwrap.h", "static inline int swrap_fn(void) { return (int)sizeof(void); }\n" },
+            { "ped/mix/sys/snext.h", "#include_next <snext.h>\nstatic inline int snext1(void) { return (int)sizeof(void); }\n" },
+            { "ped/mix/sys2/snext.h", "static inline int snext2(void) { return (int)sizeof(void); }\n" },
+            { "ped/mix/next_u1.c", "#include \"uwrap.h\"\nint nu1(void) { return uwrap_fn() + swrap_fn(); }\n" },
+            { "ped/mix/next_u2.c", "#include \"uwrap.h\"\nint nu2(void) { return uwrap_fn() + swrap_fn(); }\n" },
+            { "ped/mix/next_s1.c", "#include <snext.h>\nint ns1(void) { return snext1() + snext2(); }\n" },
+            { "ped/mix/next_s2.c", "#include <snext.h>\nint ns2(void) { return snext1() + snext2(); }\n" },
+        };
+        static const char* const stds[2] = { "-std=c17", "-std=gnu17" };
+        wf_dr_write_files(fx, mix_files, BUSTER_WF_FX_COUNT(mix_files));
+
+        for (uint32_t di = 0u; di < ndrv; di += 1u)
+        {
+            for (uint32_t si = 0u; si < 2u; si += 1u)
+            {
+                // 9a. Same physical header included as both <un.h> (system) and "un.h" (user) in one TU, both orders.
+                wf_dr_write(fx, "ped/mix/stu.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/mix/stu.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/mix sys_then_usr -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -iquote shared -isystem shared -MD -MF stu.d -c sys_then_usr.c -o stu.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 2u || !wf_file_has(fx->log, "sys_then_usr.c:7: warning:") ||
+                        !wf_file_has(fx->log, "shared/un.h:7: warning:") || wf_file_has(fx->log, "shared/un.h:3:") ||
+                        !wf_dr_is_elf_object(fx, "ped/mix/stu.o") || !wf_file_has(wf_dr_at(fx, "ped/mix/stu.d"), "stu.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s sys_then_usr: expected 2 warnings (line 7 + un.h:7) and fresh outputs, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                wf_dr_write(fx, "ped/mix/stu.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/mix/stu.d", "STALE_DEP");
+                wf_dr_refuse(fx, rule_msg, drivers[di], "ped/mix",
+                             "%s %s -pedantic-errors -iquote shared -isystem shared -MD -MF stu.d -c sys_then_usr.c -o stu.o",
+                             verify_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "sys_then_usr stale object", "ped/mix/stu.o");
+                wf_dr_need_absent(fx, "sys_then_usr stale depfile", "ped/mix/stu.d");
+
+                wf_dr_write(fx, "ped/mix/uts.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/mix/uts.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/mix usr_then_sys -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -iquote shared -isystem shared -MD -MF uts.d -c usr_then_sys.c -o uts.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 2u || !wf_file_has(fx->log, "usr_then_sys.c:10: warning:") ||
+                        !wf_file_has(fx->log, "shared/un.h:3: warning:") || wf_file_has(fx->log, "shared/un.h:7:") ||
+                        wf_file_has(fx->log, "shared/un.h:10:") ||
+                        !wf_dr_is_elf_object(fx, "ped/mix/uts.o") || !wf_file_has(wf_dr_at(fx, "ped/mix/uts.d"), "uts.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s usr_then_sys: expected 2 warnings (line 10 + un.h:3) and fresh outputs, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                wf_dr_write(fx, "ped/mix/uts.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/mix/uts.d", "STALE_DEP");
+                wf_dr_refuse(fx, rule_msg, drivers[di], "ped/mix",
+                             "%s %s -pedantic-errors -iquote shared -isystem shared -MD -MF uts.d -c usr_then_sys.c -o uts.o",
+                             verify_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "usr_then_sys stale object", "ped/mix/uts.o");
+                wf_dr_need_absent(fx, "usr_then_sys stale depfile", "ped/mix/uts.d");
+
+                // 9b. Cold single-unit vs batch parity (both batch orders, GNU & ISO, -pedantic & -pedantic-errors).
+                if (wf_dr_need(fx, "ped/mix cold b_sys -pedantic-errors", drivers[di], "ped/mix",
+                               "%s %s -pedantic-errors -iquote shared -isystem shared -c b_sys.c -o b_sys.o",
+                               verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s cold b_sys: expected 0 diagnostics", wf_dr_name(drivers[di]), stds[si]);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix cold b_usr -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -iquote shared -isystem shared -c b_usr.c -o b_usr.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 2u || !wf_file_has(fx->log, "shared/gh.h:3: warning:") || !wf_file_has(fx->log, "shared/gh.h:4: warning:"))
+                    {
+                        wf_fx_fail(fx, "%s %s cold b_usr: expected 2 warnings (gh.h:3,4), got %u", wf_dr_name(drivers[di]), stds[si], nw);
+                    }
+                }
+                wf_dr_write(fx, "ped/mix/b_usr_e.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/mix/b_usr_e.d", "STALE_DEP");
+                wf_dr_refuse(fx, "shared/gh.h:3: error: invalid application of 'sizeof' to a void type", drivers[di], "ped/mix",
+                             "%s %s -pedantic-errors -iquote shared -isystem shared -MD -MF b_usr_e.d -c b_usr.c -o b_usr_e.o",
+                             verify_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "cold b_usr stale object", "ped/mix/b_usr_e.o");
+                wf_dr_need_absent(fx, "cold b_usr stale depfile", "ped/mix/b_usr_e.d");
+
+                if (wf_dr_need(fx, "ped/mix batch sys-first -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -iquote shared -isystem shared -c b_sys.c b_usr.c b_usr2.c b_sys2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 4u)
+                    {
+                        wf_fx_fail(fx, "%s %s batch sys-first: expected 4 warnings, got %u", wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix batch usr-first -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -iquote shared -isystem shared -c b_usr.c b_sys.c b_sys2.c b_usr2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 4u)
+                    {
+                        wf_fx_fail(fx, "%s %s batch usr-first: expected 4 warnings, got %u", wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix batch sys-only -pedantic-errors", drivers[di], "ped/mix",
+                               "%s %s -pedantic-errors -iquote shared -isystem shared -c b_sys.c b_sys2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s batch sys-only: expected 0 diagnostics", wf_dr_name(drivers[di]), stds[si]);
+                    }
+                }
+                wf_dr_write(fx, "ped/mix/b_usr.o", "STALE_OBJ");
+                wf_dr_refuse(fx, "shared/gh.h:3: error: invalid application of 'sizeof' to a void type", drivers[di], "ped/mix",
+                             "%s %s -pedantic-errors -iquote shared -isystem shared -c b_sys.c b_usr.c",
+                             extra_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "batch b_usr stale object", "ped/mix/b_usr.o");
+
+                // 9c. System-to-user forwarding (<sys_fwd.h> includes "uonly.h"): cold vs batch in both orders.
+                if (wf_dr_need(fx, "ped/mix fwd_sys -pedantic-errors", drivers[di], "ped/mix",
+                               "%s %s -pedantic-errors -I usr -isystem sys -c fwd_sys.c -o fwd_sys.o",
+                               verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s cold fwd_sys: expected 0 diagnostics", wf_dr_name(drivers[di]), stds[si]);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix fwd batch sys-first -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -I usr -isystem sys -c fwd_sys.c fwd_usr.c fwd_sys2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "usr/uonly.h:1: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 1u)
+                    {
+                        wf_fx_fail(fx, "%s %s fwd batch sys-first: expected 1 warning (fwd_usr only), got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix fwd batch usr-first -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -I usr -isystem sys -c fwd_usr.c fwd_sys.c fwd_sys2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "usr/uonly.h:1: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 1u)
+                    {
+                        wf_fx_fail(fx, "%s %s fwd batch usr-first: expected 1 warning (fwd_usr only), got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+
+                // 9d. #include_next forwarding (usr -> sys and sys -> sys2) across cold and batch compositional replay.
+                if (wf_dr_need(fx, "ped/mix next_u cold -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -I usr -isystem sys -c next_u1.c -o next_u1.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 1u || !wf_file_has(fx->log, "usr/uwrap.h:4: warning:") || wf_file_has(fx->log, "sys/uwrap.h"))
+                    {
+                        wf_fx_fail(fx, "%s %s cold next_u1: expected 1 warning at usr/uwrap.h:4 only, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix next_u batch -pedantic", drivers[di], "ped/mix",
+                               "%s %s -pedantic -I usr -isystem sys -c next_u1.c next_u2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 2u || wf_file_has(fx->log, "sys/uwrap.h"))
+                    {
+                        wf_fx_fail(fx, "%s %s batch next_u: expected 2 warnings at usr/uwrap.h:4 only, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/mix next_s batch -pedantic-errors", drivers[di], "ped/mix",
+                               "%s %s -pedantic-errors -isystem sys -isystem sys2 -c next_s1.c next_s2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s batch next_s: expected 0 diagnostics", wf_dr_name(drivers[di]), stds[si]);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+            }
+        }
+
+        // 9e. Mixed path strings to the same physical (dev, ino) via symlink: user symlink reports its own path, system target suppressed.
+        wf_dr_write(fx, "ped/mix/sys/real_h.h",
+                    "#ifdef ALIAS_S\nstatic inline int real_s(void) { return (int)sizeof(void); }\n#endif\n"
+                    "#ifdef ALIAS_U\nstatic inline int real_u(void) { return (int)sizeof(void); }\n#endif\n");
+        wf_dr_write(fx, "ped/mix/sym_mix.c",
+                    "#define ALIAS_S\n#include <real_h.h>\n#undef ALIAS_S\n"
+                    "#define ALIAS_U\n#include \"alias_h.h\"\n#undef ALIAS_U\n"
+                    "int sm(void) { return real_s() + real_u(); }\n");
+        (void)unlink(wf_dr_at(fx, "ped/mix/usr/alias_h.h"));
+        if (symlink("../sys/real_h.h", wf_dr_at(fx, "ped/mix/usr/alias_h.h")) == 0)
+        {
+            for (uint32_t di = 0u; di < ndrv; di += 1u)
+            {
+                if (wf_dr_need(fx, "ped/mix sym_mix -pedantic", drivers[di], "ped/mix",
+                               "%s -std=c17 -pedantic -I usr -isystem sys -c sym_mix.c -o sym_mix.o", verify_flags[di]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 1u || !wf_file_has(fx->log, "usr/alias_h.h:5: warning:") || wf_file_has(fx->log, "real_h.h"))
+                    {
+                        wf_fx_fail(fx, "%s sym_mix: expected 1 warning at usr/alias_h.h:5 only, got %u",
+                                   wf_dr_name(drivers[di]), nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+            }
+        }
+
+        // 9f. Repeated active user inclusions of an unguarded header emit one warning per occurrence while keeping
+        // same-occurrence dedup (always_inline, fallback), skipped include guards, and system suppression (#6493).
+        static const WfDrFile rep_files[] = {
+            { "ped/rep/common/repeat.h",
+              "static inline unsigned FUNC(void)\n"
+              "{\n"
+              "    return (unsigned)sizeof(void);\n"
+              "}\n" },
+            { "ped/rep/common/repeat_ai.h",
+              "static inline __attribute__((always_inline)) unsigned FUNC(void)\n"
+              "{\n"
+              "    return (unsigned)sizeof(void);\n"
+              "}\n" },
+            { "ped/rep/common/repeat_fb.h",
+              "static inline unsigned FUNC(void)\n"
+              "{\n"
+              "    _Complex double z = 1.0;\n"
+              "    return (unsigned)sizeof(void) + (unsigned)__real__ z;\n"
+              "}\n" },
+            { "ped/rep/common/guarded.h",
+              "#ifndef PED_REP_GUARDED_H\n"
+              "#define PED_REP_GUARDED_H\n"
+              "static inline unsigned guarded_fn(void) { return (unsigned)sizeof(void); }\n"
+              "#endif\n" },
+            { "ped/rep/common/wrap.h",
+              "#define FUNC first\n"
+              "#include \"repeat.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"repeat.h\"\n"
+              "#undef FUNC\n" },
+            { "ped/rep/both.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"common/repeat.h\"\n"
+              "unsigned called(void) { return first() + second(); }\n" },
+            { "ped/rep/both2.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"common/repeat.h\"\n"
+              "unsigned called2(void) { return first() + second(); }\n" },
+            { "ped/rep/only_first.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat.h\"\n"
+              "unsigned only_f(void) { return first(); }\n" },
+            { "ped/rep/only_second.c",
+              "#define FUNC second\n"
+              "#include \"common/repeat.h\"\n"
+              "unsigned only_s(void) { return second(); }\n" },
+            { "ped/rep/sys_usr.c",
+              "#define FUNC first\n"
+              "#include <repeat.h>\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"common/repeat.h\"\n"
+              "unsigned called(void) { return first() + second(); }\n" },
+            { "ped/rep/usr_sys.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include <repeat.h>\n"
+              "unsigned called(void) { return first() + second(); }\n" },
+            { "ped/rep/sys_sys.c",
+              "#define FUNC first\n"
+              "#include <repeat.h>\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include <repeat.h>\n"
+              "unsigned called(void) { return first() + second(); }\n" },
+            { "ped/rep/both_ai.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat_ai.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"common/repeat_ai.h\"\n"
+              "unsigned called(void) { return first() + first() + second() + second(); }\n" },
+            { "ped/rep/both_fb.c",
+              "#define FUNC first\n"
+              "#include \"common/repeat_fb.h\"\n"
+              "#undef FUNC\n"
+              "#define FUNC second\n"
+              "#include \"common/repeat_fb.h\"\n"
+              "unsigned called(void) { return first() + second(); }\n" },
+            { "ped/rep/guard_rep.c",
+              "#include \"common/guarded.h\"\n"
+              "#include \"common/guarded.h\"\n"
+              "#include \"common/guarded.h\"\n"
+              "unsigned called(void) { return guarded_fn() + guarded_fn(); }\n" },
+            { "ped/rep/wrap1.c",
+              "#include \"common/wrap.h\"\n"
+              "unsigned w1(void) { return first() + second(); }\n" },
+            { "ped/rep/wrap2.c",
+              "#include \"common/wrap.h\"\n"
+              "unsigned w2(void) { return first() + second(); }\n" },
+        };
+        wf_dr_write_files(fx, rep_files, BUSTER_WF_FX_COUNT(rep_files));
+
+        for (uint32_t di = 0u; di < ndrv; di += 1u)
+        {
+            for (uint32_t si = 0u; si < 2u; si += 1u)
+            {
+                // Two user occurrences emit 2 warnings; -pedantic-errors refuses and removes stale outputs.
+                wf_dr_write(fx, "ped/rep/both.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/rep/both.d", "STALE_DEP");
+                if (wf_dr_need(fx, "ped/rep both -pedantic", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -MF both.d -pedantic -c both.c -o both.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "common/repeat.h:3: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 2u || !wf_dr_is_elf_object(fx, "ped/rep/both.o") || !wf_file_has(wf_dr_at(fx, "ped/rep/both.d"), "both.o:"))
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep/both.c: expected 2 warnings at common/repeat.h:3 and fresh outputs, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                wf_dr_write(fx, "ped/rep/both.o", "STALE_OBJ");
+                wf_dr_write(fx, "ped/rep/both.d", "STALE_DEP");
+                wf_dr_refuse(fx, "common/repeat.h:3: error: invalid application of 'sizeof' to a void type", drivers[di], "ped/rep",
+                             "%s %s -isystem common -MD -MF both.d -pedantic-errors -c both.c -o both.o",
+                             verify_flags[di], stds[si]);
+                wf_dr_need_absent(fx, "ped/rep both stale object", "ped/rep/both.o");
+                wf_dr_need_absent(fx, "ped/rep both stale depfile", "ped/rep/both.d");
+
+                // Replacing either or both user includes with <repeat.h> drops the corresponding warning to 1 / 1 / 0.
+                static const struct
+                {
+                    const char* file;
+                    uint32_t want;
+                } combos[] = {
+                    { "sys_usr.c", 1u },
+                    { "usr_sys.c", 1u },
+                    { "sys_sys.c", 0u },
+                };
+                for (uint32_t ci = 0u; ci < BUSTER_WF_FX_COUNT(combos); ci += 1u)
+                {
+                    if (wf_dr_need(fx, "ped/rep combo -pedantic", drivers[di], "ped/rep",
+                                   "%s %s -isystem common -MD -pedantic -c %s -o combo.o",
+                                   verify_flags[di], stds[si], combos[ci].file))
+                    {
+                        const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                        if (nw != combos[ci].want)
+                        {
+                            wf_fx_fail(fx, "%s %s ped/rep/%s: expected %u warnings, got %u",
+                                       wf_dr_name(drivers[di]), stds[si], combos[ci].file, combos[ci].want, nw);
+                            wf_fx_print_file(fx->log);
+                        }
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep sys_sys -pedantic-errors", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic-errors -c sys_sys.c -o sys_sys.o",
+                               verify_flags[di], stds[si]))
+                {
+                    if (wf_dr_count_in_file(fx->log, rule_msg) != 0u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep/sys_sys.c -pedantic-errors: expected 0 diagnostics",
+                                   wf_dr_name(drivers[di]), stds[si]);
+                    }
+                }
+
+                // Same-occurrence dedup stays intact across repeated always_inline calls, optimizer fallback, and guarded includes.
+                if (wf_dr_need(fx, "ped/rep both_ai -pedantic", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c both_ai.c -o both_ai.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "common/repeat_ai.h:3: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 2u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep/both_ai.c: expected 2 warnings (1 per occurrence), got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep both_fb -pedantic", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c both_fb.c -o both_fb.o",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "common/repeat_fb.h:4: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 2u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep/both_fb.c: expected 2 warnings across fallback, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep guard_rep -pedantic", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c guard_rep.c -o guard_rep.o",
+                               verify_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, "common/guarded.h:3: warning: invalid application of 'sizeof' to a void type");
+                    if (nw != 1u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep/guard_rep.c: expected 1 warning (skipped guards), got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+
+                // Batch order parity (including pre-recorded variants and compositional wrapper replays).
+                if (wf_dr_need(fx, "ped/rep batch order1", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c sys_sys.c both.c sys_usr.c usr_sys.c both2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 6u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep batch order1: expected 6 warnings, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep batch order2", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c both.c usr_sys.c sys_sys.c both2.c sys_usr.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 6u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep batch order2: expected 6 warnings, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep batch pre-recorded", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c only_first.c only_second.c both.c both2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 6u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep batch pre-recorded: expected 6 warnings, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep batch wrapper", drivers[di], "ped/rep",
+                               "%s %s -isystem common -MD -pedantic -c wrap1.c wrap2.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 4u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep batch wrapper: expected 4 warnings, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+                if (wf_dr_need(fx, "ped/rep batch no-MD preamble path", drivers[di], "ped/rep",
+                               "%s %s -isystem common -pedantic -c sys_sys.c both.c both2.c usr_sys.c sys_usr.c",
+                               extra_flags[di], stds[si]))
+                {
+                    const uint32_t nw = wf_dr_count_in_file(fx->log, rule_msg);
+                    if (nw != 6u)
+                    {
+                        wf_fx_fail(fx, "%s %s ped/rep batch no-MD: expected 6 warnings, got %u",
+                                   wf_dr_name(drivers[di]), stds[si], nw);
+                        wf_fx_print_file(fx->log);
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void wf_dr_options(WfFx* fx)
 {
     if (wf_dr_start(fx))
@@ -1356,7 +3092,9 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_conversions(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
+        wf_dr_march_macros(fx);
         wf_dr_bench_front(fx);
+        wf_dr_pedantic(fx);
     }
     printf("option fixtures: %u failures\n", fx->bad);
 }
@@ -2594,9 +4332,77 @@ static void wf_dr_token_line(WfFx* fx)
         { "tl/header.c", "#include \"../tl.h\"\nint 3;\n" },
         { "tl/open.c", "int f(void) {\n  return 1;\n" },
         { "tl/forced.h", "int f(void) { return missing; }\n" },
+        { "tl/pk1/a.c", "/* pk1 a */\n" },
+        { "tl/pk1/b.c", "/* pk1 b */\n" },
+        { "tl/pk1/c.c", "/* pk1 c */\n" },
+        { "tl/pk1/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline int multi(int x)\n{\n    int y = x + 1;\n    y += 2;\n    (void)y;\n"
+                           "    return return __auto_type * 7 + 11;\n}\nint caller(int x) { return multi(x); }\n" },
+        { "tl/pk2/a.c", "/* pk2 a */\n" },
+        { "tl/pk2/b.c", "/* pk2 b */\n" },
+        { "tl/pk2/c.c", "/* pk2 c */\n" },
+        { "tl/pk2/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline int longbody(int x)\n{\n    int a0 = x + 1;\n    int a1 = a0 + 2;\n    int a2 = a1 + 3;\n"
+                           "    int a3 = a2 + 4;\n    int a4 = a3 + 5;\n    int a5 = a4 + 6;\n    int a6 = a5 + 7;\n"
+                           "    int a7 = a6 + 8;\n    int a8 = a7 + 9;\n    int a9 = a8 + 10;\n"
+                           "    return return __auto_type * 7 + 11;\n}\n\nint caller(int x) { return longbody(x); }\n" },
+        { "tl/pk3/a.c", "/* pk3 a */\n" },
+        { "tl/pk3/b.c", "/* pk3 b */\n" },
+        { "tl/pk3/c.c", "/* pk3 c */\n" },
+        { "tl/pk3/h.h", "static inline int hf(int x)\n{\n    return return __auto_type * 7 + 11;\n}\n" },
+        { "tl/pk3/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n#include \"h.h\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "int caller(int x)\n{\n    return hf(x);\n}\n" },
+        { "tl/pk4/a.c", "/* pk4 a */\n" },
+        { "tl/pk4/b.c", "/* pk4 b */\n" },
+        { "tl/pk4/c.c", "/* pk4 c */\n" },
+        { "tl/pk4/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline int multi(int x)\n{\n    int y = x + 1;\n    y += 2;\n    return y * 7 + 11;\n}\n\n"
+                           "int caller(int x) { return multi(x); }\n" },
+        { "tl/pk5/a.c", "/* pk5 a */\n" },
+        { "tl/pk5/b.c", "/* pk5 b */\n" },
+        { "tl/pk5/c.c", "/* pk5 c */\n" },
+        { "tl/pk5/main.c", ";\n#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline int multi(int x)\n{\n    int y = x + 1;\n    y += 2;\n    (void)y;\n"
+                           "    return return __auto_type * 7 + 11;\n}\nint caller(int x) { return multi(x); }\n" },
+        { "tl/pk6/a.c", "/* pk6 a */\n" },
+        { "tl/pk6/b.c", "/* pk6 b */\n" },
+        { "tl/pk6/c.c", "/* pk6 c */\n" },
+        { "tl/pk6/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline __attribute__((always_inline)) int ai(int x)\n{\n    int y = x + 1;\n    y += 2;\n    (void)y;\n"
+                           "    return return __auto_type * 7 + 11;\n}\nint caller(int x) { return ai(x); }\n" },
+        { "tl/semi0.c", ";int f(void) { return return 1; }\n" },
+        { "tl/semi0b.c", ";\nint x = missing;\n" },
+        { "tl/pk7/a.c", "/* pk7 a */\n" },
+        { "tl/pk7/b.c", "/* pk7 b */\n" },
+        { "tl/pk7/c.c", "/* pk7 c */\n" },
     };
     static const char* const units[] = { "tl/macro.c", "tl/directive.c", "tl/header.c" };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[2] = { fx->cc, opt_driver };
+    static const char* const mode_flags[2] = { "", "-O2 " };
     wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    // Build tl/pk7/main.c with 256 leading semicolons and 256 empty statements in the packed deferred body so any
+    // quadratic retry over stripped zero-offset semicolons would stand out while linear scanning stays immediate.
+    {
+        char pk7[2048];
+        size_t pos = 0u;
+        for (uint32_t i = 0u; i < 256u; i += 1u)
+        {
+            pk7[pos++] = ';';
+        }
+        pos += (size_t)snprintf(pk7 + pos, sizeof(pk7) - pos,
+                                "\n#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                                "static inline int multi(int x)\n{\n    int y = x + 1;\n    ");
+        for (uint32_t i = 0u; i < 256u; i += 1u)
+        {
+            pk7[pos++] = ';';
+        }
+        pos += (size_t)snprintf(pk7 + pos, sizeof(pk7) - pos,
+                                "\n    return return __auto_type * 7 + y;\n}\nint caller(int x) { return multi(x); }\n");
+        const WfDrFile pk7_file = { "tl/pk7/main.c", pk7 };
+        wf_dr_write_files(fx, &pk7_file, 1u);
+    }
     for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(units); u += 1u)
     {
         const char* const want = u == 2u ? ".c:2: error: unexpected '3' after 'int'" : ".c:3: error: unexpected '3' after 'int'";
@@ -2604,6 +4410,30 @@ static void wf_dr_token_line(WfFx* fx)
     }
     wf_dr_refuse(fx, "compile failed (tl/open.c): a '{' is never closed", fx->cc, "", "-c tl/open.c -o run/v.o");
     wf_dr_refuse(fx, "compile failed (tl.h): use of undeclared identifier 'missing'", fx->cc, "", "-x c -include tl/forced.h -c tl.h -o run/v.o");
+    // A packed unity deferred-inline body keeps the source offset of its opening `{`, so an error inside it is reported at
+    // the failing line and not at its call site; a body from a header stays without a line in the unit's own text.
+    for (uint32_t d = 0u; d < BUSTER_WF_FX_COUNT(drivers); d += 1u)
+    {
+        wf_dr_refuse(fx, "tl/pk1/main.c:15: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk1/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk2/main.c:22: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk2/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk3/main.c:13: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk3/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk5/main.c:16: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk5/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk6/main.c:15: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk6/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk7/main.c:15: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk7/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/semi0.c:1: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/semi0.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/semi0b.c:2: error: use of undeclared identifier 'missing'", drivers[d], "",
+                     "%s-c tl/semi0b.c -o run/v.o", mode_flags[d]);
+    }
+    wf_dr_need(fx, "packed unity deferred-inline control", fx->cc, "", "-c tl/pk4/main.c -o run/v.o");
+    wf_dr_need(fx, "packed unity deferred-inline control", opt_driver, "", "-O2 --opt-strict -c tl/pk4/main.c -o run/v.o");
+    wf_dr_need(fx, "packed unity deferred-inline control", fx->clang, "", "-std=c17 -c tl/pk4/main.c -o run/v.o");
 }
 
 // The search compiles the beginning of the unit with its open brackets closed. Both arms of a conditional can open the same block, one arm can open
@@ -3348,16 +5178,17 @@ static void wf_dr_short_reads(WfFx* fx)
     }
 }
 
-// The nine trigraphs (#6535), which the strict -std= options replace and the others leave: clang's values, as main files, as
-// headers from every place that keeps a header's text, and in a definition of the command line.
+// The nine trigraphs (#6535, #6740), replaced under strict ISO -std= options prior to C23 (-ansi, C90, C95, C99, C11, C17)
+// and disabled in GNU modes and C23: clang's values, as main files, as headers from every place that keeps a header's text,
+// and in command-line -D definitions.
 static void wf_dr_trigraphs(WfFx* fx)
 {
     // Written with \?, or clang takes them for trigraphs of this file. Each unit adds up what a mode makes of it, so a unit that compiles under both gives two values.
     static const WfDrFile files[] = {
         { "tri/string.c", "static const char s[] = \"\?\?=\?\?/?/\?\?'\?\?(\?\?)\?\?!\?\?<\?\?>\?\?-\";\n"
-                          "int get(void) { int v = (int)sizeof(s); for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
+                          "int get(void) { int v = (int)sizeof(s); unsigned i; for (i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
         { "tri/stay.c", "static const char s[] = \"\?\?\?=\?\?\?\?=\?\?\" \"=\?\?a\?\?;\?\?\?\?\?-\?\?\";\n"
-                        "int get(void) { int v = (int)sizeof(s); for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
+                        "int get(void) { int v = (int)sizeof(s); unsigned i; for (i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
         { "tri/char.c", "int get(void) { return '\?\?=' + '\?\?-' * 3 + '\?\?'' * 5 + '\?\?!' * 7 + '\?\?(' % 11 + '\?\?)' % 13; }\n" },
         { "tri/quote.c", "static const char s[] = \"a\?\?/\"b\?\?/n\?\?/x41\?\?/101\";\nint get(void) { return (int)sizeof(s) * 256 + s[1] + s[3] + s[4] + s[5]; }\n" },
         { "tri/escape.c", "#define S(...) #__VA_ARGS__\n"
@@ -3370,9 +5201,17 @@ static void wf_dr_trigraphs(WfFx* fx)
         { "tri/name.c", "const char *get(void) { return \"a\?\?/u12\"; }\n" },
         { "tri/hash.c", "\?\?=define JOIN(a, b) a \?\?=\?\?= b\n\?\?=define TEXT(a) \?\?=a\n%:define ONE 1\n\?\?=if ONE\n"
                         "int JOIN(ge, t)(void) \?\?< int a\?\?(3\?\?) = \?\?< 4, 5, 6 \?\?>; return a\?\?(1\?\?) \?\?' 1 \?\?! 64 \?\?!\?\?! 0 ? (int)sizeof(TEXT(xy)) + \?\?-a\?\?(0\?\?) : 0; \?\?>\n\?\?=endif\n" },
+        { "tri/hash_c90.c", "\?\?=define JOIN(a, b) a \?\?=\?\?= b\n\?\?=define TEXT(a) \?\?=a\n\?\?=if 1\n"
+                            "int JOIN(ge, t)(void) \?\?< int a\?\?(3\?\?) = \?\?< 4, 5, 6 \?\?>; return a\?\?(1\?\?) \?\?' 1 \?\?! 64 \?\?!\?\?! 0 ? (int)sizeof(TEXT(xy)) + \?\?-a\?\?(0\?\?) : 0; \?\?>\n\?\?=endif\n" },
         { "tri/splice.c", "int get(void)\n{\n    int v = 1;\n    // joined \?\?/\n    v = 100;\n    v +\?\?/\n= 2; /* \?\?/\n \?\?= */\n    ret\?\?/\nurn v * 100 + __LINE__;\n}\n" },
+        { "tri/splice_c90.c", "int get(void)\n{\n    int v = 1;\n    v +\?\?/\n= 2; /* \?\?/\n \?\?= */\n    ret\?\?/\nurn v * 100 + __LINE__;\n}\n" },
         { "tri/header.c", "#include \"h.h\"\nint get(void) { return (int)sizeof(H_TEXT) * 100 + H_LINE; }\n" },
         { "tri/h.h", "\?\?=define H_TEXT \"\?\?=\?\?-\"\n// \?\?/\n\?\?=error not here\n\?\?=define H_LINE __LINE__ \?\?/\n  + 1\n" },
+        { "tri/h_c90.h", "\?\?=define H_TEXT \"\?\?=\?\?-\"\n/* \?\?/\n */\n\?\?=define H_LINE __LINE__ \?\?/\n  + 1\n" },
+        { "tri/header_c90.c", "#include \"h_c90.h\"\nint get(void) { return (int)sizeof(H_TEXT) * 100 + H_LINE; }\n" },
+        { "tri/h_str.h", "static const char wf_h_tri[] = \"x\?\?=\?\?-\";\n" },
+        { "tri/header_str.c", "#include \"h_str.h\"\nint get(void) { return (int)sizeof(wf_h_tri) * 100 + (unsigned char)wf_h_tri[1]; }\n" },
+        { "tri/plain_str.c", "int get(void) { return (int)sizeof(wf_h_tri) * 100 + (unsigned char)wf_h_tri[1]; }\n" },
         { "tri/plain.c", "int get(void) { return (int)sizeof(H_TEXT) * 100 + H_LINE; }\n" },
         { "tri/defined.c", "int get(void) { return (int)sizeof(TEXT); }\n" },
     };
@@ -3381,8 +5220,23 @@ static void wf_dr_trigraphs(WfFx* fx)
         "tri/string.c", "tri/stay.c", "tri/char.c", "tri/quote.c", "tri/escape.c", "tri/hash.c", "tri/splice.c", "tri/header.c", "-include tri/h.h tri/plain.c",
         "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c",
     };
-    // Those that the other modes compile too.
-    static const char* const both[] = { "tri/string.c", "tri/stay.c", "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c" };
+    // Those that compile whether trigraphs are replaced or not (main input, #include, -include, -D).
+    static const char* const both[] = {
+        "tri/string.c", "tri/stay.c", "tri/header_str.c", "-include tri/h_str.h tri/plain_str.c",
+        "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c",
+    };
+    static const char* const c90_modes[] = {
+        "-ansi", "-std=c89", "-std=c90", "-std=iso9899:1990", "-std=iso9899:199409",
+        "-std=c23 -std=c17", "-std=c23 -ansi", "-std=gnu90 -std=c90",
+    };
+    static const char* const c90_units[] = {
+        "tri/string.c", "tri/stay.c", "tri/char.c", "tri/quote.c", "tri/hash_c90.c", "tri/splice_c90.c",
+        "tri/header_c90.c", "-include tri/h_c90.h tri/plain.c", "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c",
+    };
+    static const char* const no_tri_modes[] = {
+        "-std=gnu89", "-std=gnu90", "-std=gnu17", "-std=c23", "-std=c2x", "-std=iso9899:2024", "-std=gnu23", "-std=gnu2x",
+        "-std=c17 -std=c23", "-ansi -std=c23", "-std=c90 -std=gnu90", "-ansi -std=gnu17",
+    };
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
     const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
@@ -3430,18 +5284,49 @@ static void wf_dr_trigraphs(WfFx* fx)
             wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", arguments, got, want);
         }
     }
-    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(both); i += 1u)
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(c90_modes) * BUSTER_WF_FX_COUNT(c90_units); i += 1u)
     {
-        snprintf(arguments, sizeof(arguments), "-w -std=gnu17 %s", both[i]);
+        snprintf(arguments, sizeof(arguments), "-w %s %s", c90_modes[i % BUSTER_WF_FX_COUNT(c90_modes)], c90_units[i / BUSTER_WF_FX_COUNT(c90_modes)]);
         wf_dr_same_value(fx, arguments, NULL);
+        const char* const want = wf_dr_value(fx, fx->cc, arguments);
+        char opt_arguments[320];
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(want, got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+        }
     }
-    // An escape that a trigraph begins is checked like any other one (#5917). The GNU modes see question marks and no escape.
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(no_tri_modes) * BUSTER_WF_FX_COUNT(both); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s %s", no_tri_modes[i % BUSTER_WF_FX_COUNT(no_tri_modes)], both[i / BUSTER_WF_FX_COUNT(no_tri_modes)]);
+        wf_dr_same_value(fx, arguments, NULL);
+        const char* const want = wf_dr_value(fx, fx->cc, arguments);
+        char opt_arguments[320];
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(want, got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+        }
+    }
+    // An escape that a trigraph begins is checked like any other one (#5917). GNU modes and C23 see question marks and no escape.
+    static const char* const esc_on[] = { "-ansi", "-std=c90", "-std=iso9899:199409", "-std=c17", "-std=c23 -std=c17" };
+    static const char* const esc_off[] = { "-std=gnu90", "-std=gnu17", "-std=c23", "-std=gnu23", "-std=c17 -std=c23" };
     for (uint32_t d = 0u; d < 3u; d += 1u)
     {
-        wf_dr_refuse(fx, "\\x used with no following hex digits", drivers[d], "", "-std=c17 -c tri/digits.c -o run/v.o");
-        wf_dr_refuse(fx, "incomplete universal character name", drivers[d], "", "-std=c17 -c tri/name.c -o run/v.o");
-        wf_dr_need(fx, "no escape in a GNU mode", drivers[d], "", "-std=gnu17 -c tri/digits.c -o run/v.o");
-        wf_dr_need(fx, "no universal character name in a GNU mode", drivers[d], "", "-std=gnu17 -c tri/name.c -o run/v.o");
+        const char* const opt_flag = d == 2u ? "-O2" : "";
+        const char* const opt_verify = d == 2u ? "-O2 --opt-strict --opt-verify" : "";
+        for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(esc_on); m += 1u)
+        {
+            wf_dr_refuse(fx, "\\x used with no following hex digits", drivers[d], "", "%s %s -c tri/digits.c -o run/v.o", opt_flag, esc_on[m]);
+            wf_dr_refuse(fx, "incomplete universal character name", drivers[d], "", "%s %s -c tri/name.c -o run/v.o", opt_flag, esc_on[m]);
+        }
+        for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(esc_off); m += 1u)
+        {
+            wf_dr_need(fx, "no trigraph escape in GNU/C23 mode", drivers[d], "", "%s %s -c tri/digits.c -o run/v.o", opt_verify, esc_off[m]);
+            wf_dr_need(fx, "no trigraph UCN in GNU/C23 mode", drivers[d], "", "%s %s -c tri/name.c -o run/v.o", opt_verify, esc_off[m]);
+        }
     }
     // The first two question marks on both sides of each 64 bytes that are looked at together, behind a byte order mark or none, in a
     // file that ends with one or two more. Alone, and in a batch that reads its files ahead: object, depfile and value.
@@ -3508,6 +5393,32 @@ static void wf_dr_trigraphs(WfFx* fx)
         wf_dr_write(fx, "tri/batch/own.c", source);
         wf_dr_refuse(fx, "the output file is an input file", driver, "tri/batch", "-std=c17 -c own.c -o own.c");
         wf_dr_need_text(fx, driver, "tri/batch/own.c", source);
+    }
+    // Batches under -std=c23 (small and 300-unit preread) must leave trigraphs intact in both units and shared headers (#6740).
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        const char* const driver = drivers[i % 3u];
+        const char* const opt_flag = (i % 3u) == 2u ? "-O2 --opt-strict --opt-verify" : "";
+        const uint32_t count = i / 3u != 0u ? 300u : 8u;
+        wf_dr_fresh(fx, "tri/batch23");
+        for (uint32_t u = 0u; u < count; u += 1u)
+        {
+            char path[64];
+            snprintf(path, sizeof(path), "tri/batch23/b%03u.c", u);
+            wf_dr_writef(fx, path, "#include \"../h_str.h\"\nint get(void) { return (int)sizeof(wf_h_tri) * 100 + (int)sizeof(\"\?\?=\") * 10 + %u; }\n", u % 7u);
+        }
+        wf_dr_need(fx, "a -std=c23 batch with trigraphs", "sh", "tri/batch23", "-c '%s %s -std=c23 -c b*.c'", driver, opt_flag);
+        for (uint32_t u = 0u; u < count; u += count / 8u)
+        {
+            char batch[64];
+            snprintf(batch, sizeof(batch), "tri/batch23/b%03u.o", u);
+            wf_dr_need(fx, "one -std=c23 unit alone", driver, "tri/batch23", "%s -std=c23 -c b%03u.c -o alone.o", opt_flag, u);
+            wf_dr_same(fx, driver, "alone and in a -std=c23 batch", "tri/batch23/alone.o", batch);
+        }
+        if (i == 0u)
+        {
+            wf_dr_same_value(fx, "-w -std=c23 tri/batch23/b000.c", NULL);
+        }
     }
 }
 
@@ -4349,6 +6260,727 @@ static void wf_dr_static_str_reuse(WfFx* fx)
     }
 }
 
+static void wf_dr_fi_check_run(WfFx* fx, const char* what, const char* obj, const char* bin)
+{
+    if (wf_dr_need(fx, what, fx->clang, "", "-no-pie %s -o %s", obj, bin))
+    {
+        char none[1] = "";
+        const int rc = wf_dr_exec(fx, wf_dr_at(fx, "%s", bin), "", NULL, NULL, none);
+        if (rc != 0)
+        {
+            wf_fx_fail(fx, "%s: binary %s exited %d", what, bin, rc);
+        }
+    }
+}
+
+// Primary #6798 reproducer across ISO and GNU modes, plus include hierarchy, -include, symlinks and mtime.
+static void wf_dr_fi_includes(WfFx* fx, const char* opt_driver)
+{
+    static const char* const env_utc[2] = { "SOURCE_DATE_EPOCH", "TZ=UTC" };
+    static const char* const stds[4] = { "-std=c99", "-std=c11", "-std=c17", "-std=gnu17" };
+    static const char* const modes[4] = { "clang", "cc", "opt_list", "opt_strict" };
+    const char* const progs[4] = { fx->clang, fx->cc, opt_driver, opt_driver };
+    static const char* const pflags[4] = { "", "", "-O2 --opt-list --opt-verify", "-O2 --opt-strict --opt-verify" };
+    wf_dr_write(fx, "fi6798/pp_small.c",
+                "_Static_assert(sizeof(__FILE_NAME__) == sizeof(\"pp_small.c\"), \"basename\");\n"
+                "_Static_assert(__INCLUDE_LEVEL__ == 0, \"primary file\");\n"
+                "_Static_assert(sizeof(__TIMESTAMP__) == 25, \"24 byte timestamp plus terminator\");\n"
+                "int main(void) { return 0; }\n");
+    for (uint32_t s = 0u; s < 4u; s += 1u)
+    {
+        for (uint32_t m = 0u; m < 4u; m += 1u)
+        {
+            char obj[96], bin[96], lbl[128];
+            snprintf(obj, sizeof(obj), "fi6798/pp_%u_%s.o", s, modes[m]);
+            snprintf(bin, sizeof(bin), "fi6798/pp_%u_%s", s, modes[m]);
+            snprintf(lbl, sizeof(lbl), "fi6798 pp_small %s %s", stds[s], modes[m]);
+            if (wf_dr_need_env(fx, lbl, progs[m], "", env_utc, 2u, "%s %s -c fi6798/pp_small.c -o %s", pflags[m], stds[s], obj))
+            {
+                wf_dr_fi_check_run(fx, lbl, obj, bin);
+            }
+        }
+    }
+    wf_dr_need_env(fx, "fi6798 pp_small buster-wf", fx->extra, "", env_utc, 2u, "-std=gnu17 -c fi6798/pp_small.c -o fi6798/pp_wf.o");
+    // Exact reproducer compiled as bare basename "pp_small.c" (no directory prefix) in cc and opt.
+    for (uint32_t m = 1u; m < 4u; m += 1u)
+    {
+        char obj[64], lbl[128];
+        snprintf(obj, sizeof(obj), "pp_bare_%s.o", modes[m]);
+        snprintf(lbl, sizeof(lbl), "fi6798 bare pp_small.c %s", modes[m]);
+        wf_dr_need_env(fx, lbl, progs[m], "fi6798", env_utc, 2u, "%s -std=gnu17 -c pp_small.c -o %s", pflags[m], obj);
+    }
+
+    static const WfDrFile files[] = {
+        { "fi6798/pre_sub.h",
+          "static const int fi_pre_sub_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_pre_sub_fn[] = __FILE_NAME__;\n"
+          "static const char fi_pre_sub_ts[] = __TIMESTAMP__;\n" },
+        { "fi6798/pre1.h",
+          "static const int fi_pre1_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_pre1_fn[] = __FILE_NAME__;\n"
+          "static const char fi_pre1_ts[] = __TIMESTAMP__;\n"
+          "#include \"pre_sub.h\"\n" },
+        { "fi6798/pre2.h",
+          "static const int fi_pre2_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_pre2_fn[] = __FILE_NAME__;\n"
+          "static const char fi_pre2_ts[] = __TIMESTAMP__;\n" },
+        { "fi6798/sys2/b.h",
+          "static const int fi_b2_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_b2_fn[] = __FILE_NAME__;\n"
+          "static const char fi_b2_ts[] = __TIMESTAMP__;\n" },
+        { "fi6798/sys/b.h",
+          "static const int fi_b1_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_b1_fn[] = __FILE_NAME__;\n"
+          "static const char fi_b1_ts[] = __TIMESTAMP__;\n"
+          "#include_next <b.h>\n"
+          "static const int fi_b1_after = __INCLUDE_LEVEL__;\n" },
+        { "fi6798/inc/a.h",
+          "static const int fi_a_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_a_fn[] = __FILE_NAME__;\n"
+          "static const char fi_a_ts[] = __TIMESTAMP__;\n"
+          "#include <b.h>\n"
+          "static const int fi_a_after = __INCLUDE_LEVEL__;\n" },
+        { "fi6798/inc/real_target.h",
+          "static const int fi_sym_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_sym_fn[] = __FILE_NAME__;\n"
+          "static const char fi_sym_ts[] = __TIMESTAMP__;\n" },
+        { "fi6798/sub/unit.c",
+          "#include \"../inc/a.h\"\n"
+          "#include \"../alias.h\"\n"
+          "static int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "int main(void)\n"
+          "{\n"
+          "    if (fi_pre1_lvl != 1 || fi_pre_sub_lvl != 2 || fi_pre2_lvl != 1) return 1;\n"
+          "    if (fi_a_lvl != 1 || fi_b1_lvl != 2 || fi_b2_lvl != 3 || fi_b1_after != 2 || fi_a_after != 1) return 2;\n"
+          "    if (fi_sym_lvl != 1 || __INCLUDE_LEVEL__ != 0) return 3;\n"
+          "    if (!eq(fi_pre1_fn, \"pre1.h\") || !eq(fi_pre_sub_fn, \"pre_sub.h\") || !eq(fi_pre2_fn, \"pre2.h\")) return 4;\n"
+          "    if (!eq(fi_a_fn, \"a.h\") || !eq(fi_b1_fn, \"b.h\") || !eq(fi_b2_fn, \"b.h\") || !eq(fi_sym_fn, \"alias.h\")) return 5;\n"
+          "    if (!eq(__FILE_NAME__, \"unit.c\") || !eq(__FILE__, \"fi6798/sub/unit.c\") || !eq(__BASE_FILE__, \"fi6798/sub/unit.c\")) return 6;\n"
+          "    if (!eq(fi_pre_sub_ts, \"Tue Nov 14 22:20:00 2023\") || !eq(fi_pre1_ts, \"Tue Nov 14 22:21:40 2023\")) return 7;\n"
+          "    if (!eq(fi_pre2_ts, \"Tue Nov 14 22:23:20 2023\") || !eq(fi_a_ts, \"Tue Nov 14 22:15:00 2023\")) return 8;\n"
+          "    if (!eq(fi_b1_ts, \"Tue Nov 14 22:16:40 2023\") || !eq(fi_b2_ts, \"Tue Nov 14 22:18:20 2023\")) return 9;\n"
+          "    if (!eq(fi_sym_ts, \"Tue Nov 14 22:25:00 2023\") || !eq(__TIMESTAMP__, \"Tue Nov 14 22:26:40 2023\")) return 10;\n"
+          "    return 0;\n"
+          "}\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_fx_need(fx, symlink("inc/real_target.h", wf_dr_at(fx, "fi6798/alias.h")) == 0 ? 0 : 1, "fi6798 alias.h symlink");
+    wf_dr_set_mtime(fx, "fi6798/inc/a.h", 1700000100);
+    wf_dr_set_mtime(fx, "fi6798/sys/b.h", 1700000200);
+    wf_dr_set_mtime(fx, "fi6798/sys2/b.h", 1700000300);
+    wf_dr_set_mtime(fx, "fi6798/pre_sub.h", 1700000400);
+    wf_dr_set_mtime(fx, "fi6798/pre1.h", 1700000500);
+    wf_dr_set_mtime(fx, "fi6798/pre2.h", 1700000600);
+    wf_dr_set_mtime(fx, "fi6798/inc/real_target.h", 1700000700);
+    wf_dr_set_mtime(fx, "fi6798/sub/unit.c", 1700000800);
+    for (uint32_t m = 0u; m < 4u; m += 1u)
+    {
+        char obj[96], bin[96], lbl[128];
+        snprintf(obj, sizeof(obj), "fi6798/inc_%s.o", modes[m]);
+        snprintf(bin, sizeof(bin), "fi6798/inc_%s", modes[m]);
+        snprintf(lbl, sizeof(lbl), "fi6798 includes %s", modes[m]);
+        if (wf_dr_need_env(fx, lbl, progs[m], "", env_utc, 2u,
+                           "%s -std=gnu17 -Ifi6798/sys -Ifi6798/sys2 -include fi6798/pre1.h -include fi6798/pre2.h -c fi6798/sub/unit.c -o %s",
+                           pflags[m], obj))
+        {
+            wf_dr_fi_check_run(fx, lbl, obj, bin);
+        }
+    }
+}
+
+// #line vs GNU line markers (# N "file" [flags]), nested includes inside markers, and basename edge cases.
+static void wf_dr_fi_lines(WfFx* fx, const char* opt_driver)
+{
+    static const char* const env_utc[2] = { "SOURCE_DATE_EPOCH", "TZ=UTC" };
+    static const char* const modes[4] = { "clang", "cc", "opt_list", "opt_strict" };
+    const char* const progs[4] = { fx->clang, fx->cc, opt_driver, opt_driver };
+    static const char* const pflags[4] = { "", "", "-O2 --opt-list --opt-verify", "-O2 --opt-strict --opt-verify" };
+    static const WfDrFile files[] = {
+        { "fi6798/lm_sub.h",
+          "static const int lm_sub_enter = __INCLUDE_LEVEL__;\n"
+          "static const char lm_sub_ts[] = __TIMESTAMP__;\n"
+          "# 5 \"unclosed_inner.h\" 1\n"
+          "static const int lm_sub_inner = __INCLUDE_LEVEL__;\n"
+          "static const char lm_sub_inner_fn[] = __FILE_NAME__;\n" },
+        { "fi6798/lm_test.c",
+          "static int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "#line 42 \"virtual/dir/remapped.c\"\n"
+          "static const char f_remap[] = __FILE__;\n"
+          "static const char fn_remap[] = __FILE_NAME__;\n"
+          "static const int lvl_remap = __INCLUDE_LEVEL__;\n"
+          "static const char ts_remap[] = __TIMESTAMP__;\n"
+          "#line 50 \"no_slash.c\"\n"
+          "static const char fn_noslash[] = __FILE_NAME__;\n"
+          "#line 51 \"a/b/\\\"q\\\".c\"\n"
+          "static const char fn_quote[] = __FILE_NAME__;\n"
+          "#line 52 \"a\\\\b/c\\\\d.c\"\n"
+          "static const char fn_bs1[] = __FILE_NAME__;\n"
+          "#line 53 \"a\\\\b\\\\c.c\"\n"
+          "static const char fn_bs2[] = __FILE_NAME__;\n"
+          "#line 54 \"\"\n"
+          "static const char fn_empty[] = __FILE_NAME__;\n"
+          "#line 55 \"///triple\"\n"
+          "static const char fn_triple[] = __FILE_NAME__;\n"
+          "# 10 \"dir/enter1.h\" 1\n"
+          "static const int lvl_m1 = __INCLUDE_LEVEL__;\n"
+          "static const char fn_m1[] = __FILE_NAME__;\n"
+          "static const char ts_m1[] = __TIMESTAMP__;\n"
+          "# 20 \"dir/enter2.h\" 1 3 4\n"
+          "static const int lvl_m2 = __INCLUDE_LEVEL__;\n"
+          "static const char fn_m2[] = __FILE_NAME__;\n"
+          "#include \"lm_sub.h\"\n"
+          "static const int lvl_after_sub = __INCLUDE_LEVEL__;\n"
+          "# 30 \"dir/enter1.h\" 2 3\n"
+          "static const int lvl_pop1 = __INCLUDE_LEVEL__;\n"
+          "# 40 \"lm_test.c\" 2\n"
+          "static const int lvl_pop0 = __INCLUDE_LEVEL__;\n"
+          "#line 50 \"iso_extra.c\" 1\n"
+          "static const int lvl_iso = __INCLUDE_LEVEL__;\n"
+          "int main(void)\n"
+          "{\n"
+          "    if (!eq(f_remap, \"virtual/dir/remapped.c\") || !eq(fn_remap, \"remapped.c\") || lvl_remap != 0) return 1;\n"
+          "    if (!eq(ts_remap, \"Tue Nov 14 22:30:00 2023\") || !eq(ts_m1, \"Tue Nov 14 22:30:00 2023\")) return 2;\n"
+          "    if (!eq(fn_noslash, \"no_slash.c\") || !eq(fn_quote, \"\\\"q\\\".c\")) return 3;\n"
+          "    if (!eq(fn_bs1, \"c\\\\d.c\") || !eq(fn_bs2, \"a\\\\b\\\\c.c\")) return 4;\n"
+          "    if (!eq(fn_empty, \"\") || !eq(fn_triple, \"triple\")) return 5;\n"
+          "    if (lvl_m1 != 1 || !eq(fn_m1, \"enter1.h\") || lvl_m2 != 2 || !eq(fn_m2, \"enter2.h\")) return 6;\n"
+          "    if (lm_sub_enter != 3 || lm_sub_inner != 4 || !eq(lm_sub_inner_fn, \"unclosed_inner.h\")) return 7;\n"
+          "    if (!eq(lm_sub_ts, \"Tue Nov 14 22:28:20 2023\") || lvl_after_sub != 2) return 8;\n"
+          "    if (lvl_pop1 != 1 || lvl_pop0 != 0 || lvl_iso != 0) return 9;\n"
+          "    return 0;\n"
+          "}\n" },
+        // Trailing-slash synthetic #line path matches GCC and C++ ("", not clang's ".").
+        { "fi6798/lm_slash.c",
+          "#line 10 \"a/b/\"\n"
+          "_Static_assert(sizeof(__FILE_NAME__) == 1, \"trailing slash yields empty basename\");\n"
+          "int main(void) { return __FILE_NAME__[0] != 0; }\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_dr_set_mtime(fx, "fi6798/lm_sub.h", 1700000900);
+    wf_dr_set_mtime(fx, "fi6798/lm_test.c", 1700001000);
+    for (uint32_t m = 0u; m < 4u; m += 1u)
+    {
+        char obj[96], bin[96], lbl[128];
+        snprintf(obj, sizeof(obj), "fi6798/lm_%s.o", modes[m]);
+        snprintf(bin, sizeof(bin), "fi6798/lm_%s", modes[m]);
+        snprintf(lbl, sizeof(lbl), "fi6798 line markers %s", modes[m]);
+        if (wf_dr_need_env(fx, lbl, progs[m], "", env_utc, 2u, "%s -std=gnu17 -w -c fi6798/lm_test.c -o %s", pflags[m], obj))
+        {
+            wf_dr_fi_check_run(fx, lbl, obj, bin);
+        }
+    }
+    for (uint32_t m = 1u; m < 4u; m += 1u)
+    {
+        char obj[96], bin[96], lbl[128];
+        snprintf(obj, sizeof(obj), "fi6798/lms_%s.o", modes[m]);
+        snprintf(bin, sizeof(bin), "fi6798/lms_%s", modes[m]);
+        snprintf(lbl, sizeof(lbl), "fi6798 trailing slash %s", modes[m]);
+        if (wf_dr_need_env(fx, lbl, progs[m], "", env_utc, 2u, "%s -std=gnu17 -c fi6798/lm_slash.c -o %s", pflags[m], obj))
+        {
+            wf_dr_fi_check_run(fx, lbl, obj, bin);
+        }
+    }
+}
+
+// Macro rescans, stringizing, pasting, defined/#ifdef, #undef/#define, push/pop_macro, and -U/-D overrides.
+static void wf_dr_fi_rescan(WfFx* fx, const char* opt_driver)
+{
+    static const char* const env_utc[2] = { "SOURCE_DATE_EPOCH", "TZ=UTC" };
+    static const char* const modes[4] = { "clang", "cc", "opt_list", "opt_strict" };
+    const char* const progs[4] = { fx->clang, fx->cc, opt_driver, opt_driver };
+    static const char* const pflags[4] = { "", "", "-O2 --opt-list --opt-verify", "-O2 --opt-strict --opt-verify" };
+    static const WfDrFile files[] = {
+        { "fi6798/rescan_h.h",
+          "#define CALL_FN __FILE_NAME__\n"
+          "#define CALL_LVL __INCLUDE_LEVEL__\n"
+          "#define CALL_TS __TIMESTAMP__\n"
+          "#define STR(x) #x\n"
+          "#define XSTR(x) STR(x)\n"
+          "#define CAT(a, b) a##b\n"
+          "#define XCAT(a, b) CAT(a, b)\n"
+          "static const char h_main_fn[] = MAIN_FN;\n"
+          "static const int h_main_lvl = MAIN_LVL;\n"
+          "static const char h_xstr_lvl[] = XSTR(__INCLUDE_LEVEL__);\n"
+          "static int XCAT(hdr_lvl_, __INCLUDE_LEVEL__) = 11;\n" },
+        { "fi6798/rescan.c",
+          "#define MAIN_FN __FILE_NAME__\n"
+          "#define MAIN_LVL __INCLUDE_LEVEL__\n"
+          "#include \"rescan_h.h\"\n"
+          "#if !defined(__FILE_NAME__) || !defined(__INCLUDE_LEVEL__) || !defined(__TIMESTAMP__)\n"
+          "#error missing dynamic predefines\n"
+          "#endif\n"
+          "#if __INCLUDE_LEVEL__ != 0 || (0 && __INCLUDE_LEVEL__)\n"
+          "#error wrong include level in #if\n"
+          "#endif\n"
+          "static int XCAT(main_lvl_, __INCLUDE_LEVEL__) = 22;\n"
+          "static const char cat_lit[] = \"P:\" __FILE_NAME__ \":\" __TIMESTAMP__;\n"
+          "#pragma push_macro(\"__INCLUDE_LEVEL__\")\n"
+          "#undef __INCLUDE_LEVEL__\n"
+          "#ifdef __INCLUDE_LEVEL__\n"
+          "#error __INCLUDE_LEVEL__ still defined after #undef\n"
+          "#endif\n"
+          "#define __INCLUDE_LEVEL__ 99\n"
+          "static const int ov_lvl = __INCLUDE_LEVEL__;\n"
+          "#pragma pop_macro(\"__INCLUDE_LEVEL__\")\n"
+          "static const int restored_lvl = __INCLUDE_LEVEL__;\n"
+          "static int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "int main(void)\n"
+          "{\n"
+          "    if (!eq(CALL_FN, \"rescan.c\") || CALL_LVL != 0 || !eq(CALL_TS, \"Tue Nov 14 22:13:20 2023\")) return 1;\n"
+          "    if (!eq(h_main_fn, \"rescan_h.h\") || h_main_lvl != 1 || !eq(h_xstr_lvl, \"1\")) return 2;\n"
+          "    if (!eq(STR(__INCLUDE_LEVEL__), \"__INCLUDE_LEVEL__\") || !eq(XSTR(__INCLUDE_LEVEL__), \"0\")) return 3;\n"
+          "    if (!eq(XSTR(__FILE_NAME__), \"\\\"rescan.c\\\"\")) return 4;\n"
+          "    if (hdr_lvl_1 != 11 || main_lvl_0 != 22 || ov_lvl != 99 || restored_lvl != 0) return 5;\n"
+          "    if (!eq(cat_lit, \"P:rescan.c:Tue Nov 14 22:13:20 2023\")) return 6;\n"
+          "    return 0;\n"
+          "}\n" },
+        { "fi6798/cli_undef.c",
+          "#if defined(__FILE_NAME__) || defined(__INCLUDE_LEVEL__) || defined(__TIMESTAMP__)\n"
+          "#error expected -U to undefine macros\n"
+          "#endif\n"
+          "int main(void) { return 0; }\n" },
+        { "fi6798/cli_def.c",
+          "static int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "int main(void)\n"
+          "{\n"
+          "    return !(eq(__FILE_NAME__, \"ov.c\") && __INCLUDE_LEVEL__ == 77 && eq(__TIMESTAMP__, \"custom_ts\"));\n"
+          "}\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_dr_set_mtime(fx, "fi6798/rescan.c", 1700000000);
+    wf_dr_set_mtime(fx, "fi6798/rescan_h.h", 1700000100);
+    for (uint32_t m = 0u; m < 4u; m += 1u)
+    {
+        char obj[96], bin[96], lbl[128];
+        snprintf(obj, sizeof(obj), "fi6798/res_%s.o", modes[m]);
+        snprintf(bin, sizeof(bin), "fi6798/res_%s", modes[m]);
+        snprintf(lbl, sizeof(lbl), "fi6798 rescan %s", modes[m]);
+        if (wf_dr_need_env(fx, lbl, progs[m], "", env_utc, 2u, "%s -std=gnu17 -w -c fi6798/rescan.c -o %s", pflags[m], obj))
+        {
+            wf_dr_fi_check_run(fx, lbl, obj, bin);
+        }
+        snprintf(obj, sizeof(obj), "fi6798/u_%s.o", modes[m]);
+        wf_dr_need_env(fx, "fi6798 -U", progs[m], "", env_utc, 2u,
+                       "%s -std=gnu17 -w -U__FILE_NAME__ -U__INCLUDE_LEVEL__ -U__TIMESTAMP__ -c fi6798/cli_undef.c -o %s",
+                       pflags[m], obj);
+        snprintf(obj, sizeof(obj), "fi6798/d_%s.o", modes[m]);
+        snprintf(bin, sizeof(bin), "fi6798/d_%s", modes[m]);
+        if (wf_dr_need_env(fx, "fi6798 -D", progs[m], "", env_utc, 2u,
+                           "%s -std=gnu17 -w '-D__FILE_NAME__=\"ov.c\"' -D__INCLUDE_LEVEL__=77 '-D__TIMESTAMP__=\"custom_ts\"' -c fi6798/cli_def.c -o %s",
+                           pflags[m], obj))
+        {
+            wf_dr_fi_check_run(fx, "fi6798 -D run", obj, bin);
+        }
+    }
+}
+
+// Deterministic SOURCE_DATE_EPOCH (UTC across TZ values, bounds, leading zeros) and local TZ mtime formatting.
+static void wf_dr_fi_time(WfFx* fx, const char* opt_driver)
+{
+    static const char* const modes[4] = { "clang", "cc", "opt_list", "opt_strict" };
+    const char* const progs[4] = { fx->clang, fx->cc, opt_driver, opt_driver };
+    static const char* const pflags[4] = { "", "", "-O2 --opt-list --opt-verify", "-O2 --opt-strict --opt-verify" };
+    typedef struct WfFiTimeCase WfFiTimeCase;
+    struct WfFiTimeCase
+    {
+        const char* tag;
+        const char* env_sde;
+        const char* env_tz;
+        const char* want_ts;
+        const char* want_date;
+        const char* want_time;
+    };
+    static const WfFiTimeCase cases[] = {
+        { "sde0_utc", "SOURCE_DATE_EPOCH=0", "TZ=UTC", "Thu Jan  1 00:00:00 1970", "Jan  1 1970", "00:00:00" },
+        { "sde0_p9", "SOURCE_DATE_EPOCH=0", "TZ=UTC-9", "Thu Jan  1 00:00:00 1970", "Jan  1 1970", "00:00:00" },
+        { "sde0_m5", "SOURCE_DATE_EPOCH=0", "TZ=UTC+5", "Thu Jan  1 00:00:00 1970", "Jan  1 1970", "00:00:00" },
+        { "sde_mid", "SOURCE_DATE_EPOCH=1700000000", "TZ=UTC-9", "Tue Nov 14 22:13:20 2023", "Nov 14 2023", "22:13:20" },
+        { "sde_lz", "SOURCE_DATE_EPOCH=001700000000", "TZ=UTC+5", "Tue Nov 14 22:13:20 2023", "Nov 14 2023", "22:13:20" },
+        { "sde_max", "SOURCE_DATE_EPOCH=253402300799", "TZ=UTC+5", "Fri Dec 31 23:59:59 9999", "Dec 31 9999", "23:59:59" },
+        { "tz_utc", "SOURCE_DATE_EPOCH", "TZ=UTC", "Tue Nov 14 22:13:20 2023", NULL, NULL },
+        { "tz_p9", "SOURCE_DATE_EPOCH", "TZ=UTC-9", "Wed Nov 15 07:13:20 2023", NULL, NULL },
+        { "tz_m5", "SOURCE_DATE_EPOCH", "TZ=UTC+5", "Tue Nov 14 17:13:20 2023", NULL, NULL },
+    };
+    wf_dr_write(fx, "fi6798/time_unit.c",
+                "static int eq(const char* a, const char* b)\n"
+                "{\n"
+                "    unsigned i = 0;\n"
+                "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+                "    return a[i] == b[i];\n"
+                "}\n"
+                "int main(void)\n"
+                "{\n"
+                "    if (!eq(__TIMESTAMP__, WANT_TS)) return 1;\n"
+                "#ifdef WANT_DATE\n"
+                "    if (!eq(__DATE__, WANT_DATE) || !eq(__TIME__, WANT_TIME)) return 2;\n"
+                "#endif\n"
+                "    return 0;\n"
+                "}\n");
+    wf_dr_set_mtime(fx, "fi6798/time_unit.c", 1700000000);
+    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(cases); c += 1u)
+    {
+        const WfFiTimeCase* const tc = &cases[c];
+        const char* const env[2] = { tc->env_sde, tc->env_tz };
+        for (uint32_t m = 0u; m < 4u; m += 1u)
+        {
+            char obj[96], bin[96], lbl[128];
+            snprintf(obj, sizeof(obj), "fi6798/tm_%s_%s.o", tc->tag, modes[m]);
+            snprintf(bin, sizeof(bin), "fi6798/tm_%s_%s", tc->tag, modes[m]);
+            snprintf(lbl, sizeof(lbl), "fi6798 time %s %s", tc->tag, modes[m]);
+            bool ok;
+            if (tc->want_date != NULL)
+            {
+                ok = wf_dr_need_env(fx, lbl, progs[m], "", env, 2u,
+                                    "%s -std=gnu17 '-DWANT_TS=\"%s\"' '-DWANT_DATE=\"%s\"' '-DWANT_TIME=\"%s\"' -c fi6798/time_unit.c -o %s",
+                                    pflags[m], tc->want_ts, tc->want_date, tc->want_time, obj);
+            }
+            else
+            {
+                ok = wf_dr_need_env(fx, lbl, progs[m], "", env, 2u,
+                                    "%s -std=gnu17 '-DWANT_TS=\"%s\"' -c fi6798/time_unit.c -o %s",
+                                    pflags[m], tc->want_ts, obj);
+            }
+            if (ok)
+            {
+                wf_dr_fi_check_run(fx, lbl, obj, bin);
+            }
+        }
+    }
+}
+
+// Cache isolation: shared and dynamic headers, conditional headers, same-basename & mtime mutation.
+static void wf_dr_fi_caches(WfFx* fx, const char* opt_driver)
+{
+    static const char* const env_utc[2] = { "SOURCE_DATE_EPOCH", "TZ=UTC" };
+    const char* const progs[3] = { fx->cc, opt_driver, fx->extra };
+    static const char* const pflags[3] = { "-std=gnu17", "-O2 --opt-verify -std=gnu17", "-std=gnu17" };
+    static const char* const tags[3] = { "cc", "opt", "wf" };
+    static const WfDrFile files[] = {
+        { "fi6798/pre_batch/common.h",
+          "#ifndef FI_COMMON_H\n#define FI_COMMON_H\n"
+          "#define PRE_FN __FILE_NAME__\n"
+          "#define PRE_LVL __INCLUDE_LEVEL__\n"
+          "#define PRE_TS __TIMESTAMP__\n"
+          "static inline int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "#endif\n" },
+        { "fi6798/pre_batch/depth_probe.h",
+          "__INCLUDE_LEVEL__\n" },
+        { "fi6798/pre_batch/depth_wrap.h",
+          "#include \"depth_probe.h\"\n" },
+        { "fi6798/pre_batch/u1.c",
+          "#include \"common.h\"\n"
+          "static const int d1 = \n#include \"depth_probe.h\"\n;\n"
+          "static const int d2 = \n#include \"depth_wrap.h\"\n;\n"
+          "int main(void) { return !(d1 == 1 && d2 == 2 && eq(PRE_FN, \"u1.c\") && eq(__BASE_FILE__, \"u1.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:13:20 2023\")); }\n"
+          "# 10 \"leaked.h\" 1\n"
+          "#line 99 \"leaked_name.c\"\n" },
+        { "fi6798/pre_batch/u2.c",
+          "#include \"common.h\"\n"
+          "static const int d1 = \n#include \"depth_probe.h\"\n;\n"
+          "static const int d2 = \n#include \"depth_wrap.h\"\n;\n"
+          "int main(void) { return !(d1 == 1 && d2 == 2 && eq(PRE_FN, \"u2.c\") && eq(__BASE_FILE__, \"u2.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:15:00 2023\")); }\n"
+          "# 20 \"leaked2.h\" 1\n" },
+        { "fi6798/pre_batch/u3.c",
+          "#include \"common.h\"\n"
+          "static const int d1 = \n#include \"depth_probe.h\"\n;\n"
+          "static const int d2 = \n#include \"depth_wrap.h\"\n;\n"
+          "int main(void) { return !(d1 == 1 && d2 == 2 && eq(PRE_FN, \"u3.c\") && eq(__BASE_FILE__, \"u3.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:16:40 2023\")); }\n" },
+        { "fi6798/pre_batch/sde1.c",
+          "#include \"common.h\"\n"
+          "int main(void) { return !(eq(PRE_FN, \"sde1.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:21:40 2023\") && eq(__DATE__, \"Nov 14 2023\") && eq(__TIME__, \"22:21:40\")); }\n" },
+        { "fi6798/pre_batch/sde2.c",
+          "#include \"common.h\"\n"
+          "int main(void) { return !(eq(PRE_FN, \"sde2.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:21:40 2023\") && eq(__DATE__, \"Nov 14 2023\") && eq(__TIME__, \"22:21:40\")); }\n" },
+        { "fi6798/pre_batch/sde3.c",
+          "#include \"common.h\"\n"
+          "int main(void) { return !(eq(PRE_FN, \"sde3.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:21:40 2023\") && eq(__DATE__, \"Nov 14 2023\") && eq(__TIME__, \"22:21:40\")); }\n" },
+        { "fi6798/dyn_batch/dyn.h",
+          "static const int dyn_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char dyn_fn[] = __FILE_NAME__;\n"
+          "static const char dyn_ts[] = __TIMESTAMP__;\n"
+          "static inline int dyn_eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n" },
+        { "fi6798/dyn_batch/wrap.h", "#include \"dyn.h\"\n" },
+        { "fi6798/dyn_batch/a.c",
+          "#include \"dyn.h\"\n"
+          "int main(void) { return !(dyn_lvl == 1 && dyn_eq(dyn_fn, \"dyn.h\") && dyn_eq(dyn_ts, \"Tue Nov 14 22:15:00 2023\")); }\n" },
+        { "fi6798/dyn_batch/b.c",
+          "#include \"wrap.h\"\n"
+          "int main(void) { return !(dyn_lvl == 2 && dyn_eq(dyn_fn, \"dyn.h\") && dyn_eq(dyn_ts, \"Tue Nov 14 22:15:00 2023\")); }\n" },
+        { "fi6798/dyn_batch/a2.c",
+          "#include \"dyn.h\"\n"
+          "int main(void) { return !(dyn_lvl == 1 && dyn_eq(dyn_fn, \"dyn.h\") && dyn_eq(dyn_ts, \"Tue Nov 14 22:15:00 2023\")); }\n" },
+        { "fi6798/cond_batch/cond.h",
+          "#ifndef FI_COND_ONCE\n#define FI_COND_ONCE\n"
+          "#ifdef __FILE_NAME__\n"
+          "#if __INCLUDE_LEVEL__ == 1\n"
+          "#define FI_COND_RES 1\n"
+          "#else\n"
+          "#define FI_COND_RES 2\n"
+          "#endif\n"
+          "#else\n"
+          "#define FI_COND_RES 3\n"
+          "#endif\n"
+          "#endif\n" },
+        { "fi6798/cond_batch/wrap.h", "#include \"cond.h\"\n" },
+        { "fi6798/cond_batch/c1.c", "#include \"cond.h\"\nint main(void) { return FI_COND_RES != 1; }\n" },
+        { "fi6798/cond_batch/c2.c", "#include \"wrap.h\"\nint main(void) { return FI_COND_RES != 2; }\n" },
+        { "fi6798/cond_batch/c3.c", "#undef __FILE_NAME__\n#include \"cond.h\"\nint main(void) { return FI_COND_RES != 3; }\n" },
+        { "fi6798/same1/dup.c",
+          "#include <common.h>\n"
+          "int main(void) { return !(eq(PRE_FN, \"dup.c\") && eq(__FILE__, \"fi6798/same1/dup.c\") && eq(PRE_TS, \"Tue Nov 14 22:13:20 2023\")); }\n" },
+        { "fi6798/same2/dup.c",
+          "#include <common.h>\n"
+          "int main(void) { return !(eq(PRE_FN, \"dup.c\") && eq(__FILE__, \"fi6798/same2/dup.c\") && eq(PRE_TS, \"Tue Nov 14 22:15:00 2023\")); }\n" },
+        { "fi6798/same3/dup.c",
+          "#include <common.h>\n"
+          "int main(void) { return !(eq(PRE_FN, \"dup.c\") && eq(__FILE__, \"fi6798/same3/dup.c\") && eq(PRE_TS, \"Tue Nov 14 22:16:40 2023\")); }\n" },
+        { "fi6798/same_mut.c",
+          "static int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "int main(void) { return !(eq(__FILE_NAME__, \"same_mut.c\") && eq(__TIMESTAMP__, WANT_TS)); }\n" },
+        { "fi6798/same.manifest",
+          "#buster-wf-manifest-v1\n"
+          "job s1\nsrc fi6798/same1/dup.c\nobj fi6798/mf_s1.o\ndep fi6798/mf_s1.d\ntarget fi6798/mf_s1.o\n\n"
+          "job s2\nsrc fi6798/same2/dup.c\nobj fi6798/mf_s2.o\ndep fi6798/mf_s2.d\ntarget fi6798/mf_s2.o\n\n"
+          "job s3\nsrc fi6798/same3/dup.c\nobj fi6798/mf_s3.o\ndep fi6798/mf_s3.d\ntarget fi6798/mf_s3.o\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/u1.c", 1700000000);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/u2.c", 1700000100);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/u3.c", 1700000200);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/sde1.c", 1700000000);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/sde2.c", 1700000100);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/sde3.c", 1700000200);
+    wf_dr_set_mtime(fx, "fi6798/dyn_batch/dyn.h", 1700000100);
+    wf_dr_set_mtime(fx, "fi6798/same2/dup.c", 1700000100);
+    static const char* const env_sde[2] = { "SOURCE_DATE_EPOCH=1700000500", "TZ=UTC-9" };
+    for (uint32_t d = 0u; d < 3u; d += 1u)
+    {
+        if (wf_dr_need_env(fx, "fi6798 shared header batch", progs[d], "fi6798/pre_batch", env_utc, 2u,
+                           "%s -c u1.c u2.c u3.c", pflags[d]))
+        {
+            for (uint32_t u = 1u; u <= 3u; u += 1u)
+            {
+                char obj[64], bin[64];
+                snprintf(obj, sizeof(obj), "fi6798/pre_batch/u%u.o", u);
+                snprintf(bin, sizeof(bin), "fi6798/pre_batch/u%u_%s", u, tags[d]);
+                wf_dr_fi_check_run(fx, "fi6798 shared header unit", obj, bin);
+            }
+        }
+        if (wf_dr_need_env(fx, "fi6798 shared header sde batch", progs[d], "fi6798/pre_batch", env_sde, 2u,
+                           "%s -c sde1.c sde2.c sde3.c", pflags[d]))
+        {
+            for (uint32_t u = 1u; u <= 3u; u += 1u)
+            {
+                char obj[64], bin[64];
+                snprintf(obj, sizeof(obj), "fi6798/pre_batch/sde%u.o", u);
+                snprintf(bin, sizeof(bin), "fi6798/pre_batch/sde%u_%s", u, tags[d]);
+                wf_dr_fi_check_run(fx, "fi6798 shared header sde unit", obj, bin);
+            }
+        }
+        if (wf_dr_need_env(fx, "fi6798 dyn header batch", progs[d], "fi6798/dyn_batch", env_utc, 2u,
+                           "%s -c a.c a2.c b.c", pflags[d]))
+        {
+            wf_dr_fi_check_run(fx, "fi6798 dyn batch a", "fi6798/dyn_batch/a.o", "fi6798/dyn_batch/a_bin");
+            wf_dr_fi_check_run(fx, "fi6798 dyn batch a2", "fi6798/dyn_batch/a2.o", "fi6798/dyn_batch/a2_bin");
+            wf_dr_fi_check_run(fx, "fi6798 dyn batch b", "fi6798/dyn_batch/b.o", "fi6798/dyn_batch/b_bin");
+        }
+        if (wf_dr_need_env(fx, "fi6798 cond header batch", progs[d], "fi6798/cond_batch", env_utc, 2u, "%s -w -c c1.c c2.c c3.c", pflags[d]))
+        {
+            wf_dr_fi_check_run(fx, "fi6798 cond batch c1", "fi6798/cond_batch/c1.o", "fi6798/cond_batch/c1_bin");
+            wf_dr_fi_check_run(fx, "fi6798 cond batch c2", "fi6798/cond_batch/c2.o", "fi6798/cond_batch/c2_bin");
+            wf_dr_fi_check_run(fx, "fi6798 cond batch c3", "fi6798/cond_batch/c3.o", "fi6798/cond_batch/c3_bin");
+        }
+        wf_dr_set_mtime(fx, "fi6798/same1/dup.c", 1700000000);
+        wf_dr_set_mtime(fx, "fi6798/same2/dup.c", 1700000100);
+        wf_dr_set_mtime(fx, "fi6798/same3/dup.c", 1700000200);
+        if (d != 1u)
+        {
+            if (wf_dr_need_env(fx, "fi6798 same-basename manifest", progs[d], "", env_utc, 2u,
+                               "%s -Ifi6798/pre_batch -MD @fi6798/same.manifest --manifest-report fi6798/same_%s.rep",
+                               pflags[d], tags[d]))
+            {
+                wf_dr_fi_check_run(fx, "fi6798 same-basename s1", "fi6798/mf_s1.o", "fi6798/mf_s1_bin");
+                wf_dr_fi_check_run(fx, "fi6798 same-basename s2", "fi6798/mf_s2.o", "fi6798/mf_s2_bin");
+                wf_dr_fi_check_run(fx, "fi6798 same-basename s3", "fi6798/mf_s3.o", "fi6798/mf_s3_bin");
+            }
+        }
+        else
+        {
+            if (wf_dr_need_env(fx, "fi6798 same1 opt", progs[d], "", env_utc, 2u,
+                               "%s -Ifi6798/pre_batch -c fi6798/same1/dup.c -o fi6798/opt_s1.o", pflags[d]))
+            {
+                wf_dr_fi_check_run(fx, "fi6798 same1 opt", "fi6798/opt_s1.o", "fi6798/opt_s1_bin");
+            }
+            if (wf_dr_need_env(fx, "fi6798 same2 opt", progs[d], "", env_utc, 2u,
+                               "%s -Ifi6798/pre_batch -c fi6798/same2/dup.c -o fi6798/opt_s2.o", pflags[d]))
+            {
+                wf_dr_fi_check_run(fx, "fi6798 same2 opt", "fi6798/opt_s2.o", "fi6798/opt_s2_bin");
+            }
+        }
+        wf_dr_set_mtime(fx, "fi6798/same_mut.c", 1700000000);
+        if (wf_dr_need_env(fx, "fi6798 mtime t1", progs[d], "", env_utc, 2u,
+                           "%s '-DWANT_TS=\"Tue Nov 14 22:13:20 2023\"' -c fi6798/same_mut.c -o fi6798/same_mut1.o", pflags[d]))
+        {
+            wf_dr_fi_check_run(fx, "fi6798 mtime t1", "fi6798/same_mut1.o", "fi6798/same_mut1_bin");
+        }
+        wf_dr_set_mtime(fx, "fi6798/same_mut.c", 1700000200);
+        if (wf_dr_need_env(fx, "fi6798 mtime t2", progs[d], "", env_utc, 2u,
+                           "%s '-DWANT_TS=\"Tue Nov 14 22:16:40 2023\"' -c fi6798/same_mut.c -o fi6798/same_mut2.o", pflags[d]))
+        {
+            wf_dr_fi_check_run(fx, "fi6798 mtime t2", "fi6798/same_mut2.o", "fi6798/same_mut2_bin");
+        }
+    }
+}
+
+// Invalid controls (compile-only, never executed): #if string errors, bad SOURCE_DATE_EPOCH, bad line markers, #undef uses.
+static void wf_dr_fi_invalid(WfFx* fx, const char* opt_driver)
+{
+    static const char* const env_utc[2] = { "SOURCE_DATE_EPOCH", "TZ=UTC" };
+    const char* const progs[2] = { fx->cc, opt_driver };
+    static const char* const pflags[2] = { "-std=gnu17", "-O2 --opt-strict --opt-verify -std=gnu17" };
+    typedef struct WfFiBad WfFiBad;
+    struct WfFiBad
+    {
+        const char* file;
+        const char* text;
+        const char* msg;
+    };
+    static const WfFiBad bad_units[] = {
+        { "fi6798/bad_if_fn.c", "#if __FILE_NAME__\nint x;\n#endif\n", "error" },
+        { "fi6798/bad_if_ts.c", "#if __TIMESTAMP__\nint x;\n#endif\n", "error" },
+        { "fi6798/bad_if_sc1.c", "#if 0 && __FILE_NAME__\nint x;\n#endif\n", "error" },
+        { "fi6798/bad_if_sc2.c", "#if 1 || __TIMESTAMP__\nint x;\n#endif\n", "error" },
+        { "fi6798/bad_lm_12.c", "# 10 \"a.h\" 1 2\nint x;\n", "invalid flag line marker" },
+        { "fi6798/bad_lm_31.c", "# 10 \"a.h\" 3 1\nint x;\n", "invalid flag line marker" },
+        { "fi6798/bad_lm_4.c", "# 10 \"a.h\" 4\nint x;\n", "invalid flag line marker" },
+        { "fi6798/bad_lm_5.c", "# 10 \"a.h\" 5\nint x;\n", "invalid flag line marker" },
+        { "fi6798/bad_lm_nostr.c", "# 10 1\nint x;\n", "invalid filename for line marker" },
+        { "fi6798/bad_lm_pop0.c", "# 10 \"a.h\" 2\nint x;\n", "cannot pop empty include stack" },
+        { "fi6798/bad_lm_poph.c", "#include \"bad_pop_inc.h\"\nint x;\n", "cannot pop empty include stack" },
+        { "fi6798/bad_undef_fn.c", "#undef __FILE_NAME__\nconst char* p = __FILE_NAME__;\n", "error" },
+        { "fi6798/bad_undef_lvl.c", "#undef __INCLUDE_LEVEL__\nint x = __INCLUDE_LEVEL__;\n", "error" },
+        { "fi6798/bad_undef_ts.c", "#undef __TIMESTAMP__\nconst char* p = __TIMESTAMP__;\n", "error" },
+    };
+    static const char* const bad_sde[] = {
+        "SOURCE_DATE_EPOCH=",
+        "SOURCE_DATE_EPOCH=-1",
+        "SOURCE_DATE_EPOCH=abc",
+        "SOURCE_DATE_EPOCH= 1700000000",
+        "SOURCE_DATE_EPOCH=1700000000 ",
+        "SOURCE_DATE_EPOCH=+1700000000",
+        "SOURCE_DATE_EPOCH=253402300800",
+    };
+    wf_dr_write(fx, "fi6798/bad_pop_inc.h", "# 1 \"pop.c\" 2\nint h;\n");
+    wf_dr_write(fx, "fi6798/sde_ts.c", "const char* s = __TIMESTAMP__;\n");
+    wf_dr_write(fx, "fi6798/sde_date.c", "const char* s = __DATE__;\n");
+    wf_dr_write(fx, "fi6798/sde_time.c", "const char* s = __TIME__;\n");
+    wf_dr_write(fx, "fi6798/sde_unused.c", "int main(void) { return 0; }\n");
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(bad_units); i += 1u)
+    {
+        wf_dr_write(fx, bad_units[i].file, bad_units[i].text);
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "fi6798/bad.o"));
+            wf_dr_refuse_env(fx, bad_units[i].msg, progs[d], "", env_utc, 2u, "%s -w -c %s -o fi6798/bad.o", pflags[d], bad_units[i].file);
+            wf_dr_need_absent(fx, bad_units[i].file, "fi6798/bad.o");
+        }
+    }
+    wf_dr_write(fx, "fi6798/lm_sys.c",
+                "# 1 \"sys.h\" 1 3 4\n#ifdef KEY extra\n#endif\n#line 7 \"alias.h\"\n#ifndef KEY extra\n#endif\n"
+                "# 2 \"parent.c\" 2\n_Static_assert(__INCLUDE_LEVEL__ == 0, \"restored\");\nint x;\n");
+    wf_dr_write(fx, "fi6798/lm_user.c",
+                "# 1 \"sys.h\" 1 3\n# 2 \"parent.c\" 2\n#ifdef KEY extra\n#endif\nint y;\n");
+    // A user marker in a physical system header also changes the class inherited by its next include (#6493).
+    wf_dr_mkdir(fx, "fi6798/sys");
+    wf_dr_write(fx, "fi6798/lm_parent.c", "#include <parent.h>\n");
+    wf_dr_write(fx, "fi6798/sys/parent.h",
+                "# 1 \"sys.h\" 1 3\n#ifdef RETURN_TO_USER\n# 2 \"parent.c\" 2\n#endif\n#include \"child.h\"\n");
+    wf_dr_write(fx, "fi6798/child.h", "enum { CHILD_SIZE = sizeof(void) };\n");
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        wf_dr_need(fx, "system line marker", progs[d], "", "-std=c17 -c fi6798/lm_sys.c -o fi6798/lm_sys.o");
+        (void)unlink(wf_dr_at(fx, "fi6798/lm_user.o"));
+        wf_dr_refuse_env(fx, "extra tokens at end of #ifdef directive", progs[d], "", env_utc, 2u,
+                         "-std=c17 -c fi6798/lm_user.c -o fi6798/lm_user.o");
+        wf_dr_need_absent(fx, "returned to a user file", "fi6798/lm_user.o");
+        const char* const flags = "-std=c17 -pedantic-errors -I fi6798 -isystem fi6798/sys";
+        wf_dr_need(fx, "child of a system marker", progs[d], "", "%s -c fi6798/lm_parent.c -o fi6798/lm_parent.o", flags);
+        (void)unlink(wf_dr_at(fx, "fi6798/lm_parent.o"));
+        wf_dr_refuse_env(fx, "invalid application of 'sizeof' to a void type", progs[d], "", env_utc, 2u,
+                         "%s -DRETURN_TO_USER -c fi6798/lm_parent.c -o fi6798/lm_parent.o", flags);
+        wf_dr_need_absent(fx, "child after returning to a user file", "fi6798/lm_parent.o");
+    }
+    static const char* const sde_files[3] = { "fi6798/sde_ts.c", "fi6798/sde_date.c", "fi6798/sde_time.c" };
+    for (uint32_t s = 0u; s < BUSTER_WF_FX_COUNT(bad_sde); s += 1u)
+    {
+        const char* const env[2] = { bad_sde[s], "TZ=UTC" };
+        for (uint32_t f = 0u; f < 3u; f += 1u)
+        {
+            for (uint32_t d = 0u; d < 2u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "fi6798/bad_sde.o"));
+                wf_dr_refuse_env(fx, "SOURCE_DATE_EPOCH", progs[d], "", env, 2u, "%s -c %s -o fi6798/bad_sde.o", pflags[d], sde_files[f]);
+                wf_dr_need_absent(fx, bad_sde[s], "fi6798/bad_sde.o");
+            }
+        }
+    }
+    // Lazy SOURCE_DATE_EPOCH validation (matching GCC): unused invalid SOURCE_DATE_EPOCH does not fail non-time units.
+    const char* const env_bad[2] = { "SOURCE_DATE_EPOCH=abc", "TZ=UTC" };
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        wf_dr_need_env(fx, "fi6798 lazy unused SOURCE_DATE_EPOCH", progs[d], "", env_bad, 2u, "%s -c fi6798/sde_unused.c -o fi6798/sde_unused.o", pflags[d]);
+    }
+}
+
+// File-context dynamic predefines __FILE_NAME__, __INCLUDE_LEVEL__ and __TIMESTAMP__ (#6798).
+static void wf_dr_file_info_macros(WfFx* fx)
+{
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    wf_dr_mkdir(fx, "fi6798");
+    wf_dr_fi_includes(fx, opt_driver);
+    wf_dr_fi_lines(fx, opt_driver);
+    wf_dr_fi_rescan(fx, opt_driver);
+    wf_dr_fi_time(fx, opt_driver);
+    wf_dr_fi_caches(fx, opt_driver);
+    wf_dr_fi_invalid(fx, opt_driver);
+}
+
 // __TIME__ and __DATE__ stay constant within one translation unit across a delayed #include (#6637), and reset between
 // units in a batch compile.
 static void wf_dr_unit_time_consistent(WfFx* fx)
@@ -4809,6 +7441,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_unity_names(fx);
         wf_dr_many_inlines(fx);
         wf_dr_same_headers(fx);
+        wf_dr_file_info_macros(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }

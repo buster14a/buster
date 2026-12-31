@@ -150,9 +150,11 @@ never are. What C refuses in them has to be found all the same ([#6494](https://
 - **Bodies** (C17 6.7.2.1p3 to p5, 6.7p3), all of them (`wf_read_body_here_cold`).
 - **Prototypes** (6.7.6.2p1) with an array (`wf_list_is_read_here_cold`). `sqlite3.c` has 45 among 3,605.
 
-Any other prototype, in a header too, is read at the end of its tile if a parameter begins with a name that is no typedef's (`wf_proto_lacks_type`),
-or in front of the next typedef (`wf_check_waiting_protos`): the parameter of `int f(T a); typedef int T;` has no type. If something in it isn't
-supported, only the names are looked at. A parameter `void x` is found only where something uses the function.
+At the end of a tile or before the next typedef (`wf_check_waiting_protos`), the compiler reads a waiting prototype, even in a header,
+if a parameter begins with a name that is no typedef's or an attribute follows an opening parenthesis (`wf_proto_lacks_type`).
+In `int f(T a); typedef int T;` the parameter has no type. In `int f(int (__attribute__(()) T)); typedef double T;` the parameter
+is an `int` named `T`. Only a typedef already in scope would make it a function parameter adjusted to a pointer (#7204).
+If something in the list isn't supported, only the names are looked at. A parameter `void x` is found only where something uses the function.
 
 What a header has and nothing uses isn't looked at: a wrong body there compiles until something needs it. Looking at each cost 3.2% of the
 instructions on musl's 1,336 files. But a body or an array there with `_Generic` or `__typeof__` is read, too: a later declaration could complete
@@ -176,17 +178,23 @@ where it is called, and one count of arguments.
   B1 a comparison in it stays one, for the branch that tests it.
 - **Where nothing evaluates the call,** its arguments are read all the same, an ordinary function's too, and what the emitters refuse is
   refused: an undeclared name, a wrong operand, a lane that isn't constant.
-- **`__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`** compute the exact result in a type that holds it, an
-  `__int128` in `-O0`, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
-  stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 64 bits: a 128-bit
-  one is refused by name ([#6475](https://github.com/buster14a/buster/issues/6475)).
-- **The library's functions** (`__builtin_strlen`, `__builtin_printf`, `__builtin_abort`, `__builtin_memcpy`, `__builtin_sqrt` and 200 more,
+- **`__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`** compute the exact result in a representation that holds it,
+  `__int128` in `-O0` for operands and results of up to 64 bits, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
+  stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 128 bits.
+  If one is 128-bit, both emitters use a 256-bit bit pattern, extending each operand by its own signedness, and compare it with the
+  re-extended destination after truncation. B1 forms a product from four unsigned 64-bit limb products and corrects its upper half
+  for negative inputs. No signed overflow or truncation can hide a mathematical overflow ([#6475](https://github.com/buster14a/buster/issues/6475)).
+- **The library's functions** (`__builtin_strlen`, `__builtin_printf`, `__builtin_abort`, `__builtin_memcpy`, `__builtin_sqrt` and others,
   [#6555](https://github.com/buster14a/buster/issues/6555)) have a table of their own, `wf_library_builtins`, with a prototype for each.
   The first use of one declares it (`wf_library_builtin_bind_cold`), at file scope and with the function's name as its asm label. From there
-  on both drivers have an ordinary declared function: its arguments convert, `printf` is variadic and nothing comes behind `abort`. To add one,
+  on both drivers have an ordinary declared function. Its arguments convert, `printf` is variadic and nothing comes behind `abort`.
+  The three precisions of `nexttoward`, `scalbln` and `remquo` take a `long double` direction, a `long` exponent and an `int*` quotient
+  respectively ([#6876](https://github.com/buster14a/buster/issues/6876)). To add a function,
   write its row. `puts`, `putchar`, `fprintf`, `vfprintf` and `exit` are gcc's alone; clang doesn't know them. As in gcc, the address of one can be
   taken, which clang refuses. A call is a constant expression only if the reader
   of constants folds it, as `strlen` of a literal, `abs` and `copysign` (`wf_ce_builtins`).
+- **`__builtin_roundeven`, `__builtin_roundevenf` and `__builtin_roundevenl`** ([#6879](https://github.com/buster14a/buster/issues/6879))
+  use the target math library for nearest-even rounding independent of the current rounding mode. Link with a libm that provides all three names.
 - **`__builtin_fabs` and `__builtin_fabsf`** clear the sign without a call, so they need no `-lm`, as in clang and gcc. `__builtin_fabsl` calls `fabsl`.
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
@@ -253,9 +261,8 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
   `_Alignof`, `_Generic` and `__typeof__` operands) fail with a diagnostic and no object instead of computing as long
   double; the `values` suite pins each. Conversions between `__float128` and the complex types go through the real part, as
   `float128_gnu.c` checks against gcc.
-- **`--wf-opt`.** The side tables give binary128 long double's size, alignment and alias class; the B1 IR has no
-  binary128 type and refuses a function with a binary128 operation, conversion, literal or initializer, which the base
-  lowering then compiles. `wf_opt_b1_test`'s `float128_refusal` suite checks those refusals directly, since a matching
+- **`--wf-opt`.** The B1 IR has no binary128 type and refuses a function with a binary128 operation, conversion, literal
+  or initializer, which the base lowering then compiles. `wf_opt_b1_test`'s `float128_refusal` suite checks those refusals directly, since a matching
   program result through the fallback-enabled driver cannot tell B1 support from fallback.
 
 The same work fixed three long double paths binary128 shares: an `int` or `double` compound-assigned a long double
@@ -284,6 +291,14 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   lowered at once, behind the ones queued before it (`wf_flush_pragma_fn_cold`). `-O0` looks for the pragma's token once a
   tile (`wf_has_pragma`), and a tile with one inside braces is read without phrases. A `weak` whose name the
   function has before it, as a parameter, a local or in an expression, fails, and so does any in an old-style definition.
+- <a id="late-names"></a>**A function sees what the file declares in front of it (C17 6.2.1p7, #6172),** though `-O0` reads its body later: a queued one at
+  the end of the tile or in front of the next object, a held-back one at the unit's end, and an `always_inline` one in each
+  caller. `late_names` has each name that the file binds for the first time behind a waiting body, with how many queued and
+  held-back functions stand in front of it. `wf_flush_queued_fns` hides them all and shows them again function by function.
+  Identifiers are numbered as they first appear, so a name above a body's last one (`last_name`) can't stand in it: of the
+  names behind a held-back body, `wf_hide_names_behind` hides only those up to that while the body is read, and one above
+  all of them (`held_ident`) isn't noted. `wf_ai_late_names_cold` sets an expanded body's own as it binds parameters. A
+  structure's body flushes the queue, if a tag had it before.
 - **`STDC FENV_ACCESS ON` and `STDC FP_CONTRACT OFF`** in a body that the optimizer captures, as directives or by
   `_Pragma`, hold for the whole function and no other (`wf_opt_capture_pragmas_cold`). `FENV_ACCESS OFF` and `FP_CONTRACT ON`
   in a body change nothing, so a pragma there only takes a permission away.
@@ -404,9 +419,11 @@ clang's object or stop the compile with a diagnostic naming them:
   scope at once (arrays of variable length, whose scopes end the same way, included), a computed `goto` whose targets
   are not all inside the cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder
   refuses a function with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
-- **`mode(QI | HI | SI | DI | TI | byte | word | pointer)`** on a typedef of an integer type gives the integer type of
+- **`mode(QI | HI | SI | DI | TI | byte | word | pointer | unwind_word)`** on a typedef of an integer type gives the integer type of
   that size with the same signedness (`TI` is `__int128`); other modes, `mode` on a non-integer type and `mode` on a
   declaration other than a typedef fail.
+  On Linux x86-64, `unwind_word` produces `long` or `unsigned long`, with 8-byte alignment. `unwind_mode.c` checks
+  the public Clang `<unwind.h>` types and both attribute spellings in hosted and freestanding builds (#6788).
 - **`overloadable` and `unavailable`** (`lower_overload.c`, #6927): Clang's function overloading in C (needed by
   hosted `<tgmath.h>`). Functions declared with `overloadable` share a lazy overload set keyed by base name (at file
   and block scope) and emit Clang's Itanium-mangled symbol names (`_Z`/`_ZL` with base-36 substitutions), while at most
@@ -444,7 +461,7 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 
 - **Reading it.** `wf_read_attr_cold` gives the bytes that a list asks for to who passes a `WfAttrOut`, and that reader of a type gives them
   to `wf_type_vector_cold`: the reader of specifiers (`wf_read_spec_list_cold`), the one of declarators and B1's own
-  (`wf_b1d_decl_attrs`). Everyone else calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
+  (`wf_b1d_take_attributes`). Everyone else calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
 - **What it costs a type without one.** The loop over members runs for every structure of every header and has no register to spare, so the
   size and the alignment that attributes in front of a member ask for are one word there, with one test. Variables of their own, there and
   in the readers of specifiers before #6696, and a second function around the reader of attributes made `buster-opt` execute 0.4% more

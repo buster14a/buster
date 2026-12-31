@@ -14,6 +14,7 @@
 #define BUSTER_WF_CC_TOOL "buster-opt"
 #if __has_feature(address_sanitizer)
 static int wf_cc_main(int argc, char** argv);
+static char* const* wf_cc_envp;
 #else
 #include "cc_start.c"
 #endif
@@ -82,6 +83,8 @@ static int wf_cc_main(int argc, char** argv)
     cfg.opt_level = WF_OPT_O0;
     cfg.arch = WF_OPT_ARCH_X86_64;
     cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
+    // At -O0 the reader still needs the definition-time types and bindings of SPMD functions.
+    cfg.force_capture = true;
 
     bool demand = true;
     bool demand_stats = false;
@@ -285,6 +288,7 @@ static int wf_cc_main(int argc, char** argv)
             }
             else
             {
+                eng.envp = wf_cc_envp;
                 eng.elf_direct_data = true;
                 wf_opt_ctx.fell_back = cfg.record_path != NULL ? wf_opt_record_fell_back : NULL;
                 wf_cli_apply(cli, &eng);
@@ -330,11 +334,13 @@ static int wf_cc_main(int argc, char** argv)
                             wf_elf_map_abort_cold(&eng, true);
                         }
                         wf_cli_remove_failed_unit(cli, dst_o);
+                        wf_cli_publish_warnings(&eng, in_files[fi], NULL);
                         wf_cli_report_failure(&eng, in_files[fi], eng.fail_reason, NULL);
                         result = 1;
                         done = true;
                         break;
                     }
+                    wf_cli_publish_warnings(&eng, in_files[fi], NULL);
                     if (eng.opt->stats.no_memory_fns != 0u)
                     {
                         // The one warning that the driver has (#6396). -w and the -W options, which it takes and ignores, don't change it.
@@ -372,8 +378,9 @@ static int wf_cc_main(int argc, char** argv)
 
 #if __has_feature(address_sanitizer)
 // app/cc_start.c's string functions read whole blocks of 64 bytes, so a build with ASan starts as any program does.
-int main(int argc, char** argv)
+int main(int argc, char** argv, char** envp)
 {
+    wf_cc_envp = envp;
     return wf_cc_main(argc, argv);
 }
 #endif

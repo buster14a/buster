@@ -196,6 +196,7 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
     else
     {
         eng->elf_direct_data = true;
+        eng->envp = wf_cc_envp;
         wf_cli_apply(cli, eng);
         eng->tile_target = run->tile_target;
         eng->pipe_mode = run->pipe_mode;
@@ -242,6 +243,7 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
             {
                 built = wf_compile_unit(eng, in_files[fi], false);
             }
+            wf_cli_publish_warnings(eng, in_files[fi], NULL);
             if (!built || (cli->dep_write && !wf_cli_write_depfile(cli, eng, in_files[fi], dst_o)) || !wf_write_elf_file(eng, dst_o))
             {
                 if (eng->elf_map != NULL)
@@ -405,6 +407,7 @@ static int wf_cc_main(int argc, char** argv)
             else
             {
                 eng->elf_direct_data = true;
+                eng->envp = wf_cc_envp;
                 wf_cli_apply(cli, eng);
                 if (manifest.any_dep)
                 {

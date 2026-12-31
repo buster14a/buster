@@ -235,8 +235,9 @@ static inline uint32_t wf_find_question_marks(const uint8_t* s, uint32_t n)
 }
 
 // Replaces the trigraphs (C17 5.2.1.1) in the N bytes at S, which is done to a whole file as it is loaded and only under the
-// strict -std= options, as in clang and gcc (#6535). Returns the new length. The lines stay, and the bytes that are left over at
-// the end become 0, as the padding behind them is. S needs BUSTER_WF_SRC_PAD bytes of that, and may be a file's private mapping.
+// strict ISO -std= options prior to C23 (-ansi, C90, C95, C99, C11, C17), as in clang and gcc (#6535, #6740). Returns the new
+// length. The lines stay, and the bytes that are left over at the end become 0, as the padding behind them is. S needs
+// BUSTER_WF_SRC_PAD bytes of that, and may be a file's private mapping.
 //
 // Two trigraphs can't overlap, since the third character is never a '?'. So each 64 bytes are three compares, a table and a
 // compress. And no new one can arise, so text that was done before stays as it is.
@@ -676,18 +677,156 @@ static inline bool wf_dep_dir_is_sys(const WfEngine* eng, uint32_t dir_idx)
     return dir_idx != UINT32_MAX && dir_idx >= eng->inc_sys_start && dir_idx < eng->inc_dir_count;
 }
 
-// Whether the current include frame or any enclosing include frame was found in a system directory
-// (-isystem, built-in system dirs, or -idirafter; matching clang's FileCharacteristic, #6618).
+// A GNU marker can change the current header's class after entry. Otherwise use the
+// recorded occurrence (#6493), falling back to the include stack for ordinary preprocessing.
 BUSTER_WF_PRESERVE_END_COLD
 static bool wf_pp_in_system_header_cold(const WfEngine* eng)
 {
     bool sys = false;
-    for (uint32_t d = eng->inc_depth; !sys && d >= 1u; d -= 1u)
+    const WfDiagSrcMap* const sm = eng->diag_src;
+    if (sm != NULL && eng->inc_depth > 0u && eng->inc_depth < BUSTER_WF_MAX_INC_DEPTH && eng->inc_stack[eng->inc_depth].marker_class == 0u)
     {
-        sys = wf_dep_dir_is_sys(eng, eng->inc_stack[d].dir_idx);
+        const int32_t ps = sm->frame_span[eng->inc_depth];
+        if (ps >= 0 && (uint32_t)ps < sm->count)
+        {
+            sys = sm->spans[ps].is_sys;
+        }
+    }
+    for (uint32_t i = eng->inc_depth + 1u; !sys && i != 0u; i -= 1u)
+    {
+        const WfIncFrame* const fr = &eng->inc_stack[i - 1u];
+        if (fr->marker_class != 0u)
+        {
+            sys = fr->marker_class == 2u;
+            break;
+        }
+        sys = i > 1u && wf_dep_dir_is_sys(eng, fr->dir_idx);
     }
     return sys;
 }
+
+BUSTER_WF_COLD
+static bool wf_diag_path_eq_bytes(const WfEngine* eng, uint32_t a_off, uint32_t a_len, const char* b, uint32_t b_len)
+{
+    return a_len == b_len && (a_len == 0u || memcmp(eng->src_arena + a_off, b, a_len) == 0);
+}
+
+// Freezes an immutable per-occurrence header source span under -pedantic/-pedantic-errors (#6493).
+// When one physical file is entered again in the same unit with a conflicting classification or path, or as a
+// repeated active (non-skipped) user inclusion, copies its bytes into a disjoint src_arena slice so late reads
+// and warning deduplication keep distinct occurrences separate while repeated system headers and empty files reuse.
+BUSTER_WF_COLD
+static int32_t wf_diag_register_hdr_span_cold(
+    WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t* io_start, uint32_t* io_end,
+    uint32_t path_off, uint32_t path_len, uint32_t dir_idx, bool force_sys, bool* out_copied)
+{
+    int32_t res = -1;
+    if (out_copied != NULL)
+    {
+        *out_copied = false;
+    }
+    WfDiagSrcMap* const sm = wf_diag_src_ensure_cold(eng);
+    if (sm != NULL)
+    {
+        const int32_t parent_span = eng->inc_depth > 0u && eng->inc_depth < BUSTER_WF_MAX_INC_DEPTH
+                                        ? sm->frame_span[eng->inc_depth]
+                                        : -1;
+        const bool local_sys = force_sys || wf_dep_dir_is_sys(eng, dir_idx);
+        const bool is_sys = local_sys || wf_pp_in_system_header_cold(eng);
+        uint32_t start = *io_start;
+        uint32_t end = *io_end;
+        const uint32_t len = end > start ? end - start : 0u;
+        const char* const pbytes = (const char*)(eng->src_arena + path_off);
+        int32_t exact_idx = -1;
+        int32_t reuse_idx = -1;
+        bool range_conflict = false;
+        for (uint32_t i = 0u; i < sm->count; i += 1u)
+        {
+            const WfDiagSrcSpan* const sp = &sm->spans[i];
+            const bool same_path = sp->path_off == path_off && sp->path_len == path_len
+                                       ? true
+                                       : wf_diag_path_eq_bytes(eng, sp->path_off, sp->path_len, pbytes, path_len);
+            if (sp->src_start == start && sp->src_end == end)
+            {
+                if ((is_sys || len == 0u) && sp->is_sys == is_sys && same_path)
+                {
+                    exact_idx = (int32_t)i;
+                }
+                else if (len != 0u)
+                {
+                    range_conflict = true;
+                }
+            }
+            else if (len != 0u && start < sp->src_end && sp->src_start < end)
+            {
+                range_conflict = true;
+            }
+            if (is_sys && reuse_idx < 0 && (dev | ino) != 0u && sp->dev == dev && sp->ino == ino &&
+                sp->is_sys && (sp->src_end - sp->src_start) == len && same_path)
+            {
+                reuse_idx = (int32_t)i;
+            }
+        }
+        if (exact_idx >= 0)
+        {
+            res = exact_idx;
+        }
+        else if (reuse_idx >= 0)
+        {
+            const WfDiagSrcSpan* const sp = &sm->spans[reuse_idx];
+            *io_start = sp->src_start;
+            *io_end = sp->src_end;
+            if (out_copied != NULL)
+            {
+                *out_copied = sp->src_start != start;
+            }
+            res = reuse_idx;
+        }
+        else
+        {
+            if (range_conflict)
+            {
+                sm->has_mixed = true;
+                const uint32_t copy_start = wf_src_arena_alloc_cold(eng, len + BUSTER_WF_SRC_PAD);
+                if (!eng->failed)
+                {
+                    if (len != 0u)
+                    {
+                        memcpy(eng->src_arena + copy_start, eng->src_arena + start, len);
+                    }
+                    memset(eng->src_arena + copy_start + len, 0, BUSTER_WF_SRC_PAD);
+                    start = copy_start;
+                    end = copy_start + len;
+                    *io_start = start;
+                    *io_end = end;
+                    if (out_copied != NULL)
+                    {
+                        *out_copied = true;
+                    }
+                }
+            }
+            if (!eng->failed)
+            {
+                const WfDiagSrcSpan ns = {
+                    .dev = dev,
+                    .ino = ino,
+                    .src_start = start,
+                    .src_end = end,
+                    .path_off = path_off,
+                    .path_len = path_len,
+                    .parent_span = parent_span,
+                    .is_sys = is_sys,
+                    .local_sys = local_sys,
+                    .pad = { 0u, 0u },
+                };
+                res = wf_diag_src_add_cold(eng, &ns);
+            }
+        }
+    }
+    return res;
+}
+
+// Relative system classification of a header inside a flat variant recording when dep_track is off (#6493).
 
 // The hdr_cache entry of the header at include frame d, -1 for the main file: a compositional replay's continuation
 // frame has none of its own and names its header in inc_cont (#5368).
@@ -1811,7 +1950,7 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
 // Whether headers are recorded and replayed: identifiers keep their numbers from unit to unit then.
 static inline bool wf_hdr_replay_on(const WfEngine* eng)
 {
-    return eng->batch_mode && eng->batch_ident_persist;
+    return eng->batch_mode && eng->batch_ident_persist && eng->diag_pedantic == 0u;
 }
 
 BUSTER_WF_COLD
@@ -3389,6 +3528,8 @@ static uint32_t wf_hdr_cont_start_cold(WfEngine* eng, const WfHdrVariant* v, uin
         nf->file_path_len = ce->path_len;
         nf->virt_file_off = ce->path_off;
         nf->virt_file_len = ce->path_len;
+        const WfIncFrame* const previous = &eng->inc_stack[eng->inc_depth - 1u];
+        nf->include_level = previous->include_level + previous->marker_depth + 1u;
         nf->if_depth_base = eng->pp_if_depth;
         nf->hdr_idx = -1;
         nf->cr_end = BUSTER_WF_CR_DONE;
@@ -5430,12 +5571,12 @@ static inline bool wf_pp_mac_has_va_paste(const WfEngine* eng, const WfMacro* ma
 }
 
 BUSTER_WF_WARM_FE
-static uint32_t wf_pp_build_quoted_file_cold(WfEngine* eng, WfIncFrame* fr)
+static uint32_t wf_pp_quote_slice_cold(WfEngine* eng, uint32_t off, uint32_t len, uint32_t* out_len)
 {
     // Its characters, escaped, between two quotes. In front of the string, 0 and no prefix (wf_src_arena_copy_literal_cold).
-    const uint8_t* const p = eng->src_arena + fr->virt_file_off;
-    uint32_t w = fr->virt_file_len + 2u;
-    for (uint32_t i = 0u; i < fr->virt_file_len; i += 1u)
+    const uint8_t* const p = eng->src_arena + off;
+    uint32_t w = len + 2u;
+    for (uint32_t i = 0u; i < len; i += 1u)
     {
         w += p[i] == '\\' || p[i] == '"' ? 1u : 0u;
     }
@@ -5447,25 +5588,35 @@ static uint32_t wf_pp_build_quoted_file_cold(WfEngine* eng, WfIncFrame* fr)
     }
     else
     {
+        const uint8_t* const src = eng->src_arena + off;
         uint8_t* out = eng->src_arena + soff;
         out[0] = 0u;
         out[1] = 0u;
         out[2] = '"';
         out += 3;
-        for (uint32_t i = 0u; i < fr->virt_file_len; i += 1u)
+        for (uint32_t i = 0u; i < len; i += 1u)
         {
-            if (p[i] == '\\' || p[i] == '"')
+            if (src[i] == '\\' || src[i] == '"')
             {
                 *out = '\\';
                 out += 1;
             }
-            *out = p[i];
+            *out = src[i];
             out += 1;
         }
         out[0] = '"';
         out[1] = 0u;
         soff += 2u;
     }
+    *out_len = w;
+    return soff;
+}
+
+BUSTER_WF_WARM_FE
+static uint32_t wf_pp_build_quoted_file_cold(WfEngine* eng, WfIncFrame* fr)
+{
+    uint32_t w = 0u;
+    const uint32_t soff = wf_pp_quote_slice_cold(eng, fr->virt_file_off, fr->virt_file_len, &w);
     fr->quoted_file_off = soff;
     fr->quoted_file_len = w;
     fr->quoted_file_virt_off = fr->virt_file_off;
@@ -5483,6 +5634,219 @@ static inline uint32_t wf_pp_get_quoted_file(WfEngine* eng, uint32_t depth, uint
     }
     *out_tok_len = (uint8_t)(fr->quoted_file_len < 255u ? fr->quoted_file_len : 255u);
     return fr->quoted_file_off;
+}
+
+// Last path component of the frame's virtual filename (substring after the final '/'), quoted and cached per WfIncFrame.
+BUSTER_WF_COLD
+static uint32_t wf_pp_build_quoted_file_name_cold(WfEngine* eng, WfIncFrame* fr)
+{
+    const uint8_t* const p = eng->src_arena + fr->virt_file_off;
+    uint32_t base = fr->virt_file_len;
+    while (base > 0u && p[base - 1u] != '/')
+    {
+        base -= 1u;
+    }
+    uint32_t w = 0u;
+    const uint32_t soff = wf_pp_quote_slice_cold(eng, fr->virt_file_off + base, fr->virt_file_len - base, &w);
+    fr->quoted_fname_off = soff;
+    fr->quoted_fname_len = w;
+    fr->quoted_fname_virt_off = fr->virt_file_off;
+    fr->quoted_fname_virt_len = fr->virt_file_len;
+    return soff;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_get_quoted_file_name_cold(WfEngine* eng, uint32_t depth, uint8_t* out_tok_len)
+{
+    WfIncFrame* const fr = &eng->inc_stack[depth];
+    if (fr->quoted_fname_len == 0u || fr->quoted_fname_virt_off != fr->virt_file_off ||
+        fr->quoted_fname_virt_len != fr->virt_file_len)
+    {
+        (void)wf_pp_build_quoted_file_name_cold(eng, fr);
+    }
+    *out_tok_len = (uint8_t)(fr->quoted_fname_len < 255u ? fr->quoted_fname_len : 255u);
+    return fr->quoted_fname_off;
+}
+
+// Lazily reads and validates SOURCE_DATE_EPOCH from eng->envp (strict decimal integer in [0, 253402300799], matching clang).
+BUSTER_WF_COLD
+static uint8_t wf_pp_lookup_sde_cold(WfEngine* eng)
+{
+    if (eng->sde_state == BUSTER_WF_SDE_UNCHECKED)
+    {
+        eng->sde_state = BUSTER_WF_SDE_ABSENT;
+        if (eng->envp != NULL)
+        {
+            for (uint32_t i = 0u; eng->envp[i] != NULL; i += 1u)
+            {
+                if (strncmp(eng->envp[i], "SOURCE_DATE_EPOCH=", 18u) == 0)
+                {
+                    const char* const val = eng->envp[i] + 18;
+                    uint64_t parsed = 0u;
+                    bool ok = val[0] != '\0';
+                    for (const char* p = val; ok && *p != '\0'; p += 1)
+                    {
+                        const uint32_t d = (uint32_t)(unsigned char)*p - (uint32_t)'0';
+                        ok = d <= 9u && parsed <= (UINT64_C(253402300799) - d) / UINT64_C(10);
+                        parsed = ok ? parsed * UINT64_C(10) + d : UINT64_C(0);
+                    }
+                    eng->sde_epoch = parsed;
+                    eng->sde_state = ok ? BUSTER_WF_SDE_VALID : BUSTER_WF_SDE_INVALID;
+                    break;
+                }
+            }
+        }
+    }
+    if (eng->sde_state == BUSTER_WF_SDE_INVALID && !eng->failed)
+    {
+        wf_fail_cold(eng, "environment variable 'SOURCE_DATE_EPOCH' must be a non-negative decimal integer <= 253402300799");
+    }
+    return eng->sde_state;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_format_timestamp_cold(const struct tm* when, bool known, char out[32])
+{
+    static const char days[7][4] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    static const char months[12][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    uint32_t len = 26u;
+    if (!known)
+    {
+        memcpy(out, "\"??? ??? ?? ??:??:?? ????\"", 26u);
+    }
+    else
+    {
+        const int year = when->tm_year + 1900;
+        if (year >= 0 && year <= 9999)
+        {
+            const uint32_t wday = (uint32_t)when->tm_wday % 7u;
+            const uint32_t mon = (uint32_t)when->tm_mon % 12u;
+            const uint32_t mday = (uint32_t)when->tm_mday % 100u;
+            const uint32_t hour = (uint32_t)when->tm_hour % 100u;
+            const uint32_t min = (uint32_t)when->tm_min % 100u;
+            const uint32_t sec = (uint32_t)when->tm_sec % 100u;
+            const uint32_t uy = (uint32_t)year;
+            out[0] = '"';
+            memcpy(out + 1, days[wday], 3u);
+            out[4] = ' ';
+            memcpy(out + 5, months[mon], 3u);
+            out[8] = ' ';
+            out[9] = mday >= 10u ? (char)('0' + mday / 10u) : ' ';
+            out[10] = (char)('0' + mday % 10u);
+            out[11] = ' ';
+            out[12] = (char)('0' + hour / 10u);
+            out[13] = (char)('0' + hour % 10u);
+            out[14] = ':';
+            out[15] = (char)('0' + min / 10u);
+            out[16] = (char)('0' + min % 10u);
+            out[17] = ':';
+            out[18] = (char)('0' + sec / 10u);
+            out[19] = (char)('0' + sec % 10u);
+            out[20] = ' ';
+            out[21] = (char)('0' + (uy / 1000u) % 10u);
+            out[22] = (char)('0' + (uy / 100u) % 10u);
+            out[23] = (char)('0' + (uy / 10u) % 10u);
+            out[24] = (char)('0' + uy % 10u);
+            out[25] = '"';
+        }
+        else
+        {
+            const int written = snprintf(out, 32u, "\"%s %s %2d %02d:%02d:%02d %d\"",
+                                         days[(uint32_t)when->tm_wday % 7u], months[(uint32_t)when->tm_mon % 12u],
+                                         when->tm_mday, when->tm_hour, when->tm_min, when->tm_sec, year);
+            len = written > 0 && written < 32 ? (uint32_t)written : 26u;
+        }
+    }
+    return len;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_pp_get_timestamp_cold(WfEngine* eng, WfIncFrame* fr, uint8_t* out_tok_len)
+{
+    if (fr->ts_off == 0u)
+    {
+        const uint8_t sde = wf_pp_lookup_sde_cold(eng);
+        struct tm when;
+        bool known = false;
+        if (sde == BUSTER_WF_SDE_VALID)
+        {
+            const WfLocalTime t = wf_os_calendar((int64_t)eng->sde_epoch);
+            when = (struct tm){
+                .tm_year = t.year - 1900, .tm_mon = (int)t.month, .tm_mday = (int)t.day,
+                .tm_hour = (int)t.hour, .tm_min = (int)t.minute, .tm_sec = (int)t.second,
+                .tm_wday = (int)((eng->sde_epoch / UINT64_C(86400) + 4u) % 7u),
+            };
+            known = true;
+        }
+        else if (sde == BUSTER_WF_SDE_ABSENT && fr->file_path_len > 0u && fr->file_path_len < 4096u)
+        {
+            char path[4096];
+            struct stat st;
+            memcpy(path, eng->src_arena + fr->file_path_off, fr->file_path_len);
+            path[fr->file_path_len] = '\0';
+            wf_libc_need();
+            if (stat(path, &st) == 0)
+            {
+                known = localtime_r(&st.st_mtime, &when) != NULL;
+            }
+        }
+        char tbuf[32];
+        const uint32_t tlen = wf_pp_format_timestamp_cold(&when, known, tbuf);
+        fr->ts_off = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)tbuf, tlen, 0u);
+        fr->ts_len = tlen;
+    }
+    *out_tok_len = (uint8_t)(fr->ts_len < 255u ? fr->ts_len : 255u);
+    return fr->ts_off;
+}
+
+// WfMacro.dyn_kind values: 0=__VERSION__, 1=__LINE__, 2=__FILE__, 3=__COUNTER__, 4=__DATE__, 5=__TIME__,
+// 6=__BASE_FILE__, 7=_Pragma, 8=__FILE_NAME__, 9=__INCLUDE_LEVEL__, 10=__TIMESTAMP__.
+#define BUSTER_WF_DYNAMIC_VERSION 0u
+#define BUSTER_WF_DYNAMIC_FILE_NAME 8u
+#define BUSTER_WF_DYNAMIC_INCLUDE_LEVEL 9u
+#define BUSTER_WF_DYNAMIC_TIMESTAMP 10u
+
+#if BUSTER_WF_CXX
+_Static_assert(BUSTER_CXX_DYNAMIC_FILE_NAME == BUSTER_WF_DYNAMIC_FILE_NAME, "C++ __FILE_NAME__ dyn_kind mismatch");
+_Static_assert(BUSTER_CXX_DYNAMIC_INCLUDE_LEVEL == BUSTER_WF_DYNAMIC_INCLUDE_LEVEL, "C++ __INCLUDE_LEVEL__ dyn_kind mismatch");
+_Static_assert(BUSTER_CXX_DYNAMIC_TIMESTAMP == BUSTER_WF_DYNAMIC_TIMESTAMP, "C++ __TIMESTAMP__ dyn_kind mismatch");
+#endif
+
+// Shared evaluator for __FILE_NAME__, __INCLUDE_LEVEL__ and __TIMESTAMP__ (used by both C and C++).
+BUSTER_WF_COLD
+static void wf_pp_eval_file_info_cold(WfEngine* eng, uint32_t kind, WfPpTok* out)
+{
+    WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
+    if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+    {
+        wf_hdr_rec_abort_cold(eng);
+    }
+    if (kind == BUSTER_WF_DYNAMIC_INCLUDE_LEVEL)
+    {
+        const uint32_t level = fr->include_level + fr->marker_depth;
+        out->kind = WF_TOK_INT;
+        out->data = level;
+        out->len = (uint8_t)(level < 10u ? 1u : (level < 100u ? 2u : 3u));
+        // GNU markers can nest more deeply than physical includes.
+        for (uint32_t high = level; high >= 1000u; high /= 10u)
+        {
+            out->len += 1u;
+        }
+    }
+    else if (kind == BUSTER_WF_DYNAMIC_FILE_NAME)
+    {
+        uint8_t flen = 0u;
+        out->kind = WF_TOK_STR;
+        out->data = wf_pp_get_quoted_file_name_cold(eng, eng->inc_depth, &flen);
+        out->len = flen;
+    }
+    else
+    {
+        uint8_t tlen = 0u;
+        out->kind = WF_TOK_STR;
+        out->data = wf_pp_get_timestamp_cold(eng, fr, &tlen);
+        out->len = tlen;
+    }
 }
 
 // The local time at NOW: glibc is asked only for what isn't in the zone's table, since its start-up costs more than most headers.
@@ -5524,6 +5888,12 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     if (m->dyn_kind >= BUSTER_CXX_DYNAMIC_FILE_NAME)
     {
         cxx_dynamic_macro(eng, m->dyn_kind, &out);
+    }
+    else
+#else
+    if (m->dyn_kind >= BUSTER_WF_DYNAMIC_FILE_NAME)
+    {
+        wf_pp_eval_file_info_cold(eng, m->dyn_kind, &out);
     }
     else
 #endif
@@ -5571,7 +5941,9 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         // __DATE__ (4) or __TIME__, the same in a whole unit.
         if (!eng->pp_has_unit_time)
         {
-            eng->pp_unit_time = wf_pp_local_time_cold(wf_os_now());
+            const uint8_t sde = wf_pp_lookup_sde_cold(eng);
+            eng->pp_unit_time = sde == BUSTER_WF_SDE_ABSENT ? wf_pp_local_time_cold(wf_os_now()) :
+                                wf_os_calendar(sde == BUSTER_WF_SDE_VALID ? (int64_t)eng->sde_epoch : 0);
             eng->pp_has_unit_time = true;
         }
         const WfLocalTime now = eng->pp_unit_time;
@@ -9798,6 +10170,40 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         {
             uint32_t sbuf_i = 0u;
             bool found_clang_inc = false;
+#if BUSTER_WF_OPT
+            // Install include/spmd.h beside bin/. Keep -I and -isystem ahead of it and respect -nostdinc.
+            if (eng->opt != NULL && eng->inc_dir_count < BUSTER_WF_MAX_INC_DIRS - after_count)
+            {
+                static char include[4096];
+                static bool searched;
+                if (!searched)
+                {
+                    searched = true;
+                    long n = wf_sys_readlinkat(AT_FDCWD, "/proc/self/exe", include, sizeof(include) - 16u);
+                    while (n > 0 && include[n - 1] != '/')
+                    {
+                        n -= 1;
+                    }
+                    if (n > 0)
+                    {
+                        if ((size_t)n + sizeof("../include/spmd.h") <= sizeof(include))
+                        {
+                            memcpy(include + n, "../include/spmd.h", sizeof("../include/spmd.h"));
+                            n = access(include, R_OK) == 0 ? n : 0;
+                        }
+                        else
+                        {
+                            n = 0;
+                        }
+                    }
+                    include[n > 0 ? n + sizeof("../include") - 1u : 0u] = '\0';
+                }
+                if (include[0] != '\0')
+                {
+                    eng->inc_dirs[eng->inc_dir_count++] = include;
+                }
+            }
+#endif
 #if BUSTER_WF_CXX
             const char* library_dirs[3];
             const uint32_t library_count = eng->cxx.no_library_dirs ? 0u : cxx_library_dirs(library_dirs);
@@ -11187,7 +11593,13 @@ static inline bool wf_cond_valid_name(const uint8_t* s, uint32_t len)
                     }
                     else
                     {
-                        if (len == 13u && memcmp(s, "__BASE_FILE__", 13u) == 0)
+                        if (len == 13u && (memcmp(s, "__BASE_FILE__", 13u) == 0 ||
+                                           memcmp(s, "__FILE_NAME__", 13u) == 0 ||
+                                           memcmp(s, "__TIMESTAMP__", 13u) == 0))
+                        {
+                            result = false;
+                        }
+                        else if (len == 17u && memcmp(s, "__INCLUDE_LEVEL__", 17u) == 0)
                         {
                             result = false;
                         }
@@ -11479,7 +11891,11 @@ static void wf_cond_hdr_build_cold(
                 {
                     ok = false;
                 }
-                else if (c0 == '_' && c1 == '_' && i + 8u <= len && memcmp(src + i, "__LINE__", 8u) == 0)
+                else if (c0 == '_' && c1 == '_' &&
+                         ((i + 8u <= len && memcmp(src + i, "__LINE__", 8u) == 0) ||
+                          (i + 13u <= len && (memcmp(src + i, "__FILE_NAME__", 13u) == 0 ||
+                                              memcmp(src + i, "__TIMESTAMP__", 13u) == 0)) ||
+                          (i + 17u <= len && memcmp(src + i, "__INCLUDE_LEVEL__", 17u) == 0)))
                 {
                     ok = false;
                 }
@@ -11990,6 +12406,8 @@ static bool wf_cond_hdr_try_cold(
             nf->file_path_len = path_len;
             nf->virt_file_off = path_off;
             nf->virt_file_len = path_len;
+            const WfIncFrame* const previous = &eng->inc_stack[eng->inc_depth - 1u];
+            nf->include_level = previous->include_level + previous->marker_depth + 1u;
             nf->if_depth_base = eng->pp_if_depth;
             nf->hdr_idx = -1;
             nf->cr_end = BUSTER_WF_CR_DONE;
@@ -12190,7 +12608,14 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 nf->file_path_len = ce->path_len;
                 nf->virt_file_off = ce->path_off;
                 nf->virt_file_len = ce->path_len;
+                const WfIncFrame* const previous = &eng->inc_stack[eng->inc_depth - 1u];
+                nf->include_level = previous->include_level + previous->marker_depth + 1u;
                 nf->quoted_file_len = 0u;
+                nf->quoted_fname_len = 0u;
+                nf->ts_off = 0u;
+                nf->ts_len = 0u;
+                nf->marker_depth = 0u;
+                nf->marker_class = 0u;
                 nf->if_depth_base = eng->pp_if_depth;
                 nf->hdr_idx = hit;
                 nf->cr_end = wf_vfs_cr_end(eng, ce->vfs_idx);
@@ -12369,12 +12794,37 @@ static bool wf_pp_load_header_cold(WfEngine* eng, int fd, WfHdrOpened* opened, c
     return !eng->failed;
 }
 
+// Deferred diagnostics need the actual spelling and system status of each include, even if a cached file
+// has several names. Preserve each occurrence before reading any of its tokens.
+BUSTER_WF_COLD
+static uint64_t wf_diag_enter_header(WfEngine* eng)
+{
+    WfIncFrame* const f = &eng->inc_stack[eng->inc_depth];
+    const WfHdrCacheEntry* const ce = f->hdr_idx >= 0 ? &eng->hdr_cache[f->hdr_idx] : NULL;
+    eng->inc_depth -= 1u;
+    const int32_t span = wf_diag_register_hdr_span_cold(eng, ce != NULL ? ce->dev : 0u, ce != NULL ? ce->ino : 0u,
+                                                       &f->src_start, &f->src_end, f->file_path_off, f->file_path_len,
+                                                       f->dir_idx, false, NULL);
+    eng->inc_depth += 1u;
+    if (eng->diag_src != NULL)
+    {
+        eng->diag_src->frame_span[eng->inc_depth] = span;
+    }
+    eng->cur_src_start = f->src_start;
+    eng->cur_src_end = f->src_end;
+    f->saved_pos = f->src_start;
+    f->line_off = f->src_start;
+    return f->src_start;
+}
+
+
 BUSTER_WF_WARM_FE
 static uint64_t wf_pp_push_fd_cold(
     WfEngine* eng, int fd, WfHdrOpened* opened, const char* full_path, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay,
     int32_t* out_hdr_idx)
 {
     uint64_t result = resume_pos;
+    const uint32_t parent_depth = eng->inc_depth;
     int32_t pushed_idx = -1;
     if (BUSTER_UNLIKELY(eng->inc_depth + 1u >= BUSTER_WF_MAX_INC_DEPTH))
     {
@@ -12463,7 +12913,7 @@ static uint64_t wf_pp_push_fd_cold(
                 wf_normalize_lone_cr(eng, eng->src_arena + start, got, start >= eng->src_map_limit);
                 cxx_normalise(eng, &start, &got);
 #else
-                if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+                if (BUSTER_UNLIKELY(wf_pp_trigraphs_enabled(eng)))
                 {
                     got = wf_replace_trigraphs_cold(eng, eng->src_arena + start, got);
                 }
@@ -12525,7 +12975,14 @@ static uint64_t wf_pp_push_fd_cold(
                 nf->file_path_len = plen;
                 nf->virt_file_off = poff;
                 nf->virt_file_len = plen;
+                const WfIncFrame* const previous = &eng->inc_stack[eng->inc_depth - 1u];
+                nf->include_level = previous->include_level + previous->marker_depth + 1u;
                 nf->quoted_file_len = 0u;
+                nf->quoted_fname_len = 0u;
+                nf->ts_off = 0u;
+                nf->ts_len = 0u;
+                nf->marker_depth = 0u;
+                nf->marker_class = 0u;
                 nf->if_depth_base = eng->pp_if_depth;
                 nf->hdr_idx = cidx;
                 nf->cr_end = wf_vfs_cr_end(eng, (int16_t)vhit);
@@ -12535,6 +12992,19 @@ static uint64_t wf_pp_push_fd_cold(
                 result = (uint64_t)start;
             }
         }
+    }
+    if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u && eng->inc_depth > parent_depth && !eng->failed))
+    {
+        WfIncFrame* const f = &eng->inc_stack[eng->inc_depth];
+        const uint32_t len = (uint32_t)strlen(full_path);
+        if (!wf_diag_path_eq_bytes(eng, f->file_path_off, f->file_path_len, full_path, len))
+        {
+            f->file_path_off = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)full_path, len, 0u);
+            f->file_path_len = len;
+            f->virt_file_off = f->file_path_off;
+            f->virt_file_len = len;
+        }
+        result = wf_diag_enter_header(eng);
     }
     if (out_hdr_idx != NULL)
     {
@@ -13254,6 +13724,8 @@ static uint32_t wf_dm_hand_over_cold(WfEngine* eng, const WfDmLevel* st, uint32_
             nf->file_path_len = ce->path_len;
             nf->virt_file_off = ce->path_off;
             nf->virt_file_len = ce->path_len;
+            const WfIncFrame* const previous = &eng->inc_stack[eng->inc_depth - 1u];
+            nf->include_level = previous->include_level + previous->marker_depth + 1u;
             nf->if_depth_base = eng->pp_if_depth;
             nf->hdr_idx = -1;
             // A level that waits for its include point's header goes on with the segment after it, and so does the last one
@@ -13286,6 +13758,8 @@ static uint32_t wf_dm_hand_over_cold(WfEngine* eng, const WfDmLevel* st, uint32_
         nf->file_path_len = ve->path_len;
         nf->virt_file_off = ve->path_off;
         nf->virt_file_len = ve->path_len;
+        const WfIncFrame* const previous = &eng->inc_stack[eng->inc_depth - 1u];
+        nf->include_level = previous->include_level + previous->marker_depth + 1u;
         nf->if_depth_base = eng->pp_if_depth;
         nf->hdr_idx = -1;
         eng->inc_cont_top = d > eng->inc_cont_top ? d : eng->inc_cont_top;
@@ -13393,7 +13867,9 @@ static uint64_t wf_pp_handle_include_impl_cold(
 {
     uint64_t result = next;
     bool done = false;
-    const bool replays = !is_next || eng->batch_mode;
+    const uint32_t entry_depth = eng->inc_depth;
+    bool opened_file = false;
+    const bool replays = (!is_next || eng->batch_mode) && eng->diag_pedantic == 0u;
     if (BUSTER_UNLIKELY(eng->hdr_rec_active && is_next && eng->hdr_rec != NULL))
     {
         eng->hdr_rec->used_inc_next = true;
@@ -13792,7 +14268,14 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     nf->file_path_len = ve->path_len;
                     nf->virt_file_off = ve->path_off;
                     nf->virt_file_len = ve->path_len;
+                    const WfIncFrame* const previous = &eng->inc_stack[eng->inc_depth - 1u];
+                    nf->include_level = previous->include_level + previous->marker_depth + 1u;
                     nf->quoted_file_len = 0u;
+                    nf->quoted_fname_len = 0u;
+                    nf->ts_off = 0u;
+                    nf->ts_len = 0u;
+                    nf->marker_depth = 0u;
+                    nf->marker_class = 0u;
                     nf->if_depth_base = eng->pp_if_depth;
                     nf->hdr_idx = cidx;
                     nf->cr_end = wf_vfs_cr_end(eng, (int16_t)vidx);
@@ -13827,6 +14310,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     {
                         eng->dm->env = 0u; // the process sees the header for the first time: it has no number yet
                     }
+                    opened_file = true;
                     const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, &opened, resolved, dir_idx, next, replays, &pushed_hdr_idx);
                     if (eng->hdr_rec_active && eng->inc_depth > prev_depth && eng->cur_src_start < BUSTER_WF_VFS_BASE(eng))
                     {
@@ -13948,6 +14432,10 @@ static uint64_t wf_pp_handle_include_impl_cold(
                 }
             }
         }
+    }
+    if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u && !opened_file && eng->inc_depth > entry_depth && !eng->failed))
+    {
+        result = wf_diag_enter_header(eng);
     }
     return result;
 }
@@ -14884,7 +15372,7 @@ static uint64_t wf_pp_line_string_end_cold(const WfEngine* eng, uint64_t soff)
 }
 
 BUSTER_WF_WARM_FE
-static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
+static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_marker)
 {
     if (BUSTER_UNLIKELY(eng->hdr_rec_active))
     {
@@ -14920,7 +15408,7 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
         {
             wf_fail_cold(eng, "#line directive requires a simple digit sequence"); // `#1x`, `#line X` (#6340)
         }
-        if (ne >= 2u && exp[1].kind == WF_TOK_STR)
+        if (!eng->failed && ne >= 2u && exp[1].kind == WF_TOK_STR)
         {
             const uint32_t soff = exp[1].data;
             const uint64_t send = wf_pp_line_string_end_cold(eng, soff);
@@ -14954,6 +15442,70 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
                     }
                 }
             }
+            // A GNU marker describes the new presumed file. An ordinary #line only remaps its name.
+            if (!eng->failed && is_marker)
+            {
+                fr->marker_class = 1u;
+            }
+            if (!eng->failed && is_marker && ne > 2u)
+            {
+                // GNU line marker flags: optional 1 (enter) or 2 (return), then optional 3 (system), then optional 4 (extern "C").
+                bool seen_enter_exit = false;
+                bool seen_sys = false;
+                bool seen_extern_c = false;
+                bool enter_file = false;
+                bool leave_file = false;
+                bool flags_ok = true;
+                for (uint32_t fi = 2u; fi < ne && flags_ok; fi += 1u)
+                {
+                    int32_t fv = 0;
+                    flags_ok = wf_pp_line_number_cold(eng, &exp[fi], &fv) && fv >= 1 && fv <= 4;
+                    if (flags_ok)
+                    {
+                        if (fv == 1 || fv == 2)
+                        {
+                            flags_ok = !seen_enter_exit && !seen_sys && !seen_extern_c;
+                            seen_enter_exit = true;
+                            enter_file = fv == 1;
+                            leave_file = fv == 2;
+                        }
+                        else if (fv == 3)
+                        {
+                            flags_ok = !seen_sys && !seen_extern_c;
+                            seen_sys = true;
+                        }
+                        else
+                        {
+                            flags_ok = seen_sys && !seen_extern_c;
+                            seen_extern_c = true;
+                        }
+                    }
+                }
+                fr->marker_class = seen_sys ? 2u : 1u;
+                if (!flags_ok)
+                {
+                    wf_fail_cold(eng, "invalid flag line marker directive");
+                }
+                else if (enter_file)
+                {
+                    fr->marker_depth += 1u;
+                }
+                else if (leave_file)
+                {
+                    if (fr->marker_depth == 0u)
+                    {
+                        wf_fail_cold(eng, "invalid line marker flag '2': cannot pop empty include stack");
+                    }
+                    else
+                    {
+                        fr->marker_depth -= 1u;
+                    }
+                }
+            }
+        }
+        else if (!eng->failed && is_marker && ne >= 2u)
+        {
+            wf_fail_cold(eng, "invalid filename for line marker directive");
         }
         else if (ne >= 2u)
         {
@@ -15107,7 +15659,9 @@ static int64_t wf_pp_eval_has_query_resolved_cold(WfEngine* eng, uint32_t qid, c
                           strcmp(s, "__builtin_popcountll") == 0 || strcmp(s, "__builtin_add_overflow") == 0 ||
                           strcmp(s, "__builtin_sub_overflow") == 0 || strcmp(s, "__builtin_mul_overflow") == 0 ||
                           strcmp(s, "__builtin_bswap16") == 0 || strcmp(s, "__builtin_bswap32") == 0 ||
-                          strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
+                          strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_rotateleft32") == 0 ||
+                          strcmp(s, "__builtin_rotateright32") == 0 || strcmp(s, "__builtin_rotateleft64") == 0 ||
+                          strcmp(s, "__builtin_rotateright64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||
                           strcmp(s, "__builtin_huge_val") == 0 || strcmp(s, "__builtin_floor") == 0 ||
                           strcmp(s, "__builtin_ceil") == 0 || wf_sync_has_builtin_cold(s, sl) ||
@@ -23713,8 +24267,9 @@ static uint64_t wf_pp_call_plain(WfEngine* eng, uint32_t in_i, uint32_t out_n, u
     if (BUSTER_LIKELY((opens & 1u) != 0u && end != 0u && (count == params || (variadic && count + 1u >= params)) &&
                       out_n + room <= st->out_cap && st->src_k[next_i] != WF_TOK_LPAREN))
     {
-        uint8_t kinds[64] __attribute__((aligned(64)));
-        uint32_t datas[64] __attribute__((aligned(64)));
+        // 16 lanes more, since an argument's last lanes are read whole (wf_soa_copy_run).
+        uint8_t kinds[64u + 16u] __attribute__((aligned(64)));
+        uint32_t datas[64u + 16u] __attribute__((aligned(64)));
         bool ok = true;
         if (macros != 0u)
         {
@@ -24402,6 +24957,15 @@ static void wf_pp_seed_pragma_op_cold(WfEngine* eng)
     wf_pp_seed_dynamic_cold(eng, "_Pragma", 7u);
 }
 
+// File-context dynamic predefined macros (#6798), seeded after fixed baked identifier ids.
+BUSTER_WF_COLD
+static void wf_pp_seed_file_info_cold(WfEngine* eng)
+{
+    wf_pp_seed_dynamic_cold(eng, "__FILE_NAME__", BUSTER_WF_DYNAMIC_FILE_NAME);
+    wf_pp_seed_dynamic_cold(eng, "__INCLUDE_LEVEL__", BUSTER_WF_DYNAMIC_INCLUDE_LEVEL);
+    wf_pp_seed_dynamic_cold(eng, "__TIMESTAMP__", BUSTER_WF_DYNAMIC_TIMESTAMP);
+}
+
 // GNU `__auto_type` (#5576): a built-in typedef name at its fixed identifier id, whose marker type the type parsers
 // replace with the initializer's type. The baked tables hold it; `--dump-baked-predefs` adds it to tables that lack it.
 BUSTER_WF_PRESERVE_TAIL_COLD
@@ -24867,6 +25431,7 @@ static void wf_pp_seed_base_predefines_cold(WfEngine* eng)
         wf_pp_define_cstr_line_cold(eng, common_predefs[i]);
     }
     wf_pp_seed_dynamic_cold(eng, "__VERSION__", BUSTER_WF_DYNAMIC_VERSION);
+    wf_pp_seed_file_info_cold(eng);
     wf_pp_materialize_all_lazy_cold(eng);
     wf_pp_seed_words_cold(eng);
 #endif
@@ -24892,11 +25457,33 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
 #else
     const bool has_opt_predefs = false;
 #endif
-    if (!(!eng->pp_strict_ansi && !has_opt_predefs && !eng->target_cx16 && eng->cli_define_count == 0u && eng->cli_undef_count == 0u))
+    const uint8_t c_std = wf_c_std_effective(eng->pp_c_std);
+    if (!(c_std == WF_C_STD_17 && !eng->pp_strict_ansi && !has_opt_predefs && !eng->target_cx16 && eng->cli_define_count == 0u && eng->cli_undef_count == 0u))
     {
         if (BUSTER_UNLIKELY(eng->pp_baked_lazy))
         {
             wf_materialize_baked_pp_cold(eng);
+        }
+        if (c_std == WF_C_STD_90)
+        {
+            const uint32_t vid = wf_pp_intern_raw(eng, (const uint8_t*)"__STDC_VERSION__", 16u);
+            wf_pp_undef_id(eng, vid);
+        }
+        else if (c_std == WF_C_STD_95)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 199409L");
+        }
+        else if (c_std == WF_C_STD_99)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 199901L");
+        }
+        else if (c_std == WF_C_STD_11)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 201112L");
+        }
+        else if (c_std == WF_C_STD_23)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 202311L");
         }
         if (eng->pp_strict_ansi)
         {
@@ -24905,6 +25492,12 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
             wf_pp_undef_id(eng, lid);
             wf_pp_undef_id(eng, uid);
             wf_pp_define_cstr_line_cold(eng, "__STRICT_ANSI__ 1");
+#if !BUSTER_WF_CXX
+            if (eng->id_lazy_mode == 0u && BUSTER_WF_ASM_KW_ID <= eng->ident_count)
+            {
+                wf_pp_update_ident_caches(eng, BUSTER_WF_ASM_KW_ID, WF_TOK_IDENT);
+            }
+#endif
         }
 #if BUSTER_WF_OPT
         if (has_opt_predefs)
@@ -24948,7 +25541,7 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
                 memset(line + length, 0, BUSTER_WF_SRC_PAD);
                 wf_normalize_lone_cr(eng, line, (uint32_t)length, false);
 #if !BUSTER_WF_CXX
-                if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+                if (BUSTER_UNLIKELY(wf_pp_trigraphs_enabled(eng)))
                 {
                     (void)wf_replace_trigraphs_cold(eng, line, (uint32_t)length);
                 }

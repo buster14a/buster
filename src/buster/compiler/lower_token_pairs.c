@@ -10,8 +10,8 @@
 // reader it would have been, and the body of a function that is never emitted is held to the same rule.
 //
 // The rule is one of necessity only. It must accept every valid program, GNU extensions included, so a pair that is
-// valid anywhere is not in it. The exception is an attribute's list, which may have empty items: `, )`, `, ,` and `( ,`
-// are in the rules, and wf_pair_loose_cold lets them pass in an attribute. What the rules let through, such as the
+// valid only in a particular context is checked there by wf_pair_loose_cold. It allows empty items in attributes
+// and parameter declarations after a pointer-to-array result. What the rules let through, such as the
 // `a a` of `f(a a)`, whose first name may be a type, the readers must refuse.
 
 // What a token is to the one before it. The kinds from 128 on (some builtins, the pragmas) are FREE: they may stand
@@ -460,15 +460,19 @@ static uint32_t wf_tile_tok_line_cold(const WfEngine* eng, uint32_t p)
     const WfTile* const tile = eng->tile;
     const uint32_t start = eng->unit_text_start;
     const uint32_t low = p < 64u ? 0u : p - 64u;
+    // Packed deferred-inline and always_inline bodies zero stripped punctuator offsets via _mm512_maskz_expand_epi32
+    // while keeping the body's opening '{' offset (> 0). Skip d == 0 only when the current tile is packed so real
+    // offset-0 punctuators in non-packed units still anchor directly and replay runs at most once (O(p)).
+    const bool packed = eng->tile_data_packed;
     uint32_t first = 0u;
     uint32_t off = start;
     const uint8_t* found = NULL;
     bool searching = true;
-    for (uint32_t q = p; searching && q > low; q -= 1u)
+    for (uint32_t q = p; searching && q > 0u; q -= 1u)
     {
         const uint8_t k = tile->kind[q - 1u];
         const uint32_t d = tile->data[q - 1u];
-        if (k >= WF_TOK_LPAREN && k <= WF_TOK_DOT && d >= start && d < eng->src_arena_cap &&
+        if (k >= WF_TOK_LPAREN && k <= WF_TOK_DOT && (!packed || d > 0u) && d >= start && d < eng->src_arena_cap &&
             eng->src[d] == (uint8_t)punct[k - WF_TOK_LPAREN])
         {
             searching = false;
@@ -477,7 +481,7 @@ static uint32_t wf_tile_tok_line_cold(const WfEngine* eng, uint32_t p)
             found = eng->src + d;
         }
     }
-    if (!searching || low == 0u)
+    if (!searching || (!packed && low == 0u))
     {
         const uint8_t* at = eng->src + off + (searching ? 0u : 1u);
         const uint32_t end = tile->kind[p] == WF_TOK_EOF ? p : p + 1u;
@@ -539,8 +543,7 @@ static void wf_fail_unexpected_cold(WfEngine* eng, uint32_t p)
     wf_fail_after_cold(eng, p, what);
 }
 
-// Whether the pair at p and p + 1 is one of the valid ones that the scan reports: an empty item of an attribute's list,
-// `__attribute__((a,))` or `((__extension__))`, or one of the others after `__extension__` (#6422).
+// Allow pairs inside attributes, after __extension__ (#6422) or in old-style definitions (#6486).
 BUSTER_WF_COLD
 static bool wf_pair_loose_cold(const WfTile* tile, uint32_t p)
 {
@@ -549,7 +552,21 @@ static bool wf_pair_loose_cold(const WfTile* tile, uint32_t p)
     const uint8_t b = kinds[p + 1u];
     bool result = a == WF_TOK_KW_EXTENSION && (b == WF_TOK_KW_STATIC_ASSERT || b == WF_TOK_STAR ||
                                                (b == WF_TOK_SEMI && tile->brace_depth[p] == 0u && tile->paren_depth[p] == 0u));
-    if ((a == WF_TOK_LPAREN || a == WF_TOK_COMMA || a == WF_TOK_KW_EXTENSION) && (b == WF_TOK_COMMA || b == WF_TOK_RPAREN))
+    if (a == WF_TOK_RBRACKET && (wf_role_lut[b] & BUSTER_WF_ROLE_TYPE_START) != 0u)
+    {
+        // In `int (*f(i))[3] int i;`, the declaration after ']' belongs to f's identifier list.
+        uint32_t first = wf_group_start(kinds, p);
+        while (first > 0u && kinds[first - 1u] == WF_TOK_RBRACKET)
+        {
+            first = wf_group_start(kinds, first - 1u);
+        }
+        if (first > 1u && kinds[first - 1u] == WF_TOK_RPAREN &&
+            (kinds[first - 2u] == WF_TOK_RPAREN || kinds[first - 2u] == WF_TOK_RBRACKET))
+        {
+            result = wf_kr_declarator_cold(kinds, first - 1u);
+        }
+    }
+    else if ((a == WF_TOK_LPAREN || a == WF_TOK_COMMA || a == WF_TOK_KW_EXTENSION) && (b == WF_TOK_COMMA || b == WF_TOK_RPAREN))
     {
         // Out through the parentheses around p, to one that `__attribute__` opens.
         uint32_t closed = 0u;
@@ -599,6 +616,17 @@ static void wf_pair_fail_cold(WfEngine* eng, uint32_t count)
         {
             const uint32_t p = i + (uint32_t)__builtin_ctzll(bad);
             bad &= bad - 1u;
+#if BUSTER_WF_OPT
+            // In the operator slot of _Reduce(op : names), the colon follows an operator.
+            if (kinds[p + 1u] == WF_TOK_COLON && p >= 2u && kinds[p - 1u] == WF_TOK_LPAREN && kinds[p - 2u] == WF_TOK_IDENT)
+            {
+                const uint32_t id = eng->tile->data[p - 2u];
+                if (eng->ident_str_len[id] == 7u && memcmp(wf_ident_ptr(eng, id), "_Reduce", 7u) == 0)
+                {
+                    continue;
+                }
+            }
+#endif
             if (!wf_pair_loose_cold(eng->tile, p))
             {
                 found = true;

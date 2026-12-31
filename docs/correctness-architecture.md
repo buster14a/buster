@@ -1,10 +1,10 @@
 # A correctness architecture: what is checked while compiling, and what is qualified offline
 
-This is a design; of what it proposes, the skip census (C3) and the object validator ([layer 2](#layer-2-the-object-validator)) are built. It combines six techniques (translation validation, independently checked
-certificates, differential testing, metamorphic testing, generated C programs and self-hosting) into one structure for
-the wavefront compiler ([#4961](https://github.com/buster14a/buster/issues/4961)), its optimizing path
-([#5520](https://github.com/buster14a/buster/issues/5520)) and the linker, and it decides, transformation by
-transformation, which can be verified during an ordinary compile and which need offline qualification.
+This is a design. [What is built of it](#what-is-built) is listed below. It combines six techniques (translation
+validation, independently checked certificates, differential testing, metamorphic testing, generated C programs and
+self-hosting) into one structure for the wavefront compiler ([#4961](https://github.com/buster14a/buster/issues/4961)),
+its optimizing path ([#5520](https://github.com/buster14a/buster/issues/5520)) and the linker, and it decides,
+transformation by transformation, which can be verified during an ordinary compile and which need offline qualification.
 
 It extends two plans and replaces neither: the optimizing path's verification stack
 ([#5524](https://github.com/buster14a/buster/issues/5524): IR verifier, interpreter, `--bisect-fn`, certificates) and
@@ -18,6 +18,18 @@ counts, not timings:
 [correctness-architecture-2026-12-21](https://github.com/buster14a/buster-performance/tree/9b80529d4/docs/measurements/correctness-architecture-2026-12-21).
 Every cost of a check that does not exist yet is an estimate, marked *planned*, and
 [the censuses](#the-censuses-that-decide-the-open-numbers) say how each is tested before anything is built on it.
+
+### What is built
+
+On 31 December 2026: the skip census (C3), the object validator (`wf_objcheck`,
+[layer 2](#layer-2-the-object-validator)), generated initializers and expressions (`wf_gen`,
+[#5638](https://github.com/buster14a/buster/issues/5638)), generated calls between compilers (`wf_calls`,
+[#6284](https://github.com/buster14a/buster/issues/6284)), types and constant expressions by form and context
+(`wf_sema`), spellings by macro place (`wf_pptok`, [#5895](https://github.com/buster14a/buster/issues/5895)), changed
+token sequences (`wf_tokfuzz`, [#6325](https://github.com/buster14a/buster/issues/6325)) and the comparison with clang
+for every input (`wf_equiv`, [#6249](https://github.com/buster14a/buster/issues/6249)).
+[The guide](commands/wavefront-checks.md) has their commands. [The coverage model](coverage-model.md) says what the
+generators have to reach next.
 
 ## In brief
 
@@ -309,22 +321,12 @@ clang's `-O0` code of a function as its meaning and compares ours with it for ev
 generated program shows a wrong value only if some input reaches it, and this needs no input. It covers the steps that define
 the meaning, which have no certificate, as far as clang is right about them.
 
-**Generated programs, aimed.** Written in C under `src/tests/compiler/`:
-
-| Generator | Space | Oracle | Class |
-| --- | --- | --- | --- |
-| Expressions | Operator × type × type × operand form (immediate, home, frame, global, member, temporary) × pending depth 0 to 9, bounded-exhaustive | clang and gcc values | Wrong value |
-| ABI | Argument and result classes × counts, structs by value, variadics, narrow results, prototypes absent | 3 × 3 callers and callees among Buster, clang, gcc | Wrong value |
-| Initializers | Brace elision, designators, anonymous members, string forms, address constants, to a bounded depth | The symbol's bytes and relocations in clang's and gcc's objects; no execution | Static initializer |
-| Layout | Records with packing, alignment, bit-fields crossing units | Sizes and offsets printed at run time (`_Static_assert` proves nothing until #5564) | Wrong value |
-| Declarations | Storage class × `inline` × tentative × declarator lists | `readelf -s` against clang's object | Names |
-| Lexical | Literals, escapes, splices, tile-boundary placements | clang's tokens and values (spellings by macro place exist: `wf_pptok`, #5895) | Lexing |
-| Limits | Each registry row at bound − 1, bound, bound + 1 | Correct output or the diagnostic | Limit |
-| Invalid | One violation per C17 constraint, with a valid control | clang and gcc reject, Buster must | Silent accept |
-| Csmith, YARPGen | Whole programs; loops | clang, gcc, the interpreter | Code generation, loops |
-
-Coverage is counted by the engine's own census: each cell of event × type × form pair that `--census` distinguishes
-is hit by a generated program or listed as unreached.
+**Generated programs.** [The coverage model](coverage-model.md) replaces the table of eight generators that stood here.
+They share one set of tables for types, forms, places, numbers, run states and observers. A pair of rows counts only
+when it was generated, had the expected outcome, ran, and was checked by an observation that notices a planted wrong
+answer. The rows come from C17 and the references' manuals, not from the engine's own events. A search runs them with
+new seeds, and a new version replaces an old one after a comparison on defects that neither knew. Csmith, which exists,
+and YARPGen add whole programs and loops, against clang, gcc and the interpreter.
 
 **Metamorphic relations.** Two kinds, kept apart because they answer different questions.
 
@@ -364,7 +366,7 @@ result prevents qualification even when a duplicate preserves the total.
 | --- | --- | --- | --- |
 | S0 | `buster-cc` and `buster-ld` build the repository's plain-C tools | Each tool's self-test, and its output over the repository equal to the clang-built tool's | Probe: the 11 tools tried compile; `style` and `single_return` match their clang builds on six invocations |
 | S1 | The self-built `wf_gates` runs the gates | The same verdicts as the clang-built runner | Open |
-| S2 | The linker, then the engine | `test-link`, `test-foreign`; `wf_gates` by a self-built compiler | Blocked at `isa.h`'s `#error`: no target-ISA macros (#5611, #5287), 28 `ia32_*` builtins (#5520 M4), alignment above 16 (#5571), attributes (#5572) |
+| S2 | The linker, then the engine | `test-link`, `test-foreign`; `wf_gates` by a self-built compiler | Blocked at `isa.h`'s `#error`: no target-ISA macros (#5611, #5287), 87 of the about 100 `ia32_*` builtins that it needs, counted at `bff2643` (#5520 M4), alignment above 16 (#5571), attributes (#5572) |
 | S3 | Stage 2 builds stage 3 | Stage 2 and stage 3 byte-identical; clang-built and self-built compilers emit byte-identical objects on every corpus | After S2 |
 | S4 | The optimizing path builds the compiler | S3's gates at each level; then the self-built compiler is a benchmark (#5520) | After `M4` |
 
@@ -394,6 +396,7 @@ A check proves something only if it can disagree with what it checks.
 | Every compile | Layer 0; layer 1 within its allowance |
 | Every pull request (`wf_gates`) | The existing gates; byte-stability relations on the corpora; the object validator on corpus objects; table enumerations when a table changed; S0 |
 | Merge queue | MSan, TSan and the fuzzers (exist); the machine code against clang's (`wf_equiv`, exists); validators under `--opt-strict` |
+| Every hour, on spare runners | [The search](coverage-model.md#the-search): the generators with new seeds, planned |
 | Nightly | Bounded-exhaustive generators; Csmith; limit registry; alias-assumption build; project profiles |
 | Qualification of a release or a benchmark build | YARPGen, torture suites, S1 to S3, mutation of the checkers; a receipt naming the binary's hash, the tables' hashes, generator seeds and oracle versions |
 
@@ -427,9 +430,11 @@ Each is falsifiable and comes before the work it gates.
 By defects addressed for the effort, from the classification:
 
 1. Refusal discipline, the skip census and the limit registry: 38 of 100, no hot cost (C3).
-2. The expression, ABI and initializer generators with their relations: 39 of 100 (C4, C5).
-3. The lexical differential and the byte-stability relations over identical token streams: 14 of 100.
-4. The declaration generator and the object validator: 9 of 100, and C2.
+2. The expression, ABI and initializer generators with their relations: 39 of 100 (C4, C5). They exist, and
+   [the coverage model's steps](coverage-model.md#the-steps) go on from there.
+3. The lexical differential and the byte-stability relations over identical token streams: 14 of 100. `wf_pptok` exists.
+   The preprocessor's rows are in the coverage model's step 2.
+4. The declaration generator (step 2 of the coverage model) and the object validator, which exists: 9 of 100, and C2.
 5. C1, then the optimizing path's checkers in the order C1 gives; from then on, each new pass with its row.
 6. S0 as a gate now; S1 to S3 as their blockers close.
 

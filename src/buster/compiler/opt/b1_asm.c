@@ -386,7 +386,7 @@ static bool wf_sink_ext_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, co
             fits = plan.op[i].is_flag ? (is_plain || is_bf) : is_plain;
             if (fits && plan.op[i].kind == WF_AEXT_KIND_MEM)
             {
-                const uint16_t raw_mfl = (uint16_t)(wf_b1_v_access(v[i]) | wf_b1_opt_mfl_fast(fc->opt, wf_b1_v_opt_ty(v[i])));
+                const uint16_t raw_mfl = (uint16_t)(wf_b1_v_access(v[i]) | wf_b1_type_mfl(fc->eng, wf_b1_v_type(v[i])));
                 fits = (raw_mfl & BUSTER_WF_IR_F_MO_MASK) == 0u && !plan.op[i].is_atomic;
                 if (fits)
                 {
@@ -419,7 +419,7 @@ static bool wf_sink_ext_asm_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t end, co
             v[j] = wf_sink_asm_expr_cold(sink, &ops[j]);
             if (wf_b1_ok(fc) && plan.op[j].kind == WF_AEXT_KIND_MEM)
             {
-                const uint16_t raw_mfl = (uint16_t)(wf_b1_v_access(v[j]) | wf_b1_opt_mfl_fast(fc->opt, wf_b1_v_opt_ty(v[j])));
+                const uint16_t raw_mfl = (uint16_t)(wf_b1_v_access(v[j]) | wf_b1_type_mfl(fc->eng, wf_b1_v_type(v[j])));
                 fits = (raw_mfl & BUSTER_WF_IR_F_MO_MASK) == 0u && !plan.op[j].is_atomic;
                 if (fits)
                 {

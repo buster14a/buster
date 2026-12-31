@@ -1045,7 +1045,10 @@ static bool import_test_object_fixups(const ImportTestObject* test, const Link* 
             order[place] = order[place - 1];
             place -= 1;
         }
-        order[place] = kept ? j : order[place];
+        if (kept)
+        {
+            order[place] = j;
+        }
         count += kept ? 1 : 0;
     }
     bool result = atom != 0 && link->atoms.fixup_count[atom] == count;

@@ -327,7 +327,7 @@ static void foreign_link_order_test_case(ForeignTestTally* tally, const char* di
             }
                         first = v == 0 ? bytes : first;
             first_library = v == 0 ? shared : first_library;
-            foreign_test_expect(tally, bytes.pointer != 0 && first.length == bytes.length && memcmp(first.pointer, bytes.pointer, bytes.length) == 0,
+            foreign_test_expect(tally, bytes.pointer != 0 && first.pointer != 0 && first.length == bytes.length && memcmp(first.pointer, bytes.pointer, bytes.length) == 0,
                                 "SHF_LINK_ORDER output is the same on every lane count", detail);
             foreign_test_expect(tally, first_library.length == shared.length && (shared.length == 0 || memcmp(first_library.pointer, shared.pointer, shared.length) == 0),
                                 "SHF_LINK_ORDER shared library is the same on every lane count", detail);

@@ -2814,7 +2814,7 @@ static bool link_test_copy_file(const char* from, const char* to)
     while (result && count != 0)
     {
         result = fwrite(buffer, 1, count, output) == count;
-        count = fread(buffer, 1, sizeof(buffer), input);
+        count = result && count == sizeof(buffer) && !feof(input) ? fread(buffer, 1, sizeof(buffer), input) : 0;
     }
     result = result && !ferror(input);
     if (input != 0)

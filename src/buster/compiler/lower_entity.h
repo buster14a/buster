@@ -28,6 +28,7 @@ BUSTER_WF_PRESERVE_COLD static bool wf_leave_list_cold(WfEngine* eng, uint32_t m
 BUSTER_WF_PRESERVE_COLD static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn, uint32_t brace);
 BUSTER_WF_PRESERVE_COLD static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p);
+BUSTER_WF_PRESERVE_COLD static void wf_note_counted_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p);
 BUSTER_WF_PRESERVE_COLD static void wf_note_type_cold(WfEngine* eng, uint32_t p, uint32_t type);
 BUSTER_WF_PRESERVE_COLD static WfType wf_declare_block_object_cold(WfEngine* eng, uint32_t id, WfType now, bool is_tls);
@@ -90,6 +91,32 @@ BUSTER_WF_PRESERVE_COLD static void wf_meet_tag_cold(WfEngine* eng, uint32_t id,
 
 #if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
 static void wf_b1_declare_enumerator_cold(WfEngine* eng, uint32_t id);
+static void wf_b1_init_zero_cold(WfEngine* eng, int32_t off, uint32_t size);
+static void wf_b1_init_take_back_cold(WfEngine* eng, int32_t off, uint32_t ty);
+static void wf_b1_init_copy_cold(WfEngine* eng, int32_t off, uint32_t size, const WfInitRep* rep);
+#else
+// Only buster-opt has walks for its IR (WF_INIT_IR).
+static inline void wf_b1_init_zero_cold(WfEngine* eng, int32_t off, uint32_t size)
+{
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(off);
+    BUSTER_UNUSED(size);
+}
+
+static inline void wf_b1_init_take_back_cold(WfEngine* eng, int32_t off, uint32_t ty)
+{
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(off);
+    BUSTER_UNUSED(ty);
+}
+
+static inline void wf_b1_init_copy_cold(WfEngine* eng, int32_t off, uint32_t size, const WfInitRep* rep)
+{
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(off);
+    BUSTER_UNUSED(size);
+    BUSTER_UNUSED(rep);
+}
 #endif
 
 // Whether the tag id was last declared in the scope of token p, whose wf_tag_scope_at is SCOPE.
@@ -359,6 +386,7 @@ struct WfFnParamRes
     bool computes;     // a size in it is computed on the function's entry (wf_vm_list_cold)
     bool has_star;     // one of its parameters has a size `[*]`, which a definition's may not have
     WfWalk walk;       // set by the caller: whether this is that entry
+    WfParamMask registers; // those with `register`
     // Whether wf_parse_fn_param_slow_cold read one of its parameters: only that one declares names or finds a size to compute. Then the
     // undo logs' ends in front of the list.
     bool is_slow;

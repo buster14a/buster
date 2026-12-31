@@ -15,6 +15,8 @@
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
 #define BUSTER_WF_IR_SINK 1
+// For b1_run_statement_ends. The engine's code is otherwise the same.
+#define BUSTER_WF_OPT_TEST_METRICS 1
 
 #include <dirent.h>
 #include <limits.h>
@@ -64,6 +66,8 @@ static const char* b1_refuse_name(uint8_t r)
     return r < WF_B1_REFUSE_COUNT ? names[r] : "unknown";
 }
 
+static uint8_t b1_level = WF_OPT_O1;
+
 // The target (-march=), by the names that the IR's text form has too: the driver's own option isn't read here.
 static uint8_t b1_arch = WF_OPT_ARCH_X86_64;
 
@@ -72,7 +76,7 @@ static WfOptCfg b1_default_opt_cfg(void)
     WfOptCfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.opt_active = true;
-    cfg.opt_level = WF_OPT_O1;
+    cfg.opt_level = b1_level;
     cfg.arch = b1_arch;
     cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
     cfg.capture_only = true;
@@ -882,6 +886,35 @@ static bool b1_chained_addr_and_rot2(const WfOptModule* mod)
         }
     }
     return ok;
+}
+
+// A structure with more members than eng->members has places to start with. 4,096 of them have a designator, the first half in order and the rest
+// backwards (#6592). The others are 0.
+#define BUSTER_B1_RECORD_FIELDS 40000u
+#define BUSTER_B1_RECORD_NAMED 4096u
+#define BUSTER_B1_RECORD_STEP 9u
+static const char* b1_record_source(void)
+{
+    static char text[1u << 20];
+    const size_t cap = sizeof(text);
+    size_t n = (size_t)snprintf(text, cap, "struct R {\n");
+    for (uint32_t i = 0u; i < BUSTER_B1_RECORD_FIELDS && n < cap; i += 1u)
+    {
+        n += (size_t)snprintf(text + n, cap - n, "int f%u;\n", i);
+    }
+    n += n < cap ? (size_t)snprintf(text + n, cap - n, "};\nint main(void)\n{\n    struct R r = {\n") : 0u;
+    for (uint32_t i = 0u; i < BUSTER_B1_RECORD_NAMED && n < cap; i += 1u)
+    {
+        const uint32_t half = BUSTER_B1_RECORD_NAMED / 2u;
+        const uint32_t named = i < half ? i : BUSTER_B1_RECORD_NAMED + half - 1u - i;
+        n += (size_t)snprintf(text + n, cap - n, ".f%u = %u,\n", named * BUSTER_B1_RECORD_STEP, named * 3u + 1u);
+    }
+    n += n < cap ? (size_t)snprintf(text + n, cap - n, "    };\n    for (int i = 0; i < %u; ++i)\n    {\n        int a;\n"
+                                                      "        __builtin_memcpy(&a, (char*)&r + i * 4, sizeof a);\n"
+                                                      "        if (a != (i %% %u == 0 && i < %u ? i / %u * 3 + 1 : 0)) return 1;\n    }\n    return sizeof r != %u;\n}\n",
+                                BUSTER_B1_RECORD_FIELDS, BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_NAMED * BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_FIELDS * 4u)
+                 : 0u;
+    return n < cap ? text : "";
 }
 
 static bool b1_run_op_families(bool dump_ir)
@@ -1969,6 +2002,159 @@ static bool b1_run_op_families(bool dump_ir)
             "751449 61443\n"
             "751449 81444\n",
         },
+        {
+            // A variable is known where it has a constant's value and nothing takes its address (#6123). -O0 answers 0, as clang's does.
+            "known_variables",
+            "int known(void) { int k = 4; long m = k * 2L; double d = 1.5; return __builtin_constant_p(k) + __builtin_constant_p((m)) * 2 + __builtin_constant_p(d) * 4; }\n"
+            "int unknown(int p) { int k = p, m = 4, a = 5; int* q = &a; if (p) m = 6; return __builtin_constant_p(p) + __builtin_constant_p(k) * 2 + __builtin_constant_p(m) * 4 + __builtin_constant_p(a) * 8 + *q; }\n"
+            "int main(int argc, char** argv) { return known() != 7 || unknown(argc) != 5; }\n",
+            0,
+            "",
+        },
+        {
+            // The list has no value for y, and its first value may store one: the zeros can't go. The interpreter knows a byte that nothing wrote.
+            "zeros_behind_stores",
+            "struct P { int x, y, z[2]; };\n"
+            "int pick(int c, int i) { struct P s = { ({ if (c) s.y = 1; 2; }), .z = { 3, 4 } }; return (s.x * 10 + s.y) * 10 + s.z[i]; }\n"
+            "int main(void) { return pick(0, 1) != 204; }\n",
+            0,
+            "",
+        },
+        {
+            "record_fields",
+            NULL, // b1_record_source
+            0,
+            "",
+        },
+        {
+            // The lexer packs 16 or more small numbers into one token where a round of it ends among them (#6593): here at 9, and the
+            // expression stops the run at 15, one short.
+            "before_packing",
+            "unsigned pick(unsigned k) {unsigned char a[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24+k,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,};return sizeof(a)==41?a[k%41]:256;}\n"
+            "int main(void){for(unsigned j=0;j<41;j++)if(pick(j)!=j+(j==24?j:0))return 1;return 0;}\n",
+            0,
+            "",
+        },
+        {
+            // One place on, it packs exactly 16, with ordinary tokens on both sides.
+            "packed_boundary",
+            "unsigned pick(unsigned k) {unsigned char a[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25+k,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,};return sizeof(a)==41?a[k%41]:256;}\n"
+            "int main(void){for(unsigned j=0;j<41;j++)if(pick(j)!=j+(j==25?j:0))return 1;return 0;}\n",
+            0,
+            "",
+        },
+        {
+            "packed_fields",
+            "struct M { unsigned char a; unsigned short b; int c; double d; _Bool e; };\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct M m[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,200};\n"
+            "    if (sizeof m != 9 * sizeof *m) return 1;\n"
+            "    for (int i = 0; i < 8; ++i)\n"
+            "    {\n"
+            "        int j = i * 5;\n"
+            "        if (m[i].a != j || m[i].b != j+1 || m[i].c != j+2 || m[i].d != j+3 || m[i].e != 1) return 2;\n"
+            "    }\n"
+            "    return m[8].a != 200 || m[8].b || m[8].c || m[8].d || m[8].e;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            "packed_lanes",
+            "typedef unsigned char Bytes __attribute__((vector_size(32)));\n"
+            "int main(void)\n"
+            "{\n"
+            "    Bytes v = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,};\n"
+            "    for (int i = 0; i < 32; ++i)\n"
+            "        if (v[i] != i) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // Runs that go over from a member into a vector and from there into the next member. The lexer's rounds begin anew behind a directive.
+            "packed_member_lanes",
+            "typedef unsigned char Bytes __attribute__((vector_size(32)));\n"
+            "struct S { int n; Bytes v; int m; };\n"
+            "#define COUNT 3\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct S s[COUNT] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102};\n"
+            "    for (int j = 0; j < 3; ++j)\n"
+            "    {\n"
+            "        for (int i = 0; i < 32; ++i)\n"
+            "            if (s[j].v[i] != j * 34 + i + 2) return 1;\n"
+            "        if (s[j].n != j * 34 + 1 || s[j].m != j * 34 + 34) return 2;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // More lanes than are values at once: a literal of this type is made in memory.
+            "packed_many_lanes",
+            "typedef unsigned short Many __attribute__((vector_size(512)));\n"
+            "int main(void)\n"
+            "{\n"
+            "    Many v = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,192,193,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245,246,247,248,249,250,251,252,253,254,255};\n"
+            "    Many w = v + (Many){ v[7], 1 };\n"
+            "    for (int i = 0; i < 256; ++i)\n"
+            "        if (v[i] != i || w[i] != i + (i == 0 ? 7 : i == 1 ? 1 : 0)) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // A range of rows, and values that take back some of a run's.
+            "packed_rows",
+            "int main(int argc, char** argv)\n"
+            "{\n"
+            "    int t[4][40] = { [1 ... 2] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39}, [2][3] = argc + 700, 800, [3] = {50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89} };\n"
+            "    for (int i = 0; i < 40; ++i)\n"
+            "    {\n"
+            "        if (t[0][i] || t[1][i] != i || t[3][i] != i + 50) return 1;\n"
+            "        if (t[2][i] != (i == 3 ? argc + 700 : i == 4 ? 800 : i)) return 2;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // An array too large for one image of its constants.
+            "packed_large",
+            "int main(void)\n"
+            "{\n"
+            "    unsigned short t[40000] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59, [39990] = 0,1,2,3,4,5,6,7,8,9};\n"
+            "    for (int i = 0; i < 40000; ++i)\n"
+            "        if (t[i] != (i < 60 ? i : i >= 39990 ? i - 39990 : 0)) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // Bit-fields, volatile elements and long double, which are stored one by one.
+            "packed_kinds",
+            "struct B { unsigned a : 3, b : 9; signed char c; float f; };\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct B t[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    volatile short v[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    long double x[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    for (int i = 0; i < 120; ++i)\n"
+            "        if (v[i] != i || x[i] != i) return 1;\n"
+            "    for (int i = 0; i < 30; ++i)\n"
+            "        if (t[i].a != (unsigned)(i * 4 & 7) || t[i].b != (unsigned)(i * 4 + 1) || t[i].c != i * 4 + 2 || t[i].f != i * 4 + 3) return 2;\n"
+            "    return sizeof t != 30 * sizeof *t;\n"
+            "}\n",
+            0,
+            "",
+        },
     };
 
     bool ok = true;
@@ -1992,7 +2178,7 @@ static bool b1_run_op_families(bool dump_ir)
             wf_opt_mod_reset(&mod);
             WfB1Stats st;
             memset(&st, 0, sizeof(st));
-            if (!b1_compile_and_build_mem(tc->name, tc->src, &mod, &ssa, &st))
+            if (!b1_compile_and_build_mem(tc->name, tc->src != NULL ? tc->src : b1_record_source(), &mod, &ssa, &st))
             {
                 fprintf(stderr, "FAIL [op_families/%s]: compile/build failed (%s)\n",
                         tc->name, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
@@ -2008,6 +2194,24 @@ static bool b1_run_op_families(bool dump_ir)
                     ok = false;
                     continue;
                 }
+            }
+            // Nothing here asked for members before the list did, so the table is what found them, not a walk over all for each.
+            if (strcmp(tc->name, "record_fields") == 0 && ((b1_eng.structs[b1_eng.struct_count].overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) == 0u ||
+                                                           b1_eng.memb_used < BUSTER_B1_RECORD_FIELDS || BUSTER_B1_RECORD_FIELDS <= BUSTER_WF_MEMB_START_SETS * 4u))
+            {
+                fprintf(stderr, "FAIL [op_families/record_fields]: %u of the members are in the table\n", b1_eng.memb_used);
+                ok = false;
+                continue;
+            }
+            // The packed_ cases are only of use while the lexer packs them, and before_packing while it doesn't.
+            if ((strncmp(tc->name, "packed_", 7u) == 0 && b1_eng.raw_bytes_count == 0u) ||
+                (strcmp(tc->name, "packed_boundary") == 0 && b1_eng.raw_bytes[0].length != 16u) ||
+                (strcmp(tc->name, "before_packing") == 0 && b1_eng.raw_bytes_count != 0u))
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: the lexer packs %u runs, and the first has %u values\n", tc->name, b1_eng.raw_bytes_count,
+                        b1_eng.raw_bytes[0].length);
+                ok = false;
+                continue;
             }
             if (dump_ir)
             {
@@ -2229,7 +2433,6 @@ static bool b1_run_refusals(void)
         "void k_vector_asm(V* v) { V x = *v; __asm__(\"\" : \"+x\"(x)); *v = x; }\n"
         "int k_vector(V* v, V32* w, int i) { V x = *v + i; x[i & 3] = 2; w[1] = w[0] / 3 < w[1]; return (x > *v)[1] + w[1][i]; }\n"
         "V k_vector_list(int i) { return (V){ i, 2, i } << i; }\n"
-        "V r_vector_designated(int i) { return (V){ i, [3] = 2 }; }\n"
         "V k_vector_builtin(V v) { return __builtin_shufflevector(v, v, 3, 2, 1, 0); }\n"
         "int r_builtin(double v) { return __builtin_signbit(v); }\n"
         "int r_register(int v) { register int x __asm__(\"r12\") = v; return x; }\n"
@@ -2244,7 +2447,11 @@ static bool b1_run_refusals(void)
         "int r_vla_computed(int n) { static void *t[] = { &&x }; int a[n]; a[0] = 0; goto *t[a[0]]; x: return a[0]; }\n"
         "int r_vla_inner(int n) { int a[2][n]; a[0][0] = n; return a[0][0]; }\n"
         "int r_vla_extents(int n) { int a[n][n]; a[0][n - 1] = n; return a[0][n - 1]; }\n"
-        "int r_vla_rows(int n) { int a[n][3]; a[1][2] = n; return a[1][2]; }\n"
+        "int k_vla_rows(int n) { int a[n][3]; a[1][2] = n; return a[1][2] + (int)sizeof a[0]; }\n"
+        "int k_vla_effect(int *k, int n) { int a[(*k)++ + n][3], b = *k; a[1][2] = n; return a[1][2] + b; }\n"
+        "int k_vla_parentheses(int n) { int (a)[n], (*(p))[3] = 0; a[1] = n; return a[1] + (p != 0); }\n"
+        "int r_twice(int x) { extern int again(void *) __attribute__((returns_twice)); return again(&x) ? x : 1; }\n"
+        "int k_seldom(int x) { extern int seldom(int) __attribute__((cold, noinline)); return x ? seldom(x) : 1; }\n"
         "int r_vla_block(int n) { int s = 0; for (int i = 0; i < n; i++) { int a[n]; a[0] = i; s += a[0]; } return s; }\n"
         "int r_vla_goto(int n) { int i = 0; again:; int a[n]; a[0] = i; if (i++ < n) goto again; return a[0]; }\n"
         "void *r_vla_address(int n) { int a[n]; a[0] = 1; return &a; }\n"
@@ -2264,11 +2471,11 @@ static bool b1_run_refusals(void)
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
                                            "r_atomic_bool_add", "r_atomic_bool_and", "r_atomic_bool_decrement",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
-                                           "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
-                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_vector_designated", "r_builtin",
+                                           "r_vla_extents", "r_twice", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
+                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_builtin",
                                            "r_union_cast", "r_null_by_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_seldom", "k_vla", "k_vla_rows", "k_vla_effect", "k_vla_parentheses", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;
@@ -2524,6 +2731,20 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "builtin_volatile_test_and_set", "int @(volatile char* p) { return __atomic_test_and_set(p, __ATOMIC_ACQ_REL); }", "atomic.rmw i8 volatile acq_rel", NULL },
     { "builtin_volatile_sync_add", "int @(volatile int* p) { return __sync_fetch_and_add(p, 1); }", "atomic.rmw i32 volatile seq_cst", NULL },
     { "builtin_volatile_c11_load", "int @(volatile _Atomic int* p) { return __c11_atomic_load(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
+    { "local_pointer", "int @(int* v) { int* volatile l = v; return *l; }", "store ptr volatile, load ptr volatile, load i32", NULL },
+    { "local_pointer_to_volatile", "int @(int* v) { volatile int* l = v; return *l; }", "load i32 volatile", NULL },
+    { "local_pointers", "int @(int** v) { int *l = *v, *volatile *m = v, k = **m; return *l + k; }", "load ptr, load ptr volatile, load i32, load i32", NULL },
+    { "local_static_pointer", "int @(void) { static int* volatile l; return *l; }", "load ptr volatile, load i32", NULL },
+    { "parameter_in_brackets", "int @(int a[volatile 3]) { return a[1]; }", "store ptr volatile, load ptr volatile, load i32", NULL },
+    { "atomic_member_pointer", "int @(struct { int* _Atomic p; }* s) { return *s->p; }", "atomic.load ptr seq_cst, load i32", NULL },
+    { "atomic_pointer_stepped", "int @(volatile int* _Atomic* p) { return *(*p)++; }", "atomic.rmw i64 seq_cst, load i32 volatile", NULL },
+    { "atomic_pointer_added", "int @(volatile int* _Atomic* p) { return *(*p += 2); }", "atomic.rmw i64 seq_cst, load i32 volatile", NULL },
+    { "local_pointer_to_function", "void @(void (*f)(void)) { void (*volatile l)(void) = f; l(); }", "store ptr volatile, load ptr volatile", NULL },
+    { "local_pointer_to_int_function", "int @(int (*f)(int)) { int (*volatile l)(int) = f; return (*l)(1); }", "store ptr volatile, load ptr volatile", NULL },
+    { "parameter_pointer_to_function", "void @(void (*volatile f)(int)) { f(1); }", "store ptr volatile, load ptr volatile", NULL },
+    { "pointer_to_pointer_to_function", "void @(void (*volatile* p)(int, ...)) { (*p)(1, 2); }", "load ptr volatile", NULL },
+    { "function_with_volatile_result", "int @(volatile int* (*f)(void)) { return *f(); }", "load i32 volatile", NULL },
+    { "arm_integer_first", "int @(int c, volatile int* q) { return *(c ? 0 : q); }", "load i32 volatile", NULL },
     { "typeof_param", "int @(__typeof__(&vi) p) { int a = *p; (void)a; return 1; }", "load i32 volatile", NULL },
     { "typeof_param_volatile", "int @(volatile __typeof__(&vi) p) { return *p; }", "store ptr volatile, load ptr volatile, load i32 volatile", NULL },
     { "typeof_return", "int @(void) { int a = *vf_typeof(); (void)a; return 1; }", "load i32 volatile", NULL },
@@ -2535,6 +2756,11 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "static_inline_typeof_param", "int @(__typeof__(&vi) p) { return si_typeof_param(p); }", "load i32 volatile", NULL },
     { "local_struct_members", "int @(void* raw) { struct LS { int a; volatile int b; struct { int c; volatile short d; }; }* p = raw; return p->b + p->a + p->d + p->c; }", "load i32 volatile, load i32, load i16 volatile, load i32", NULL },
     { "local_struct_object", "int @(void) { struct LO { int a; volatile int b; } s = { 1, 2 }; return s.b + s.b; }", "store i32, store i32 volatile, load i32 volatile, load i32 volatile", NULL },
+    { "list_beside_volatile", "void @(int v) { struct M s = { .m = v, .v = 1 }; (void)s; }", "store i32, store i8 volatile", NULL },
+    { "list_volatile_vector", "void @(int v) { struct { volatile int v __attribute__((vector_size(16))); int k; } s = { v, 1, 2, 3, 4 }; (void)s.k; }", "store v128 volatile, store i32", NULL },
+    { "list_designated_again", "void @(int v) { volatile struct P s = { .a = { v, 2 }, .a[1] = v }; }", "store i32 volatile, store i32 volatile, store i32 volatile", NULL },
+    { "list_volatile_range", "void @(int v) { volatile AR s = { [0 ... 2] = v, 3 }; }", "store i32 volatile, store i32 volatile, store i32 volatile, store i32 volatile", NULL },
+    { "list_string", "void @(void) { volatile char s[4] = \"ab\"; }", "memcpy volatile", NULL },
     { "member_2d_array_of_volatile", "int @(volatile struct M2* p, int i, int j) { return p->b[i][j]; }", "load i32 volatile", NULL },
     { "member_struct_array_of_volatile", "int @(volatile struct M2* p, int i) { return p->s[i].m; }", "load i32 volatile", NULL },
     { "nested_member_array", "int @(struct C* p, int i) { return p->s.a[i]; }", "load i32 volatile", NULL },
@@ -2551,7 +2777,7 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "struct_copy_wide_plain_bound", "void @(struct WidePlain* p, struct WidePlain* q) { *q = *p; }", "memcpy volatile", NULL },
     { "struct_copy_deep_stack_bound", "void @(struct Deep8* p, struct Deep8* q) { *q = *p; }", "memcpy volatile", NULL },
     { "struct_copy_nested_plain", "void @(struct Plain2* p, struct Plain2* q) { *q = *p; }", "memcpy", NULL },
-    // #6230: an object is read where nobody uses its value. The qualifiers are the engine's own there, also where the rows above lose them.
+    // #6230: an object is read where nobody uses its value.
     { "statement", "void @(void) { vi; }", "load i32 volatile", NULL },
     { "atomic_statement", "void @(void) { ai; }", "atomic.load i32 seq_cst", NULL },
     { "volatile_atomic_statement", "void @(void) { va; }", "atomic.load i32 volatile seq_cst", NULL },
@@ -2601,7 +2827,7 @@ static void b1_accesses(const WfOptFunc* fn, char* text, size_t size)
 
 static bool b1_run_qualifiers(void)
 {
-    static char src[1u << 16];
+    static char src[1u << 17];
     const uint32_t count = (uint32_t)(sizeof(b1_qualifier_cases) / sizeof(b1_qualifier_cases[0]));
     size_t n = (size_t)snprintf(src, sizeof(src), "%s", b1_qualifier_objects);
     for (uint32_t i = 0u; i < count && n < sizeof(src); i += 1u)
@@ -2647,7 +2873,7 @@ static bool b1_run_qualifiers(void)
         }
         if (ok)
         {
-            printf("[qualifiers] PASS (%u functions, %u of them known to be wrong)\n", count, known);
+            printf("[qualifiers] PASS (%u functions at -O%u, %u of them known to be wrong)\n", count, b1_level == WF_OPT_O1 ? 1u : 2u, known);
         }
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
@@ -4541,18 +4767,29 @@ static bool b1_run_in_place_globals(void)
             else
             {
                 if (in_place_mod.data_used != 0u || in_place_mod.reloc_count != 0u ||
-                    mc.sym_data_anon != BUSTER_WF_IR_SYM_NONE || mc.sym_bss_anon != BUSTER_WF_IR_SYM_NONE)
+                    wf_opt_mod_find_sym(&in_place_mod, "__wf_data_anon", 14u) != BUSTER_WF_IR_SYM_NONE ||
+                    wf_opt_mod_find_sym(&in_place_mod, "__wf_bss_anon", 13u) != BUSTER_WF_IR_SYM_NONE)
                 {
-                    fprintf(stderr, "FAIL [in_place_globals]: copied globals into IR (data_used=%u relocs=%u data_anon=%u bss_anon=%u)\n",
-                            in_place_mod.data_used, in_place_mod.reloc_count, mc.sym_data_anon, mc.sym_bss_anon);
+                    fprintf(stderr, "FAIL [in_place_globals]: copied globals into IR (data_used=%u relocs=%u)\n",
+                            in_place_mod.data_used, in_place_mod.reloc_count);
                     ok = false;
                 }
                 if (mc.sym_rodata == BUSTER_WF_IR_SYM_NONE || in_place_mod.syms[mc.sym_rodata].data_off != UINT32_MAX ||
+                    wf_b1_object_ref(&mc, mc.sym_rodata) != BUSTER_WF_CE_SYM_RODATA ||
                     mc.data_spans.count == 0u || mc.bss_spans.count == 0u)
                 {
                     fprintf(stderr, "FAIL [in_place_globals]: missing rodata/span metadata (sym_rodata=%u data_spans=%u bss_spans=%u)\n",
                             mc.sym_rodata, mc.data_spans.count, mc.bss_spans.count);
                     ok = false;
+                }
+                for (uint32_t i = 1u; i < b1_eng.sym_count && ok; i += 1u)
+                {
+                    const uint32_t sym = wf_b1_imported_sym(&mc, i);
+                    if (sym >= in_place_mod.sym_count || wf_b1_object_ref(&mc, sym) != i)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: lost object symbol %u\n", i);
+                        ok = false;
+                    }
                 }
                 for (uint32_t si = 0u; si < in_place_mod.sym_count && ok; si += 1u)
                 {
@@ -4576,7 +4813,8 @@ static bool b1_run_in_place_globals(void)
                         wf_inl_prepare(&mc, fi, wf_inl_read_only, &mc);
                     }
                     if (mc.stats.refused_fns != 0u || !wf_opt_verify_module(&scratch, &in_place_mod).ok ||
-                        in_place_mod.data_used == 0u || in_place_mod.data_used >= 1024u || in_place_mod.reloc_count != 3u)
+                        in_place_mod.data_used == 0u || in_place_mod.data_used >= 1024u || in_place_mod.reloc_count != 3u ||
+                        wf_b1_object_ref(&mc, in_place_mod.sym_count - 1u) != 0u)
                     {
                         fprintf(stderr, "FAIL [in_place_globals]: lowered in-place module refused=%u data=%u relocs=%u\n",
                                 mc.stats.refused_fns, in_place_mod.data_used, in_place_mod.reloc_count);
@@ -4587,6 +4825,111 @@ static bool b1_run_in_place_globals(void)
                 {
                     fprintf(stderr, "FAIL [in_place_globals]: wf_inl_begin failed\n");
                     ok = false;
+                }
+                if (ok)
+                {
+                    uint8_t bytes[16384];
+                    size_t used = 0u;
+                    WfOptInterpResult r = { 0 };
+                    if (wf_opt_dump_bin(&in_place_mod, bytes, sizeof(bytes), &used) ||
+                        wf_opt_print_ir(&in_place_mod, (char*)bytes, sizeof(bytes), &used) ||
+                        wf_opt_interp_run(&in_place_mod, "main", NULL, 0u, 0u, &r) || r.err != WF_INTERP_ERR_INVALID_IR)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: a standalone consumer accepted object-backed IR\n");
+                        ok = false;
+                    }
+                    wf_opt_interp_result_destroy(&r);
+                }
+                wf_b1_mod_ctx_destroy(&mc);
+            }
+            // The import either owns every byte and pointer or refuses the snapshot. Corrupt only the
+            // engine metadata, then put it back before the next case, including on an unexpected success.
+            uint32_t obj = 1u;
+            while (obj < b1_eng.sym_count && (b1_eng.syms[obj].shndx != BUSTER_WF_SH_DATA || b1_eng.syms[obj].size == 0u))
+            {
+                obj += 1u;
+            }
+            if (obj == b1_eng.sym_count || b1_eng.data_reloc_count == 0u)
+            {
+                fprintf(stderr, "FAIL [in_place_globals]: missing snapshot controls\n");
+                ok = false;
+            }
+            for (uint32_t test = 0u; ok && test < 5u; test += 1u)
+            {
+                WfObjSym* const sym = &b1_eng.syms[obj];
+                WfObjReloc* const rel = &b1_eng.data_relocs[0];
+                const WfObjSym saved_sym = *sym;
+                const WfObjReloc saved_rel = *rel;
+                if (test == 0u)
+                {
+                    sym->value = b1_eng.data_used;
+                }
+                else if (test == 1u)
+                {
+                    sym->shndx = BUSTER_WF_SH_EXTRA | 1u;
+                }
+                else if (test == 2u)
+                {
+                    rel->sym_idx = b1_eng.sym_count;
+                }
+                else if (test == 3u)
+                {
+                    rel->offset = b1_eng.data_used - 1u;
+                }
+                else
+                {
+                    sym->size = 0u;
+                }
+                ok = wf_opt_mod_reuse_for_engine(&in_place_mod, &b1_eng, UINT64_C(16) << 20, true) &&
+                     wf_b1_mod_ctx_init(&mc, &b1_eng, &in_place_mod, &ssa);
+                if (ok)
+                {
+                    const bool imported = wf_b1_import_symbols(&mc);
+                    if (test < 2u)
+                    {
+                        ok = !imported;
+                    }
+                    else if (test < 4u)
+                    {
+                        ok = imported && !wf_b1_snapshot_relocs(&mc) && in_place_mod.reloc_count == 0u;
+                    }
+                    else
+                    {
+                        const uint32_t id = wf_b1_imported_sym(&mc, obj);
+                        ok = imported && id < in_place_mod.sym_count && in_place_mod.syms[id].data_size == 0u;
+                    }
+                    wf_b1_mod_ctx_destroy(&mc);
+                }
+                *sym = saved_sym;
+                *rel = saved_rel;
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: snapshot metadata case %u\n", test);
+                }
+            }
+            if (ok)
+            {
+                // Reuse the arena in standalone mode. A snapshot missing anonymous data must fail.
+                ok = wf_opt_mod_reuse_for_engine(&in_place_mod, &b1_eng, UINT64_C(16) << 20, true) &&
+                     wf_b1_mod_ctx_init(&mc, &b1_eng, &in_place_mod, &ssa) && wf_b1_import_symbols(&mc);
+                if (ok)
+                {
+                    // A .tdata relocation can refer to anonymous .data even if .data has no relocations itself.
+                    uint32_t anon = BUSTER_WF_IR_SYM_NONE;
+                    const uint32_t count = in_place_mod.sym_count;
+                    ok = wf_b1_snapshot_anon(&in_place_mod, &anon, NULL, 8u) == BUSTER_WF_IR_SYM_NONE &&
+                         anon == BUSTER_WF_IR_SYM_NONE && in_place_mod.sym_count == count;
+                    if (!ok)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: published anonymous data without its bytes\n");
+                    }
+                    in_place_mod.data_cap = in_place_mod.data_used;
+                    in_place_mod.arena.cap = in_place_mod.arena.used;
+                    ok = ok && !wf_b1_snapshot_relocs(&mc) && in_place_mod.reloc_count == 0u;
+                }
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: incomplete standalone snapshot\n");
                 }
                 wf_b1_mod_ctx_destroy(&mc);
             }
@@ -5841,6 +6184,114 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
     return ok;
 }
 
+// The end of a statement with many values that no constant expression has is searched once, whichever they are and however they lie in one another. A search from
+// each of them would take 32,000 looks for 4,096 of them.
+static bool b1_run_statement_ends(void)
+{
+    static const struct
+    {
+        const char* name;
+        const char* open;
+        const char* part; // so many times
+        const char* close;
+        uint32_t tokens;  // of a part
+        uint32_t ends;    // the statements in it
+    } forms[] = {
+        { "commas", "int f(int i) { return (i, ", "0, ", "0); }\n", 2u, 0u },
+        { "conditions", "int f(int i) { return (", "i && 0, ", "0); }\n", 4u, 0u },
+        { "commas of commas", "int f(int i) { return (i, ", "(i, 0), ", "0); }\n", 6u, 0u },
+        { "statement expressions", "int f(int i) { return (i, 0, ", "({ i, 0; }), ", "0); }\n", 9u, 1u },
+        { "statement expressions in front", "int f(int i) { return (", "({ i, 0; }), ", "i, 0); }\n", 9u, 1u },
+        { "lists", "struct S { int a, b; }; int f(int i) { return (i, 0, ", "(struct S){ (i, 0), 1 }.a, ", "0); }\n", 16u, 0u },
+        { "loops", "int f(int i) { int* p = 0; ", "for (; i; i = (i, 0)) if (i) i = 1; else i = 2; ", "return p == 0; }\n", 28u, 4u },
+    };
+    const size_t room = 1u << 20;
+    char* const text = (char*)malloc(room);
+    bool ok = text != NULL;
+    for (uint32_t i = 0u; i < sizeof(forms) / sizeof(forms[0]) && ok; i += 1u)
+    {
+        for (uint32_t n = 512u; n <= 4096u && n * forms[i].tokens < 100000u && ok; n *= 2u) // B1 refuses larger functions
+        {
+            size_t at = strlen(forms[i].open);
+            const size_t part = strlen(forms[i].part);
+            memcpy(text, forms[i].open, at);
+            ok = at + part * n + strlen(forms[i].close) < room;
+            for (uint32_t k = 0u; k < n && ok; k += 1u, at += part)
+            {
+                memcpy(text + at, forms[i].part, part);
+            }
+            memcpy(text + (ok ? at : 0u), forms[i].close, strlen(forms[i].close) + 1u);
+            WfOptModule mod;
+            WfOptSsaBuilder ssa;
+            WfB1Stats st;
+            memset(&st, 0, sizeof(st));
+            wf_opt_test_metrics.statement_looks = 0u;
+            const bool made = wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+            const bool compiled = made && wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) && b1_compile_and_build_mem(forms[i].name, text, &mod, &ssa, &st);
+            if (made)
+            {
+                wf_opt_ssa_destroy(&ssa);
+                wf_opt_mod_destroy(&mod);
+            }
+            const uint64_t looks = wf_opt_test_metrics.statement_looks;
+            const uint64_t most = 2u * ((uint64_t)n * forms[i].tokens / 64u + (uint64_t)n * forms[i].ends + 8u); // twice: a function is read again with more room for its rows
+            ok = compiled && looks != 0u && looks <= most;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: %u %s: %s, %llu looks for the statement's end, %llu at most\n", n, forms[i].name, compiled ? "compiled" : "refused", (unsigned long long)looks,
+                        (unsigned long long)most);
+            }
+        }
+    }
+    free(text);
+    return ok;
+}
+
+// Only a function that converts a doubtful 0 to a pointer is read by -O0's reader as well. RAD's macros for loops and lists had 204 of raddbg's functions read twice, 7% of its time.
+static bool b1_run_doubtful_zeros(void)
+{
+#define BUSTER_TEST_LIST "struct N { struct N* next; }; struct N *first, *last; void g(int);"
+    static const struct
+    {
+        const char* name;
+        const char* text;
+        uint32_t unread;
+    } forms[] = {
+        { "behind a loop whose step has a comma", "int* f(void) { for (int i = 0; !i; i += 1, 0) { } int* p = 0; return p; }\n", 0u },
+        { "behind a loop whose parts have commas", BUSTER_TEST_LIST "int* f(void) { for (int i = (g(1), 0); !i; i += 1, (g(2), 0)) { g(3); } int* p; p = 0; return p; }\n", 0u },
+        { "in the body of such a loop", BUSTER_TEST_LIST "void f(struct N* n) { for (int i = (g(1), 0); !i; i += 1, 0) { n->next = 0; first = 0; } }\n", 0u },
+        { "a list's end", BUSTER_TEST_LIST "void f(struct N* n) { first == 0 ? ((first = last = n), (n->next = 0)) : ((last->next = n), (last = n), (n->next = 0)); }\n", 0u },
+        { "a loop in a loop's step", "int* f(int* p) { for (int i = 0; !i; i += 1, ({ for (int k = 0; !k; k += 1, 0) { } p = 0; })) { } p = 0; return p; }\n", 0u },
+        { "beside `(i, 0)`", "void f(int* p, int i) { (i, 0), p = 0; }\n", 1u },
+        { "in a step", "int* f(int* p) { for (int i = 0; !i; i += (i, 0) + 1, p = 0) { } return p; }\n", 1u },
+        { "behind a loop in a statement expression", "int* f(int i) { int* p; (i, 0) + ({ for (; !i; i += 1, 0) { } p = (0); 1; }); return p; }\n", 1u },
+    };
+#undef BUSTER_TEST_LIST
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(forms) / sizeof(forms[0]); i += 1u)
+    {
+        WfOptModule mod;
+        WfOptSsaBuilder ssa;
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        wf_opt_test_metrics.unread_functions = 0u;
+        const bool made = wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+        const bool compiled = made && wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) && b1_compile_and_build_mem(forms[i].name, forms[i].text, &mod, &ssa, &st);
+        if (made)
+        {
+            wf_opt_ssa_destroy(&ssa);
+            wf_opt_mod_destroy(&mod);
+        }
+        const uint32_t unread = (uint32_t)wf_opt_test_metrics.unread_functions;
+        if (!compiled || unread != forms[i].unread)
+        {
+            fprintf(stderr, "FAIL: a 0 %s: %s, %u functions for -O0's reader, not %u\n", forms[i].name, compiled ? "compiled" : "refused", unread, forms[i].unread);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     int rc = 0;
@@ -5997,10 +6448,16 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
-        if (!b1_run_qualifiers())
+        if (!b1_run_statement_ends() || !b1_run_doubtful_zeros())
         {
             all_ok = false;
         }
+        // -O1 and -O2 once read local declarations in two ways.
+        for (b1_level = WF_OPT_O2; b1_level >= WF_OPT_O1; b1_level -= 1u)
+        {
+            all_ok = b1_run_qualifiers() && all_ok;
+        }
+        b1_level = WF_OPT_O1;
         if (!b1_run_asm_effects())
         {
             all_ok = false;

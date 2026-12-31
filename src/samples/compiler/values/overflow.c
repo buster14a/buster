@@ -178,3 +178,55 @@ int overflow_types[] = {
     _Generic(__builtin_mul_overflow(1L, 2u, (long*)0), _Bool: 5, default: 6),
     sizeof(__builtin_sub_overflow((__int128)1, 2, (unsigned __int128*)0)),
 };
+
+
+// #6475: test the full mathematical result, not only its low 128 bits. The inputs are deliberately
+// volatile and the destination ranges include signed, unsigned, wide and narrow integers.
+int overflow_wide(void)
+{
+    typedef __int128 I;
+    typedef unsigned __int128 U;
+    int fails = 0;
+#define BUSTER_TEST_OVERFLOW(OP, A, B, T, VAL, OVER) do { T tmp; int ov = __builtin_##OP##_overflow(A, B, &tmp); fails += !(ov == (OVER) && tmp == (T)(VAL)); } while (0)
+    volatile U m = ~(U)0;
+    volatile I n = (I)((U)1 << 127);
+    volatile I p = (I)(((U)1 << 127) - 1);
+    volatile I neg = -1;
+    volatile U two = 2;
+    BUSTER_TEST_OVERFLOW(add,m,1,U,0,1);
+    BUSTER_TEST_OVERFLOW(add,m,neg,U,m-1,0);
+    BUSTER_TEST_OVERFLOW(add,m,neg,I,m-1,1);
+    BUSTER_TEST_OVERFLOW(add,p,1,I,n,1);
+    BUSTER_TEST_OVERFLOW(add,n,neg,I,p,1);
+    BUSTER_TEST_OVERFLOW(sub,0,m,U,1,1);
+    BUSTER_TEST_OVERFLOW(sub,0,n,I,n,1);
+    BUSTER_TEST_OVERFLOW(sub,n,neg,I,n+1,0);
+    BUSTER_TEST_OVERFLOW(mul,m,m,U,1,1);
+    BUSTER_TEST_OVERFLOW(mul,m,m,I,1,1);
+    BUSTER_TEST_OVERFLOW(mul,m,neg,I,1,1);
+    BUSTER_TEST_OVERFLOW(mul,n,neg,I,n,1);
+    BUSTER_TEST_OVERFLOW(mul,n,1,I,n,0);
+    BUSTER_TEST_OVERFLOW(mul,n,0,I,0,0);
+    BUSTER_TEST_OVERFLOW(mul,n,two,U,0,1);
+    BUSTER_TEST_OVERFLOW(mul,n,two,I,0,1);
+    BUSTER_TEST_OVERFLOW(mul,p,neg,I,-p,0);
+    BUSTER_TEST_OVERFLOW(mul,(unsigned long)-1,(unsigned long)-1,U,((U)(unsigned long)-1)*((U)(unsigned long)-1),0);
+    BUSTER_TEST_OVERFLOW(mul,(unsigned long)-1,(unsigned long)-1,I,((U)(unsigned long)-1)*((U)(unsigned long)-1),1);
+    BUSTER_TEST_OVERFLOW(add,n,p,long,-1,0);
+    BUSTER_TEST_OVERFLOW(add,m,1,unsigned long,0,1);
+    BUSTER_TEST_OVERFLOW(sub,n,n,signed char,0,0);
+    BUSTER_TEST_OVERFLOW(sub,m,0,signed char,-1,1);
+    // Two explicit destination halves and only one evaluation of either operand and pointer.
+    I out[2] = { 0, 7 };
+    I values[2] = { n, p };
+    int i = 0;
+    int j = 0;
+    int k = 0;
+    const int ov = __builtin_add_overflow(values[i++], values[1 + j++], &out[k++]);
+    fails += !(ov == 0 && out[0] == -1 && out[1] == 7 && i == 1 && j == 1 && k == 1);
+    volatile U v = 0;
+    const int vov = __builtin_mul_overflow(m, m, &v);
+    fails += !(vov == 1 && v == 1);
+#undef BUSTER_TEST_OVERFLOW
+    return fails;
+}

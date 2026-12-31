@@ -51,7 +51,7 @@ The first failure is an object's verdict. In the order they are checked:
   or expressions never fall back; they fail `unwind-row`.
 
 **The gate.** `wf_gates --only objcheck` compiles [the eight corpora](#the-corpora), Lua's `luac.c` and the value fixtures
-with `buster-cc` and with `buster-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,816 objects a path. The
+with `buster-cc` and `buster-opt -O2`, and Lua and c-testsuite with clang `-O0`. The
 inventory is exact (`wf_oc_reconcile`): the corpora's units, and every C file of `src/samples/compiler/values` but the
 harnesses and `unity.c`'s three parts, each fixture that the `values` suite lists among them.
 The gate also checks that a missing or doubled unit is rejected. What doesn't pass must be `src/samples/compiler/objcheck/expected.tsv`'s lines, each with its
@@ -59,16 +59,21 @@ rule, function and reason: another failure fails the gate, and so does a line th
 4-CPU
 container, 5 s of them in the checker ([record](https://github.com/buster14a/buster-performance/tree/29d2c0bbff/docs/measurements/wavefront-objcheck-5837-2026-12-22)).
 
-**Two revisions.** `--parent-cc PATH --parent-opt PATH` name another revision's `buster-cc` and `buster-opt`, for a
-change that must leave every object alone (#6269). They compile the same units with the same options, and each unit must
-have one object from either side with the same bytes, at `-O0` and at `-O2`. The gate also checks that it finds a changed
-bit in each corpus, a missing object and one too many. It adds 4 s. It says what it compared: each corpus with its hash,
-this tree's commit and tree, the other revision's, and the hash of each driver, which `same-code` prints too.
-[`same-code`](same-code.md) leaves the drivers of a base behind:
+**Two revisions.** `--parent-cc PATH --parent-opt PATH` name another revision's `buster-cc` and `buster-opt` (#6269).
+Both pairs compile the same units with the same options. Each unit must have one byte-identical object per side at each
+level (`-O0` and `-O2`). The gate checks that it finds a changed bit in each corpus, a missing object and an extra one.
+It reports both commits and trees and each driver's and corpus's hash. A later failure in the object checks, seeded
+faults or record comparison voids the report.
+
+By default the gate builds the candidate's drivers from this tree. For a [receipt](receipt.md), give it
+`--candidate-cc PATH --candidate-opt PATH` as well, so it compiles with and records the exact drivers that
+[`same-code`](same-code.md) left for both revisions. Other gates keep using their own builds.
 
 ```sh
 build/same-code revisions build/same
-build/wf_gates --only build,objcheck --parent-cc build/same/base.out/buster-cc --parent-opt build/same/base.out/buster-opt
+build/wf_gates --only build,objcheck \
+    --parent-cc build/same/base.out/buster-cc --parent-opt build/same/base.out/buster-opt \
+    --candidate-cc build/same/head.out/buster-cc --candidate-opt build/same/head.out/buster-opt
 ```
 
 **The clock is fixed.** RAD's linker prints when it was compiled, so two of its objects would differ by the second. This gate,
@@ -322,7 +327,7 @@ build/wf_gates --fixture errors build/buster-cc clang build/buster-opt # or name
   driver, including the 20-error limit, and checks for stale objects and depfiles. The driver suite checks a refusal
   that completing the input would hide and the report of a failed manifest request with two errors. The next
   request stays unstarted until a new invocation runs it with a separate report.
-- **Errors beside refusals:** `diag/error-bodies.txt` has 38 bodies, one for each place in `-O0`'s lowering of a body whose
+- **Errors beside refusals:** `diag/error-bodies.txt` has examples for each place in `-O0`'s lowering whose
   error `buster-opt` lost when nothing but B1 read it. Each goes into eight functions (`wf_er_functions`): alone, held back until
   something names it, and in six that B1, K-Emit or the last step refuse. The error comes first, with `--opt-strict` too. A valid
   body in each shows that the function is still refused, for the reason that its row gives.
@@ -343,8 +348,8 @@ such as `cc accepts, opt accepts, #5564`. The suite fails when that changes, so 
 Such a unit isn't qualified: the suite prints what each run did, and the `self` gate repeats it. It still fails if a driver
 refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its own, which every run does first.
 
-**Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 148 accesses to `volatile` and `_Atomic` objects, by the width,
-`volatile` and memory order that B1 gives them. 17 rows say what it makes instead today (#6229).
+**Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 199 functions with accesses to `volatile` and `_Atomic` objects, by the
+width, `volatile` and memory order that B1 gives them, at `-O1` and at `-O2`.
 
 ### Token-mutation fuzzer (`wf_tokfuzz`, #6325)
 
@@ -438,7 +443,7 @@ otherwise unchanged on SQLite, Lua, musl, the RAD Debugger and c-testsuite (1,78
 0.22% of `sqlite3.c`'s user instructions and 0.18% to 0.35% of five Lua units'; wall time at four `.text`
 placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 
-- **Operands, conversions, calls and switches**: [C's constraints](wavefront-constraints.md) says which function has which rule.
+- **Operands, conversions, calls, switches and modifiable lvalues**: [C's constraints](wavefront-constraints.md) says which function has which rule.
 - **Array bounds and members of structs** (#6494, #6490): in [what waits to be read](wavefront-language.md#what-waits-to-be-read).
 - **Statements and types**: an expression statement or a local initializer whose expression ends before its `;`
   (`wf_fail_expected_semi_cold`); a block-scope object of a struct or union type with no body; `sizeof` or
@@ -447,8 +452,8 @@ placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 - **Incomplete types** (`wf_ty_is_incomplete`, C17 6.2.5p22): a struct or union without a body can't be the type of a
   member, an element, an object, a value that is copied, passed or returned, or of a definition's parameter or result,
   and nothing steps over it, asks for its size or takes a member of it. `void` can't be the type of an object, a
-  member, an element or a parameter, but alone it says that there are none, also through a typedef. `buster-cc`
-  compiles functions in batches, so a type that gets its body in the same batch counts as complete (#6172). An object
+  member, an element or a parameter, but alone it says that there are none, also through a typedef. In a function that
+  `buster-cc` holds back, a type that gets its body behind it still counts as complete (#6172). An object
   at file scope may get its type later: it has its place at the unit's end (`wf_place_late_objects_cold`, 6.9.2p2),
   and an array that never gets a size has one element. Not refused yet: an incomplete `enum`, a call that returns an
   incomplete type, and an array without a size in `sizeof`, as an element, or as a member that isn't last, since its
@@ -460,17 +465,19 @@ was not parsed, and the assignment stored an uninitialized register (`main`'s co
 registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_decl_item_cold` reads nested
 declarators level by level, without recursion (#6041).
 
-Not yet diagnosed: the types of a direct call's arguments ([#6492](https://github.com/buster14a/buster/issues/6492)),
-assignment to a `const` object or to an rvalue, `sizeof(void)`, and what is in an `inline` function that nothing calls
-([#6501](https://github.com/buster14a/buster/issues/6501)). What clang and gcc only warn about, such as `p == 1`, has no message
-([#6493](https://github.com/buster14a/buster/issues/6493)).
+Missing diagnostics include taking a vector element's address, errors in unused `inline` bodies (#6501)
+and comparisons such as `p == 1` (#6493).
 
-- **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' suite runs
-  after the pairs (`wf_gates`' `self` gate; `--fixture errors` has `buster-opt` say the same): each unit with a message
-  (one per rule above) must be refused by clang and by `buster-cc` with that message and no object; each unit without,
-  a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
-  named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
-  values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
+<a id="pedantic"></a>
+For `sizeof` on `void` or a void expression, `-pedantic` warns and writes the object and depfile.
+`-pedantic-errors` rejects the unit and removes stale outputs. System headers and `__extension__`
+suppress both. Warnings follow source order within each file, main first. A full buffer or failed
+allocation stops compilation.
+
+After the diagnostic pairs, `self` runs `wf_gates --fixture required BUSTER_WF_CC [CLANG]`.
+Clang and `buster-cc` must reject invalid units with the expected message and no object, and accept
+valid controls including nested declarators, distinct promoted cases and skipped directives.
+The `errors` fixture checks `buster-opt` too.
 
 ## Multiple errors in a C unit (#6533)
 
@@ -520,8 +527,9 @@ also find a line across a macro or directive by the search above.
   `*`, `float` after `int`), and `name name` after a token that starts no declaration (`int a b`). A token has one of 32
   classes as the left neighbour and one of 27 as the right; `BUSTER_WF_PAIR_LEFTS` lists, by left class, the right ones
   that never follow, and one `vpermi2b` looks the two up together. So the body of a function that is never emitted is
-  held to them too. The table must accept every valid program, GNU extensions included. A pair that is valid anywhere
-  is not in it, except for an attribute's list, whose empty items `wf_pair_loose_cold` lets pass.
+  held to them too. The table must accept every valid program, GNU extensions included. For two cases `wf_pair_loose_cold`
+  checks the context. It lets empty items through in an attribute list and accepts a type after `]` when an old-style
+  function returning a pointer to an array starts its parameter declarations there (`int (*f(i))[3] int i;`, #6486).
 - **Ends.** Each reader's end is checked by the one that called it: an expression slice is read to its end, an operand
   exists, a statement ends at its `;`, an item of a declarator, member or enumerator list starts after a `,`
   (`wf_expect_item`), an initializer's element after a `,`, a `{` or its designator (`wf_expect_init_item`), and a
@@ -538,13 +546,13 @@ function pointers, and `sizeof (int){ 1 }`. `_Float16` and `__bf16`, whose vecto
 bound to an unsigned integer of their size by the header's typedefs; the type itself isn't supported
 ([#6028](https://github.com/buster14a/buster/issues/6028)).
 
-What is never read is held to the pairs alone: the body of a struct that nothing lays out, the parameter list of a
-`static inline` function that nothing calls, and the expression of an association that `_Generic` doesn't select.
+What is never read is held to the pairs alone: the body of a struct that nothing lays out, and the parameter list of a
+`static inline` function that nothing calls.
 Items past the end of a braced initializer are stepped over, as clang discards them, and an attribute's own arguments
 are read only for the attributes that change the object.
 
-- **Fixtures:** `src/samples/compiler/diag/tokens-bad.txt` has 288 invalid one-line units, each refused by clang and
-  gcc, and `tokens-ok.txt` 108 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the
+- **Fixtures:** `src/samples/compiler/diag/tokens-bad.txt` has invalid one-line units, each refused by clang and
+  gcc, and `tokens-ok.txt` has valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the
   declarators'
   values with clang's.
 - **Cost** on the 9700X against `47ced26bf`: 0.49% more user instructions on `sqlite3.c`, 0.39% on `shell.c`, 0.53% on
@@ -622,6 +630,9 @@ values with has [a test of its own](#floating-constants-wf_number_test-6274).
 
 ## C17 diagnostic pairs (#5636)
 
+For the count at your revision, run the diagnostic fixture below. The [C compatibility matrix](../c-compatibility.md)
+records the count at its pinned revision. Compare the same set of pairs when checking a change over time.
+
 C17 5.1.1.3 requires a diagnostic for every syntax-rule or constraint violation. `src/samples/compiler/diag/` checks
 that requirement in reviewed shards of pairs: each id has a `-bad` unit with one violation and a minimally changed
 `-ok` control. The first shard, `c17-diag-01`, covers six ids. All six break constraints:
@@ -664,11 +675,11 @@ control: exit 0 with a fresh object and depfile.
   token that appears only in a file or directory name or before the label, a stale object and a leftover depfile
   after a refusal, a warning without a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
   candidate, and it must miss all six diagnostics and fail all six controls.
-- **Pairs by clause:** `diag/clauses.txt` has 501 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
+- **Pairs by clause:** `diag/clauses.txt` has 597 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
   pair goes. The `diag` suite has Clang (`-std=c17 -pedantic-errors`) and `buster-cc -std=c17` refuse the invalid unit and compile the valid
   one. `buster-cc` must say MESSAGE and leave no object. The `errors` suite asks the same of `buster-opt -O2`. A violation that `main` accepts
   has no pair: the issues under [#5564](https://github.com/buster14a/buster/issues/5564) add theirs.
-- **Count:** the suite prints `diagnostics: 507 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
+- **Count:** the suite prints `diagnostics: 603 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
   units of `wf_fx_diagnostics` (`gates_fixtures.c`) and `tokens-bad.txt` are required too, but don't count: some need GNU extensions, such as
   case ranges, and several test one rule.
   GNU-profile checks, optional warnings and invalid programs without a diagnostic obligation stay outside that count.

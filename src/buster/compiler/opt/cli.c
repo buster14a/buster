@@ -136,6 +136,23 @@ static bool wf_opt_cli_take(WfCli* cli, WfOptCfg* cfg, int argc, char** argv, in
     {
         cfg->opt_report = true;
     }
+    else if (strcmp(a, "--spmd-report") == 0)
+    {
+        cfg->spmd_report = true;
+    }
+    else if (wf_cli_starts_with(a, "--spmd-lanes="))
+    {
+        const char* end = NULL;
+        uint32_t n = 0u;
+        if (wf_opt_cli_parse_u32(a + 13, &end, &n) && *end == '\0' && wf_spmd_width(n))
+        {
+            cfg->spmd_lanes = (uint8_t)n;
+        }
+        else
+        {
+            wf_cli_error(cli, "expected 4, 8, 16, 32 or 64 in", a);
+        }
+    }
     else if (strcmp(a, "-fperiodic-loops") == 0 || strcmp(a, "-fno-periodic-loops") == 0)
     {
         cfg->periodic_loops = strcmp(a, "-fperiodic-loops") == 0;
@@ -164,10 +181,6 @@ static bool wf_opt_cli_take(WfCli* cli, WfOptCfg* cfg, int argc, char** argv, in
     else if (strcmp(a, "--opt-force-capture") == 0)
     {
         cfg->force_capture = true;
-    }
-    else if (strcmp(a, "--opt-eager-decls") == 0)
-    {
-        cfg->eager_decls = true;
     }
     else if (wf_cli_starts_with(a, "--bisect-fn="))
     {

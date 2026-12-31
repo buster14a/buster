@@ -16,6 +16,8 @@
 #define BUSTER_WF_AI_TEXT __attribute__((noinline BUSTER_WF_PLACED(".text.unlikely.")))
 
 #define BUSTER_WF_AI_MAX_FNS 4095u
+#define BUSTER_WF_AI_NAMES 16384u // of all bodies; one without room has its filter alone
+#define BUSTER_WF_AI_LATE_ROWS 8192u
 #define BUSTER_WF_AI_MAX_PARAMS 16384u
 #define BUSTER_WF_AI_MAX_DEFS 65535u
 #define BUSTER_WF_AI_MAX_DEPTH 8u
@@ -56,6 +58,13 @@ struct WfAlwaysInlineFn
     uint32_t return_at; // the last statement's `return`, from the body's `{`; 0 without one
     uint16_t nparams;
     uint16_t flags;
+    uint32_t name_from; // the names, member names among them, in WfAlwaysInline.names, each once
+    uint32_t name_count; // BUSTER_WF_AI_NAMES without room
+    uint32_t late_from; // the rows of WfEngine.late_names that have one of them, in WfAlwaysInline.late_rows, if late_turn is that one's
+    uint32_t late_count;
+    uint32_t late_turn;
+    uint32_t last_name;     // the highest of them
+    uint32_t name_bits[16]; // bit `id & 511` for each
 };
 
 typedef struct WfAlwaysInline WfAlwaysInline;
@@ -71,6 +80,10 @@ struct WfAlwaysInline
     uint32_t fn_name; // the function being lowered, and the tokens expanded in it
     uint32_t fn_tokens;
     uint32_t clock; // late_clock in the outermost body
+    uint32_t name_used;
+    uint32_t late_used;
+    uint32_t late_turn; // counts the times that late_rows began anew
+    uint64_t late_key;  // the state of WfEngine.late_names that it is made from
     uint32_t depth;
     uint32_t active[BUSTER_WF_AI_MAX_DEPTH];
     // The functions read so far, then all definitions, by name. A unit calls few of the thousands that its headers define:
@@ -81,6 +94,8 @@ struct WfAlwaysInline
     WfAlwaysInlineFn fns[BUSTER_WF_AI_MAX_FNS];
     uint32_t param_ids[BUSTER_WF_AI_MAX_PARAMS];
     uint32_t param_types[BUSTER_WF_AI_MAX_PARAMS];
+    uint32_t names[BUSTER_WF_AI_NAMES + 16u];
+    uint32_t late_rows[BUSTER_WF_AI_LATE_ROWS];
 };
 
 // How many definitions there are to look through: the optimizer's, which has every body of the unit where it runs, or the
@@ -117,7 +132,9 @@ static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
         .tok_off = fn->tok_off,
         .data_off = fn->data_off,
         .tok_count = fn->tok_count,
+        .body_src_off = 0u,
         .inl_flags = inl,
+        .is_extension = (fn->wf_fn_flags & BUSTER_WF_FN_EXTENSION_BIT) != 0u,
         .fenv_access = fn->fenv_access,
         .vis = fn->pragma_visibility,
         .pack = fn->pragma_pack,
@@ -226,6 +243,10 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     {
         wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off, lt->kind + base,
                                 lt->data + base, d->tok_count);
+        if (d->tok_count > 0u)
+        {
+            lt->data[base] = d->body_src_off;
+        }
     }
     else
     {
@@ -410,6 +431,41 @@ static uint32_t wf_ai_read_kinds(const WfEngine* eng, WfAlwaysInlineFn* f, uint3
     return flags;
 }
 
+// Lists the names of the body at BASE, for wf_ai_find_late_rows_cold.
+BUSTER_WF_COLD
+static void wf_ai_list_names_cold(const WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn* f, uint32_t base, uint32_t count)
+{
+    const WfTile* const lt = eng->lazy_tile;
+    uint32_t* const names = st->names + st->name_used;
+    const uint32_t room = BUSTER_WF_AI_NAMES - st->name_used;
+    uint32_t listed = 0u;
+    uint32_t last = 0u;
+    memset(f->name_bits, 0, sizeof(f->name_bits));
+    for (uint32_t i = 0u; i < count && listed < room; i += 64u)
+    {
+        const uint64_t live = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
+        const __m512i k = _mm512_loadu_si512((const void*)(lt->kind + base + i));
+        for (uint64_t m = _mm512_mask_cmpeq_epi8_mask(live, k, _mm512_set1_epi8(WF_TOK_IDENT)); m != 0u && listed < room; m &= m - 1u)
+        {
+            const uint32_t id = lt->data[base + i + (uint32_t)_tzcnt_u64(m)];
+            const bool known = wf_find_word(names, listed, id) != listed;
+            names[listed] = id;
+            listed += known ? 0u : 1u;
+            last = last > id ? last : id;
+            f->name_bits[id >> 5 & 15u] |= UINT32_C(1) << (id & 31u);
+        }
+    }
+    if (listed == room)
+    {
+        last = UINT32_MAX;
+        memset(f->name_bits, 0xff, sizeof(f->name_bits));
+    }
+    f->last_name = last;
+    f->name_from = st->name_used;
+    f->name_count = listed < room ? listed : BUSTER_WF_AI_NAMES;
+    st->name_used += listed;
+}
+
 // What the names of the body at base add to f's flags, and which they are.
 BUSTER_WF_AI_TEXT
 static void wf_ai_read_names(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn* f, uint32_t base, uint32_t count)
@@ -472,7 +528,9 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             lt->kind[rp] = WF_TOK_RPAREN;
             lt->paren_depth[rp] = 0u;
             lt->kind[rp + 1u] = WF_TOK_LBRACE;
+            const bool saved_tile_data_packed = eng->tile_data_packed;
             eng->tile = lt;
+            eng->tile_data_packed = false;
             WfFnParamRes pr = {
                 .dst_pids = st->param_ids + st->param_used,
                 .dst_ptys = st->param_types + st->param_used,
@@ -480,12 +538,16 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             };
             const uint32_t saved_known = eng->tags_known;
             const uint32_t saved_protos = eng->protos_known;
+            const uint32_t saved_places = eng->places_known;
             eng->tags_known = d->tags_known;
             eng->protos_known = d->protos_known;
+            eng->places_known = d->places_known;
             wf_read_kept_list_cold(eng, d->name_id, base, rp + 2u, ret, &pr);
             eng->tags_known = saved_known;
             eng->protos_known = saved_protos;
+            eng->places_known = saved_places;
             eng->tile = saved_tile;
+            eng->tile_data_packed = saved_tile_data_packed;
             f->nparams = (uint16_t)pr.nparams;
             // The sizes in its parameter list are computed at a call's entry (#5560).
             flags |= pr.is_variadic || eng->failed || pr.computes ? WF_AI_REFUSE : 0u;
@@ -514,6 +576,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
                 flags |= (st->param_types[f->param_off + a] & BUSTER_WF_TY_PTR_MASK) != 0u ? WF_AI_REACHES : 0u;
             }
             f->flags = (uint16_t)(flags | WF_AI_BUSY);
+            wf_ai_list_names_cold(eng, st, f, body, d->tok_count);
             wf_ai_read_names(eng, st, f, body, d->tok_count);
             flags = f->flags & ~(uint32_t)WF_AI_BUSY;
         }
@@ -658,6 +721,7 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
         const bool from_call = is_struct && kinds[s + 1u] == WF_TOK_LPAREN && wf_bind_sym_kind(b) == WF_SYM_FUNC &&
                                wf_find_rparen_depth(tile->kind, tile->paren_depth, s + 2u, e, tile->paren_depth[s + 1u]) == e - 1u;
         WfVal v = wf_lower_expr_slice(eng, s, e, WF_REG_RAX);
+        (void)wf_convert_arg_invalid(eng, pty, v);
         const uint32_t vty = wf_val_type(v);
         // A called function's result has a slot of its own. An expanded one's may be the caller's object.
         if (from_call && keeps && wf_val_is_stack(v) && wf_val_is_lval(v) && vty == pty &&
@@ -790,6 +854,109 @@ static void wf_ai_bind(WfEngine* eng, uint32_t id, WfBind b, WfTypeCode code)
 {
     wf_bind_push(eng, id, b, 0u);
     (void)wf_swap_local_ex(eng, id, code);
+}
+
+// Begins late_rows anew, for the rows that late_names has now.
+BUSTER_WF_COLD
+static void wf_ai_new_late_rows_cold(WfEngine* eng, WfAlwaysInline* st, uint64_t key)
+{
+    (void)wf_least_late_ids_cold(eng);
+    st->late_key = key;
+    st->late_turn += 1u;
+    st->late_used = 0u;
+}
+
+// Finds the rows of late_names that have a name of F's. A unit can have thousands, and a body has a few of them. False without room.
+BUSTER_WF_COLD
+static bool wf_ai_find_late_rows_cold(const WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn* f)
+{
+    const uint32_t* const names = st->names + f->name_from;
+    const uint32_t count = eng->late_name_count;
+    const __m512i bits = _mm512_loadu_si512((const void*)f->name_bits);
+    const __m512i last = _mm512_set1_epi32((int)f->last_name);
+    uint32_t used = st->late_used;
+    const __m512i one = _mm512_set1_epi32(1);
+    const __m512i low = _mm512_set1_epi32(31);
+    const uint32_t* const ids = eng->late_ids;
+    const uint32_t blocks = (count + 63u) / 64u;
+    for (uint32_t first = 0u; first < blocks; first += 16u)
+    {
+        const __mmask16 has_some = _mm512_mask_cmple_epu32_mask(wf_first_rows(blocks - first), _mm512_loadu_si512((const void*)(eng->late_least + first)), last);
+        // Four vectors for each block that has one.
+        for (uint64_t some = _pdep_u64(has_some, UINT64_C(0x1111111111111111)) * 15u; some != 0u; some &= some - 1u)
+        {
+            const uint32_t row = first * 64u + (uint32_t)__builtin_ctzll(some) * 16u;
+            const __m512i words = _mm512_loadu_si512((const void*)(ids + row));
+            const __m512i bit = _mm512_sllv_epi32(one, _mm512_and_si512(words, low));
+            const __mmask16 may = _mm512_mask_test_epi32_mask(_mm512_mask_cmple_epu32_mask(0xffffu, words, last), bit, _mm512_permutexvar_epi32(_mm512_srli_epi32(words, 5), bits));
+            for (uint32_t left = BUSTER_LIKELY(may == 0u) || row >= count ? 0u : may & wf_first_rows(count - row); left != 0u && used < BUSTER_WF_AI_LATE_ROWS; left &= left - 1u)
+            {
+                const uint32_t at = row + (uint32_t)__builtin_ctz(left);
+                const bool has = f->name_count == BUSTER_WF_AI_NAMES || wf_find_word(names, f->name_count, ids[at]) != f->name_count;
+                st->late_rows[used] = at;
+                used += has ? 1u : 0u;
+            }
+        }
+    }
+    const bool fits = used < BUSTER_WF_AI_LATE_ROWS;
+    f->late_from = st->late_used;
+    f->late_count = used - st->late_used;
+    f->late_turn = fits ? st->late_turn : 0u;
+    st->late_used = fits ? used : st->late_used;
+    st->late_key = fits ? st->late_key : 0u; // the next one begins anew
+    return fits;
+}
+
+// NAME is a function that the file hides, with a prototype that waits. Reads that for the row, at file scope, before the body has the name: a reading from inside of the body would be
+// for the file's name, which this is not. One of a type that isn't supported waits on.
+BUSTER_WF_COLD_OZ
+static void wf_ai_read_late_proto_cold(WfEngine* eng, WfLateName* name, uint32_t id)
+{
+    const WfHiddenScopes hidden = wf_hide_scopes(eng);
+    if (!hidden.rows.no_room)
+    {
+        eng->binds[id] = name->bind;
+        eng->fn_proto_idx[id] = (uint16_t)name->proto;
+        (void)wf_read_proto_early_cold(eng, name->proto);
+        name->bind = eng->binds[id];
+        name->proto = eng->fn_proto_idx[id];
+        eng->binds[id] = 0u;
+        eng->fn_proto_idx[id] = 0u;
+        wf_show_scopes(eng, hidden);
+    }
+}
+
+// The body of F, which is read next, has the names that the file had declared where it stands. Of those that it may use, hides the ones behind it, and shows the ones in front of it that
+// the body around it doesn't see. The end of the expansion takes this back with the parameters.
+BUSTER_WF_COLD
+static void wf_ai_late_names_cold(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInlineFn* f)
+{
+    const uint64_t key = (uint64_t)eng->late_name_moves << 32 | eng->late_name_count;
+    if (st->late_key != key)
+    {
+        wf_ai_new_late_rows_cold(eng, st, key);
+    }
+    const bool found = f->late_turn == st->late_turn || wf_ai_find_late_rows_cold(eng, st, f);
+    const uint32_t count = found ? f->late_count : eng->late_name_count;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const uint32_t row = found ? st->late_rows[f->late_from + i] : i;
+        WfLateName* const name = &eng->late_names[row];
+        const uint32_t id = eng->late_ids[row];
+        const WfBind now = eng->binds[id];
+        const bool sees = eng->late_behind[row] >> BUSTER_WF_LATE_FNS_BITS <= f->def;
+        if ((f->names >> (id & 63u) & 1u) != 0u && sees != (now != 0u))
+        {
+            name->bind = now != 0u ? now : name->bind;
+            name->proto = now != 0u ? eng->fn_proto_idx[id] : name->proto;
+            if (BUSTER_UNLIKELY(now == 0u && name->proto != 0u))
+            {
+                wf_ai_read_late_proto_cold(eng, name, id);
+            }
+            wf_ai_bind(eng, id, sees ? name->bind : 0u, wf_ident_code(eng, id));
+            eng->fn_proto_idx[id] = (uint16_t)name->proto; // of a name that was hidden, the end takes it back
+        }
+    }
 }
 
 // Gives the names of the body their file-scope meaning: what the lowest undo entry of each put aside. st's bit of a
@@ -1070,6 +1237,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         s = e + 1u;
     }
 
+    wf_calls_settle_cold(eng); // The caller's calls so far are checked with its tokens and pragmas, and the body's below with those of the body.
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
     const uint8_t saved_nat = (uint8_t)eng->fn_nat;
@@ -1097,6 +1265,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_fn_target_name = eng->cur_fn_target_name_id;
     const bool saved_packed = eng->decl_is_packed;
     const uint32_t saved_clock = eng->late_clock;
+    const bool saved_fn_ext = eng->diag_fn_extension;
+    const bool saved_decl_ext = eng->diag_decl_extension;
+    const uint32_t saved_fn_floor = eng->diag_fn_floor;
     // Its body has the names of its own definition, before the caller's or after it, and the types that were complete there.
 #if BUSTER_WF_OPT
     const uint32_t names = wf_opt_should_capture(eng) ? wf_opt_names_in_body(eng, f->def) : 0u;
@@ -1107,9 +1278,11 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->late_clock = kept_back ? f->def + 1u : 0u;
     const uint32_t saved_known = eng->tags_known;
     const uint32_t saved_protos = eng->protos_known;
+    const uint32_t saved_places = eng->places_known;
     const uint32_t saved_ov_lim = eng->ov_visible_limit;
     eng->tags_known = d->tags_known;
     eng->protos_known = d->protos_known;
+    eng->places_known = d->places_known;
     eng->ov_visible_limit = d->ov_limit;
     if (BUSTER_UNLIKELY(eng->overloads != NULL))
     {
@@ -1118,9 +1291,19 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     wf_ai_hide_caller(eng, f);
     // Its names have by now the types that the outermost body gives them, however deep this one is.
     st->clock = st->depth == 0u ? saved_clock : st->clock;
+    // A name is shown before its type is completed, and hidden behind that.
+    const bool ahead = st->clock != 0u && eng->late_clock > st->clock;
+    if (BUSTER_UNLIKELY(eng->late_name_count != 0u) && kept_back && ahead)
+    {
+        wf_ai_late_names_cold(eng, st, &st->fns[fi]);
+    }
     if (BUSTER_UNLIKELY(eng->redeclared_count != 0u) && kept_back)
     {
         wf_ai_names_at(eng, st->clock, eng->late_clock);
+    }
+    if (BUSTER_UNLIKELY(eng->late_name_count != 0u) && kept_back && !ahead)
+    {
+        wf_ai_late_names_cold(eng, st, &st->fns[fi]);
     }
     for (uint32_t a = 0u; a < f->nparams; a += 1u)
     {
@@ -1154,11 +1337,24 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     st->tag_expansions += (f->flags & WF_AI_NEW_TAGS) != 0u ? 1u : 0u;
     const uint32_t base = wf_ai_place_body(eng, d);
     const uint32_t end = base + d->tok_count - 1u;
+    const uint32_t saved_mark = eng->place_mark;
+    const uint32_t saved_start = eng->place_start;
+    const uint32_t saved_place_fn = eng->place_fn;
+    wf_place_begin_function(eng, d->name_id);
+    const bool saved_tile_data_packed = eng->tile_data_packed;
+    bool ai_data_packed = (d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u && (d->inl_flags & BUSTER_WF_INL_IN_TILE) == 0u;
+#if BUSTER_WF_OPT
+    ai_data_packed = ai_data_packed && !wf_opt_should_capture(eng);
+#endif
     eng->tile = eng->lazy_tile;
+    eng->tile_data_packed = ai_data_packed;
     eng->tok_kind = eng->tile->kind;
     eng->tok_data = eng->tile->data;
     eng->expr_end = end;
     eng->fn_body_end = end;
+    eng->diag_fn_extension = d->is_extension != 0u;
+    eng->diag_decl_extension = false;
+    eng->diag_fn_floor = base + 1u;
     // Expansion refuses jumps. A list here cannot be reached by a jump in the caller's tokens.
     const uint32_t saved_jump_end = eng->jumps.end;
     eng->jumps.end = 0u;
@@ -1208,14 +1404,20 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         result = wf_release_vlas_cold(eng, saved_count, result);
     }
 
+    wf_calls_settle_cold(eng);
     st->depth -= 1u;
     while (eng->undo_count > saved_undo)
     {
         const WfUndo u = eng->undo[--eng->undo_count];
         eng->binds[u.ident_id] = u.prev;
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
+        eng->fn_proto_idx[u.ident_id] = u.prev != 0u ? eng->fn_proto_idx[u.ident_id] : 0u;
     }
+    wf_const_locals_end(eng, saved_undo);
     eng->undo_base = saved_undo_base;
+    eng->place_mark = saved_mark;
+    eng->place_start = saved_start;
+    eng->place_fn = saved_place_fn;
     eng->statement_count = eng->statement_base;
     eng->statement_base = saved_statements;
     wf_linked_end(eng, &reading, true);
@@ -1230,8 +1432,12 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     }
 #endif
     eng->late_clock = saved_clock;
+    eng->diag_fn_extension = saved_fn_ext;
+    eng->diag_decl_extension = saved_decl_ext;
+    eng->diag_fn_floor = saved_fn_floor;
     eng->tags_known = saved_known;
     eng->protos_known = saved_protos;
+    eng->places_known = saved_places;
     eng->ov_visible_limit = saved_ov_lim;
     if (BUSTER_UNLIKELY(eng->overloads != NULL))
     {
@@ -1261,6 +1467,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->cur_fn_target_idx = saved_fn_target_idx;
     eng->cur_fn_target_name_id = saved_fn_target_name;
     eng->decl_is_packed = saved_packed;
+    eng->tile_data_packed = saved_tile_data_packed;
     eng->tile = caller;
     eng->tok_kind = caller->kind;
     eng->tok_data = caller->data;
@@ -1269,6 +1476,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         wf_call_restore_regs_cold(eng, save_mask);
     }
     wf_maybe_flush_mops(eng);
+    wf_place_mark_value(eng, result); // a structure's
     return result;
 }
 

@@ -85,11 +85,12 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
     first to its last place, and a variable's has stretches in between in which nobody needs it. A call that counts [has a
     price](../wavefront-registers.md#step-4-calls-have-a-price), with [tests](../wavefront-registers.md#tests) of its own (#6460).
   - **Back to SSA.** `wf_opt_homes_to_ssa` makes phis of homes again, which the loop passes T1 and T3 read.
-  - **Binary dumps** (`wf_opt_b1_test --dump-bin`) carry a version. `wf_opt_load_bin` accepts only version 5. A global
+  - **Binary dumps** (`wf_opt_b1_test --dump-bin`) carry a version. `wf_opt_load_bin` accepts only version 6. The function's
+    `fenv` bit requires a mark on every floating-point operation, including vector comparisons and conversions (#6126). A global
     relocation with `SYM_NONE` now names a function and block (#6065). A version 4 reader would skip it and leave a null
     pointer. Regenerate older dumps from source. A change to a stored structure or a field's meaning requires a new
     version. Static assertions check sizes and numbers. `wf_opt_test --ir` loads, prints, rewrites and runs a stored
-    dump with a computed goto through static data and rejects versions 1 through 4.
+    dump with a computed goto through static data and rejects versions 1 through 5.
 
 - <a id="b2s-checker-5834"></a>**B2's checker (`wf_opt_b2_test --verify`, `compiler/opt/b2_verify.c`, #5834):**
   ```sh
@@ -383,10 +384,9 @@ code. The driver says so only when asked:
 - **`-fno-inline`** and **`-fno-inline-functions`** leave ordinary functions out of their callers, or those that aren't declared `inline`
   ([which calls take a body](wavefront-inlining.md#ordinary-functions)).
 
-Vector code for loops written in SPMD C, and for ISPC programs, has [a contract](../spmd.md) and isn't built yet. It needs wide
-vectors and masks in registers, which have [a design](../wavefront-vectors.md). The first part of that is there:
-[values of 32 and 64 bytes, arithmetic on them, comparisons and masks](wavefront-wide.md).
-For plain C, see [how to prove loop independence](../wavefront-loop-independence.md).
+[SPMD C](../spmd.md#compiling-a-loop) adds `_Foreach`, `--spmd-lanes=N` and `--spmd-report`. K-Gang rewrites B1
+with [wide vectors and masks](wavefront-wide.md) before B2. See the [design](../wavefront-vectors.md) and
+[loop independence in plain C](../wavefront-loop-independence.md).
 
 A refused function leaves nothing in the object. Only the last step writes there, and a function that fails in it, at a
 full section say, has its constants, data, relocations and symbols taken back (`wf_opt_codegen_append`).
@@ -400,15 +400,14 @@ the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none 
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
 
-**The unit's tables (#6396).** The module's symbols, their names, the data that functions bring, its relocations and its parameters are in tables that
-start with an estimate for the unit (`wf_opt_mod_set_caps_for_engine`). One that is full moves to one of twice the size at the top of the module's
-arena (`wf_opt_mod_grow_cold`), so keep an index and no pointer across a call that may add to a table. A better estimate isn't needed for that, and
-larger ones cost small units pages. A unit whose names, strings or addresses didn't fit took `-O0`'s code before without a word: preprocessed ones,
-since the engine counts the names from headers but not the main file's, and those with some 14,000 functions or a local table of 1,033 addresses.
-These limits stay, and both drivers have them: 65,535 symbols in an object (`symbol table capacity exceeded`) and 131,071 names in a unit. Where the
-kernel gives the optimizer no memory, under `ulimit -v` for example, the unit compiles with `-O0`'s code and one line on stderr says so:
-`warning: the optimizer had no memory for N functions, which have -O0's code (FILE)`. It is the only warning of the driver, which takes `-w` and
-the `-W` options and ignores them, so they don't change it. `--opt-strict` fails instead.
+**File-scope initializers (#6596)** stay in the object. B1 and constant evaluation share `wf_init_view`.
+Symbol order preserves identity even for identical bytes. Standalone IR copies the initializers and rejects
+missing bytes, relocation owners or targets. `--opt-verify` checks functions and new relocations in place.
+
+**The unit's tables (#6396)** start at `wf_opt_mod_set_caps_for_engine`'s estimates. A full table doubles in
+the arena. Keep indices across calls that can add entries. Both drivers limit an object to 65,535 symbols
+(`symbol table capacity exceeded`) and a unit to 131,071 names. On allocation failure the optimizer warns
+even with `-w` or `-W` options. `--opt-strict` fails instead.
 
 **Code that can't run** (#6319) has no block that leads to it, and blocks without a predecessor are dropped when B1 finishes a
 function, so what only they name isn't in the object. For that B1 gives a condition that it knows, or a `switch` on a constant,
@@ -423,6 +422,10 @@ it finds an error, `-O0`'s copy of the reader reads the function again and words
 function's code, and the report says `B1 alone finds an error`. It also checks what B1 hasn't read to its end: a function
 that B1 refuses, and one with tokens that it stepped over. A static or inline function that only `-O0`'s code or dead code
 called is checked at the end.
+
+**B1 asks the engine what C's rules alone decide** ([how](../c-types-and-constants.md#buster-opts-constants-and-initializers), #6202): sizes and
+offsets, what `_Generic` chooses, constants, and where each value of an initializer goes. A rule about these belongs in the engine's reader,
+never in a second one here.
 
 **B1 folds constants** as it emits (`wf_b1_fold`): integer operations and conversions of up to 64 bits on constants, and
 operations that a constant leaves without effect. A multiplication by a power of two is a shift, which an address can hold. A
@@ -466,7 +469,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     constant.
   - A subscript with a constant reads a lane from the register. A variable whose lanes the function assigns to by subscript has
     an object, in parentheses or not, and so has one whose address is taken. A lane that a `_Generic` list with a comma after
-    it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized: that function falls back.
+    it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized, nor is one that `__builtin_choose_expr` does: that function falls back.
   - A cast between a vector and a scalar of its size keeps the bits. `-O0`'s code gets that wrong (#6038).
   - **Builtins:** every one that `-O0`'s lowering knows, from [the same table](wavefront-language.md#builtins). One of 16 bytes is an operation of `vec.un` or `vec.bin`, which names an
     instruction outside baseline x86-64 only when the source does (`pshufb128`, `palignr128`, the `sha` ones). One of 32 bytes
@@ -515,8 +518,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   that are another level's byte for byte aren't run again.
 - RAD's five programs with `--opt-strict`, so that no function takes `-O0`'s code, on the eight official tests, whose files must
   be those of clang's build.
-- musl's 1,336 units, and its run set against clang's build. About 200 of their functions take `-O0`'s code, mostly for atomic
-  operations by inline assembly and for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
+- musl's 1,336 units, and its run set against clang's build. 83 of their functions take `-O0`'s code, most of them
+  for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `samples/compiler/opt/exec/verified.c`: valid functions that a verifier once rejected.
 - `samples/compiler/opt/exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and
   `-v4`, and
@@ -531,8 +534,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   addresses, 616 to 647 strings, 65,535 functions and one more, 70,535 that nothing calls, a unit before and after clang's preprocessor, and one without memory. The
   numbers just around each table's size are in `wf_opt_test --ir`. The `rad` gate has `lnk.c` after clang's preprocessor. The `san` gate's driver is
   built with `BUSTER_WF_OPT_SMALL_TABLES=1`: each table starts with one element, and is poisoned where it was once it has moved. It compiles
-  c-testsuite, SQLite and Lua, and `samples/compiler/opt/exec/tables.c`, and `symbols.c` from the usual sizes, with each growth refused in turn
-  (`BUSTER_WF_OPT_FAIL_GROWTH`).
+  c-testsuite, SQLite and Lua. It refuses each growth in turn (`BUSTER_WF_OPT_FAIL_GROWTH`) in `opt/exec/tables.c`,
+  `symbols.c` (usual sizes) and `initializers.c` (only symbols and names grow).
 - Every fixture of `samples/compiler/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall
   back
   and how many each has, so a change either way is a change of that table.

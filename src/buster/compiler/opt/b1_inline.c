@@ -232,9 +232,9 @@ static const WfInlRule* wf_inl_rule_of(WfB1ModuleCtx* mc, uint32_t fi)
     }
     const bool hinted = !cfg->inline_hinted || (fn->flags & BUSTER_WF_OPT_FN_INLINE) != 0u;
     const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u ||
-                       (fn->attr_flags & BUSTER_WF_OPT_ATTR_TARGET) != 0u || wf_fn_target_of(eng, fn->name_id) != 0u ||
+                       (eng->opt->ident_meta[fn->name_id].attr_flags & BUSTER_WF_LINK_TARGET) != 0u || wf_fn_target_of(eng, fn->name_id) != 0u ||
                        (eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
-    return stays || mc->inl.rule == NULL ? NULL : (fn->attr_flags & BUSTER_WF_OPT_ATTR_COLD) != 0u ? &wf_inl_even : mc->inl.rule;
+    return stays || mc->inl.rule == NULL ? NULL : (eng->opt->ident_meta[fn->name_id].attr_flags & BUSTER_WF_LINK_COLD) != 0u ? &wf_inl_even : mc->inl.rule;
 }
 
 // Finds out what the declarations of function FI say about its calls.
@@ -244,15 +244,14 @@ static void wf_inl_look(WfB1ModuleCtx* mc, uint32_t fi)
     const WfOptFnDesc* const fn = &opt->store.fns[fi];
     WfInlFn* const f = &mc->inl.fns[fi];
     const WfBind b = mc->eng->binds[fn->name_id];
-    wf_opt_ensure_ident_meta(mc->eng, fn->name_id);
-    const uint32_t attrs = fn->attr_flags | (fn->name_id < opt->ident_meta_cap ? opt->ident_meta[fn->name_id].attr_flags : 0u);
+    const uint32_t attrs = opt->ident_meta[fn->name_id].attr_flags;
     const bool always = (b & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
     const bool needed = always && (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b);
     // An ordinary function with far more tokens than its rows may be isn't lowered early only to find that out.
     const WfInlRule* const rule = wf_inl_rule_of(mc, fi);
     const bool ordinary = rule != NULL && fn->tok_count <= 3u * rule->few + 64u;
-    const bool may = (always || ordinary) && (fn->flags & (BUSTER_WF_OPT_FN_VARIADIC | BUSTER_WF_OPT_FN_WEAK)) == 0u && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
-                     (attrs & (BUSTER_WF_OPT_ATTR_NOINLINE | BUSTER_WF_OPT_ATTR_RETURNS_TWICE)) == 0u;
+    const bool may = fn->spmd == NULL && (always || ordinary) && (fn->flags & (BUSTER_WF_OPT_FN_VARIADIC | BUSTER_WF_OPT_FN_WEAK)) == 0u && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
+                     (attrs & (BUSTER_WF_LINK_NOINLINE | BUSTER_WF_LINK_RETURNS_TWICE)) == 0u;
     f->func = UINT32_MAX;
     f->flags = (uint16_t)((may ? WF_INL_MAY : 0u) | (needed ? WF_INL_NEEDED : 0u) | (always ? WF_INL_ALWAYS : 0u));
 }
@@ -489,7 +488,7 @@ static const uint8_t wf_inl_ops[128] __attribute__((aligned(64))) = {
 _Static_assert(WF_IR_OP_COUNT <= 128u, "wf_inl_ops has a place for each operation");
 
 // The answers for the 16 rows of G from I on, a byte for each row, 0 for those behind the last. *HEADS is their operations, types and flags.
-static inline __m128i wf_inl_ask(const WfOptFunc* g, uint32_t i, __m512i* heads)
+static inline __m512i wf_ir_heads16(const WfOptFunc* g, uint32_t i)
 {
     const uint32_t left = g->inst_count - i;
     const uint64_t dwords = left < 16u ? _bzhi_u64(UINT64_MAX, 4u * left) : UINT64_MAX;
@@ -500,8 +499,13 @@ static inline __m128i wf_inl_ask(const WfOptFunc* g, uint32_t i, __m512i* heads)
     const __m512i high = _mm512_permutex2var_epi32(_mm512_maskz_loadu_epi32((__mmask16)(dwords >> 32), (const void*)(in + 8u)), firsts,
                                                    _mm512_maskz_loadu_epi32((__mmask16)(dwords >> 48), (const void*)(in + 12u)));
     const __m512i all = _mm512_mask_mov_epi64(low, 0xF0u, high);
-    const __m512i ops = _mm512_castsi128_si512(_mm512_cvtepi32_epi8(all));
-    *heads = all;
+    return all;
+}
+
+static inline __m128i wf_inl_ask(const WfOptFunc* g, uint32_t i, __m512i* heads)
+{
+    *heads = wf_ir_heads16(g, i);
+    const __m512i ops = _mm512_castsi128_si512(_mm512_cvtepi32_epi8(*heads));
     return _mm512_castsi512_si128(_mm512_permutex2var_epi8(_mm512_load_si512((const void*)wf_inl_ops), ops, _mm512_load_si512((const void*)(wf_inl_ops + 64))));
 }
 
@@ -3977,7 +3981,7 @@ static uint32_t wf_inl_take_spec(WfB1FnCtx* fc, uint32_t depth)
 
 // The value of a call of function FI with ARGS: the function's rows, copied into the caller's current block and new ones.
 BUSTER_WF_OPT_B1_WARM
-static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uint32_t nargs, uint32_t ret_wty, uint32_t ret_opt_ty)
+static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uint32_t nargs, uint32_t ret_wty, WfTypeCode ret_code)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     WfInline* const inl = &fc->mc->inl;
@@ -4015,7 +4019,7 @@ static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uin
             }
         }
     }
-    return nothing ? wf_b1_make_imm_i(0, wf_ty_void()) : wf_b1_make_rval(id, ret_wty, ret_opt_ty);
+    return nothing ? wf_b1_make_imm_i(0, wf_ty_void()) : wf_b1_make_rval(id, ret_wty, ret_code);
 }
 
 // ---------------------------------------------------------------------------
@@ -4079,7 +4083,7 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
             // The code of one that calls itself stays, and that is where its calls are. A two-way phi has rows that B1 made for it in the blocks
             // before.
             ok = (in->op != WF_IR_OP_CALL || always || g->aux[r].alias_id != g->sym_id) && (in->op != WF_IR_OP_ALLOCA || in->op0 == BUSTER_WF_IR_VAL_NONE) &&
-                 (in->op != WF_IR_OP_PHI2 || (in->op0 - g->param_count < n - g->param_count && in->op1 - g->param_count < n - g->param_count));
+                 (in->op != WF_IR_OP_PHI2 || (in->op0 - g->param_count < r - g->param_count && in->op1 - g->param_count < r - g->param_count));
         }
     }
     const uint32_t where = always ? WF_INL_MAY : ok ? wf_inl_worth(mc, rule, fi, n + (uint32_t)g->promo_cost_adj, calls) : 0u;
@@ -4133,11 +4137,13 @@ static void wf_inl_lower(WfB1ModuleCtx* mc, uint32_t fi)
     const uint32_t lists = inl->list_count;
     const uint32_t lanes = inl->lane_count;
     const uint32_t funcs = mc->mod->func_count;
+    const WfDiagMark diag_mark = wf_diag_mark(mc->eng);
     bool built = wf_b1_sink_lower_fn(mc, fi);
     if (!built && mc->last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !mc->eng->failed)
     {
         inl->list_count = lists;
         inl->lane_count = lanes;
+        wf_diag_rewind(mc->eng, diag_mark);
         wf_b1_drop_rows(mc);
         mc->roomy = true;
         built = wf_b1_sink_lower_fn(mc, fi);

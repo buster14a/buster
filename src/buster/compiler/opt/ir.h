@@ -26,7 +26,8 @@
 // Version 2 has homes (#5601), version 3 each function's features (#6125), version 4 system calls under call.helper's number and
 // x86.nul (#6094). Version 5 gives SYM_NONE in a global relocation the meaning of a function and block in its addend (#6065).
 // An older reader would silently leave that pointer null. wf_opt_load_bin reads only its own version.
-#define BUSTER_WF_IR_BIN_VERSION 5u
+// Version 6 records FENV_ACCESS on the function. Earlier readers would allow an unmarked widening there.
+#define BUSTER_WF_IR_BIN_VERSION 6u
 
 // ---------------------------------------------------------------------------
 // 1. IR Value Types, Opcodes, Predicates & Effect Flags
@@ -811,6 +812,9 @@ _Static_assert(sizeof(WfOptInstAux) == 16u, "WfOptInstAux cold row must be 16 by
 // WfOptInstAux.meta of CALL and CALL_IND: the callee is variadic, or has no prototype that says it is not, so System V
 // x86-64 wants the number of vector registers used in al.
 #define BUSTER_WF_IR_CALL_MAYBE_VARIADIC UINT32_C(1)
+// WfOptInstAux.meta of CALL: emitted directly for a known side-effect-free compiler math builtin
+// (__builtin_floor, __builtin_ceil), independently of whether its library symbol is declared in C scope.
+#define BUSTER_WF_IR_CALL_KNOWN_PURE UINT32_C(2)
 
 // System V leaves the upper bits of an argument narrower than 32 bits open, but clang's callees and callers read 32 bits of
 // it, extended as its C type is. Bit 8 + k of a call's meta says that the k-th narrow argument extends with its sign (at
@@ -1105,7 +1109,7 @@ struct WfOptSymbol
     uint8_t is_variadic;
     uint8_t flags;
     uint32_t func_idx;
-    uint32_t data_off;
+    uint32_t data_off; // offset in data_pool, or UINT32_MAX when the module owns no bytes for this symbol
     uint32_t data_size;
     uint32_t align;
     uint32_t reloc_off;
@@ -1123,6 +1127,7 @@ struct WfOptSymbol
 #define BUSTER_WF_IR_SYM_WEAK UINT8_C(0x40) // it may be weak, and then its address may be null; not in the text
 #define BUSTER_WF_IR_SYM_LIBRARY UINT8_C(0x80) // engine-generated runtime or libatomic call (#6679); not in the text
 
+#define BUSTER_WF_IR_FN_FENV (UINT32_C(1) << 10) // bit 9 belongs to aggregate promotion (#6525)
 #define BUSTER_WF_IR_FN_VARIADIC (UINT32_C(1) << 0)
 #define BUSTER_WF_IR_FN_STATIC (UINT32_C(1) << 1)
 #define BUSTER_WF_IR_FN_ACYCLIC (UINT32_C(1) << 2)
@@ -1264,7 +1269,7 @@ struct WfOptModule
     uint32_t func_cap;
 
     uint64_t isa;           // of the functions that wf_opt_ssa_finalize adds
-    bool globals_in_object; // file-scope globals stay in WfEngine's output object (streaming codegen, #6596)
+    bool globals_in_object; // only function additions use the pools. The module needs WfEngine's object (#6596).
 };
 
 // ---------------------------------------------------------------------------
@@ -1313,6 +1318,16 @@ struct WfOptSsaWriteRec
     uint32_t next_in_bb;
 };
 
+// Clients that need a variable after finalization ask for its home
+// number here. The result remains UINT32_MAX for a plain SSA value.
+typedef struct WfOptHomeRequest WfOptHomeRequest;
+struct WfOptHomeRequest
+{
+    WfOptHomeRequest* next;
+    uint32_t* result;
+    uint32_t var;
+};
+
 typedef struct WfOptSsaBuilder WfOptSsaBuilder;
 struct WfOptSsaBuilder
 {
@@ -1325,6 +1340,7 @@ struct WfOptSsaBuilder
     WfOptSsaVar* vars;
     uint32_t var_count;
     uint32_t var_cap;
+    WfOptHomeRequest* home_requests;
 
     // SoA draft instructions (direct-emitted into mod->insts_buf/aux_buf when bound!).
     WfOptInst* draft_inst;

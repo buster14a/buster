@@ -45,6 +45,9 @@ int vt_entries(void);
 int vt_old_style();
 int vt_old_effect();
 int vt_static_pointer(int n);
+int vt_own_extent(int* counter, int n);
+int vt_own_size(int* counter, int n);
+int vt_own_pointer(int* counter, int n, void* cells);
 int vt_static_type(int n);
 
 int vt_nested(int m, int (*v)[3]);
@@ -112,5 +115,16 @@ int main(void)
     const int first = vt_static_pointer(3);
     printf("old %d %d\n", vt_old_style(4, s, 2.5, 4, s), vt_old_effect(3, z, &three));
     printf("static %d %d %d %d %d\n", first, vt_static_pointer(3), vt_static_type(3), vt_static_type(2), vt_static_type(4));
+    int counter = 1;
+    const int extent = vt_own_extent(&counter, 3);
+    const int after = counter;
+    const int size = vt_own_size(&counter, 3);
+    // The three increments before make its rows 6 wide.
+    int six_wide[3][6] = { { 0, 1, 2, 3, 4, 5 }, { 60, 7, 8, 9, 10, 11 }, { 12, 13, 14, 15, 16, 17 } };
+    const int cell = vt_own_pointer(&counter, 2, six_wide);
+    printf("own %d %d %d %d %d\n", extent, after, size, cell, counter);
+    expect("own extents, calls so far", after, 3);
+    expect("own size", size, 21 + 6 * 3 * (int)sizeof(int) * 100 + 4 * 100000);
+    expect("own pointer", cell, six_wide[1][0] + 6 * (int)sizeof(int) * 100 + 5 * 100000);
     return 0;
 }

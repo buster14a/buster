@@ -41,7 +41,7 @@ The owner's, of 22–23 December 2026 and revised after M0 on 27 December 2026:
 | Scope | `-O0` now, with hooks for the optimizing path ([#5520](https://github.com/buster14a/buster/issues/5520)). Until M9, `--wf-opt` keeps refusing `-g` at `-O1` and above |
 | Engine versions | The Zen 5 version and the x86-64-v3 version ([#5672](https://github.com/buster14a/buster/issues/5672)) each get a `-g` copy |
 | Cost of `-g` | Revised after M0 from 8% to **at most 10% over an existing object and 11% into a new one** on a cold, single-threaded `sqlite3.c` (lossless full quality) |
-| How it passes | The upper end of the 95% interval is at most 1.10 (existing) / 1.11 (new), for time and for whole-core cycles |
+| How it passes | The upper end of both 95% intervals (`between-files` and `between-rounds`) is at most 1.10 (existing) / 1.11 (new), for wall time and for whole-core cycles |
 | Before engine work | M0 measured every component on the 9700X across all seven corpora; the owner reviewed the report and approved M5 then M1 |
 | Locals in registers | Machine code never depends on `-g`. A separate flag keeps every local in memory |
 | Variable ranges | Exact for registers. Locals in memory show throughout their block, as in clang |
@@ -349,18 +349,59 @@ recomputed matched 95% CIs at `buster-performance@bf59fcdb59`):
 
 ### How it is measured
 
-M0 added three things to `wf_bench --pair` (#6563):
+M0 added output state enforcement (`--out-state new|existing`), whole-core cycles (`--core-cycles`) and matched 95%
+intervals to `wf_bench --pair` (#6563). Because a fixed or merely mirrored round order cannot cancel an asymmetric
+slow slot (#6214), `#7191` added `--pair --both-orders` for `-g` measurements; see
+[the timing guide](commands/wavefront-timing.md) for the full CLI rules, pre-spawn refusals, and line-by-line raw
+format (`order=initial` on `first` lines, `order=F|R` on `warmup`/`sample` lines, newline-terminated `both-orders-end`
+footer).
 
-1. **The output file's state.** For a new object (`--out-state new`), every run gets a path that doesn't exist,
-   warm-ups included, removed outside the timer. For an existing one (`--out-state existing`), each arm has its own
-   file, made beforehand at its full size. Every run checks the state before and after.
-2. **Whole-core cycles** (`--core-cycles`), user and kernel with process exit, for every paired run, beside its time.
-3. **Matched 95% intervals** of the paired ratio (`paired-trim` for single-file, `copy-gmean` Welch + `round-trim` for
-   multi-copy `--copies >= 2`).
+- **Design:** four canonical arms `A1 B1 B2 A2` (`A1 == A2`, `B1 == B2`, using `-o '{out}'` for per-arm output paths
+  and `--equalize-stack` when commands differ in length, `#445`), `--repeat 2`, `--copies 8` (8 sets = 32 separate
+  files), `--reps 25` (3,200 counted-round compiles per output state), `--core-cycles`, and `--out-state existing` /
+  `--out-state new`. After untimed `first` runs and uncounted `warmup` round `0`, counted raw rounds alternate `F`
+  (`A1 A1 B1 B1 B2 B2 A2 A2`) then `R` (`B2 B2 A2 A2 A1 A1 B1 B1`) on raw counted rounds `1, 3, ...` (zero-based
+  `r = 0, 2, ...`) and `R` then `F` on raw counted rounds `2, 4, ...` (zero-based `r = 1, 3, ...`) over the same four
+  files per set; only the second repeat counts.
+- **Intervals and unchanged `-g` limits:** from counted second runs only, one combined `B/A` comparison per metric is
+  reported to six decimals with two matched 95% intervals: `between-files` (Student-$t$ over the `n` sets, `df = n - 1`)
+  and `between-rounds` (20% trimmed Student-$t$ over the `R` rounds, `df = R - 2k - 1`). Under the unchanged post-M0
+  budget, full `-g` passes on cold single-threaded `sqlite3.c` when the upper end of **both** intervals in **both**
+  wall time and whole-core cycles is **<= 1.10 (`--out-state existing`) and <= 1.11 (`--out-state new`)**.
+- **Plain controls, readback, and 9700X locking:** run plain controls with the plain program in all four arms for both
+  output states (`--out-state existing` and `--out-state new`), each actual 9700X run in its own short
+  `~/buster-fast-bench/exclusive.sh` hold per `AGENTS.md`. Both intervals in both metrics must hold `1.00` and stay
+  within half a point each way; if either control misses `1.00` or exceeds half a point each way, repeat the run with
+  a new unique `--raw` filename (never overwrite prior attempts) and retain all attempts. Run `--pair --both-orders
+  --read-raw FILE` locally on copied samples (not on `benchpress` outside `exclusive.sh`). The `-g` command below is
+  for a build supporting real debug info (`#7191` runs plain-only controls today; `#6915` is held separately with no
+  run).
 
-Under the post-M0 budget, full `-g` passes when the upper end of the 95% interval of `-g` against plain is at most
-**1.10 over an existing object and 1.11 into a new object**, for wall time and whole-core cycles. Identical copies run
-alongside. If their interval misses 1.00 or is wider than half a point each way, the run is repeated.
+```sh
+# -g against plain on a build supporting real debug info (plain-only today for #7191; #6915 held separately with no run).
+# Pass --equalize-stack because -g changes command length (#445); use unique raw names for existing/new and each retry:
+EXCLUSIVE_OWNER=session-id EXCLUSIVE_TITLE="buster #6180 -g existing" EXCLUSIVE_LINK=https://github.com/buster14a/buster/issues/6180 \
+  ~/buster-fast-bench/exclusive.sh \
+  build/wf_bench --cpu 2 --reps 25 --copies 8 --copy-dir /dev/shm --bytes 9507037 --core-cycles --equalize-stack \
+    --out-state existing --raw /dev/shm/g-existing-try1.raw --pair --both-orders -- \
+    A1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B1 build/buster-cc -g -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B2 build/buster-cc -g -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
+
+# Plain control (all four arms plain; run separate holds for existing and new with unique raw names):
+EXCLUSIVE_OWNER=session-id EXCLUSIVE_TITLE="buster #7191 control existing" EXCLUSIVE_LINK=https://github.com/buster14a/buster/issues/7191 \
+  ~/buster-fast-bench/exclusive.sh \
+  build/wf_bench --cpu 2 --reps 25 --copies 8 --copy-dir /dev/shm --bytes 9507037 --core-cycles \
+    --out-state existing --raw /dev/shm/control-existing-try1.raw --pair --both-orders -- \
+    A1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
+
+# Strict raw-file readback and validation — run locally on copied samples (not on benchpress outside exclusive.sh):
+build/wf_bench --pair --both-orders --read-raw /path/to/copied/control-existing-try1.raw --copies 8 --reps 25 --core-cycles --bytes 9507037
+```
 
 **Small units are measured too,** because `sqlite3.c` can't show a fixed cost per object. M0 and M3 compile a batch of
 many small units with `-g`, Lua's and musl's, and report its page faults, its CPU time and its output size, each on its

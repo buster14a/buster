@@ -198,7 +198,7 @@ ForeignCorpusDebug foreign_corpus_debug(const DynamicTestImage* image)
             const bool refers = foreign_corpus_debug_refers(name);
             section->leads = info;
             // Counted first, then kept.
-            for (uint32_t turn = 0; (sized || refers) && turn < 2; turn += 1)
+            for (uint32_t turn = 0; (sized || refers) && turn < 2 && (turn == 0 || section->units != 0); turn += 1)
             {
                 uint64_t count = 0;
                 for (uint64_t at = 0; at < section->size;)
@@ -223,7 +223,10 @@ ForeignCorpusDebug foreign_corpus_debug(const DynamicTestImage* image)
             if (sized)
             {
                 section->taken = BUSTER_ARENA_PUSH_ARRAY(&result.arena, uint8_t, section->unit_count + 1);
-                memset(section->taken, 0, section->taken != 0 ? section->unit_count + 1 : 0);
+                if (section->taken != 0)
+                {
+                    memset(section->taken, 0, section->unit_count + 1);
+                }
             }
         }
     }

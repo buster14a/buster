@@ -2135,7 +2135,10 @@ void foreign_corpus_planted(ForeignCorpus* corpus, String8 file, const char* det
     {
         const uint64_t mark = arena->length;
         char* copy = arena_push(arena, file.length, 64);
-        memcpy(copy, file.pointer, copy != 0 ? file.length : 0);
+        if (copy != 0)
+        {
+            memcpy(copy, file.pointer, file.length);
+        }
         const DynamicTestImage changed = foreign_corpus_image((String8){ .pointer = copy, .length = copy != 0 ? file.length : 0 });
         uint64_t names[2] = { 0 };
         const bool planted = changed.valid && foreign_corpus_plant(&changed, (ForeignCorpusFault)fault, names, arena);
@@ -2304,7 +2307,10 @@ void foreign_corpus_planted_collection(ForeignCorpus* corpus)
             const String8 bytes = links[size + (side == 0 ? cases[c].ours : cases[c].theirs)];
             // A copy of its own, so that ASan sees a read behind it.
             char* copy = malloc(bytes.length);
-            memcpy(copy, bytes.pointer, copy != 0 ? bytes.length : 0);
+            if (copy != 0)
+            {
+                memcpy(copy, bytes.pointer, bytes.length);
+            }
             copies_of[side] = copy;
             images[side] = foreign_corpus_image((String8){ .pointer = copy, .length = copy != 0 ? bytes.length : 0 });
             const ForeignCorpusTable table = foreign_corpus_table(&images[side], ".symtab");

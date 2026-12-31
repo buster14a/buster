@@ -115,6 +115,8 @@ ctest/00204	both	data s14	differs	clang raises the alignment in its own definiti
 values/gnu_field_designator	cc	data s_arr	differs	clang raises the alignment in its own definition only: _Alignof is its members', and that is all clang takes an object of another file to have
 values/const_arith	both	data arith_empties	differs	an object without a size takes a byte here, so that its address is its own
 values/const_arith	both	data arith_empty_rows	differs	an object without a size takes a byte here, so that its address is its own
+values/const_values	opt	cv_scopes	differs	the checker takes g for the constant fixed: both hold 90, and the statics of a function have no symbols here. The code reads g
+values/const_values	opt	cv_shared_copy_first	differs	own and copy are static pointers with one address that nothing changes: clang reads copy for both
 values/elvis_wide	cc	int_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
 values/elvis_wide	cc	s_s_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
 values/elvis_wide	cc	s_u_memory	order	undefined: only if out[i] overlaps an operand by a part, and both are aligned to their 16 bytes
@@ -128,6 +130,8 @@ values/init_range_gnu	both	-	refused	clang refuses GNU C that ours take
 values/init_str_reuse	both	sr_check_nuls_and_rows	differs	three strings of zeros stand together in ours, and the checker takes the second for the longer first
 values/line_sat	both	-	refused	clang refuses a #line number that ours take
 values/literal_init	cc	data none	differs	an array of no elements has no byte: clang gives it one, and the byte here is the next object's
+values/literal_place	opt	returned	differs	the call of itself at its end is a loop in ours
+values/literal_place	opt	scalars	differs	ks and s hold one address, and the statics of a function have no symbols here, so the checker takes ks for the constant s. The code reads ks
 values/narrow_call_callee	both	nc_kr_arg	differs	an old-style _Bool parameter is an int that is 0 or 1, which the checker doesn't know
 values/open_array_gnu	both	-	refused	clang refuses GNU C that ours take
 values/open_string	both	-	refused	clang refuses GNU C that ours take

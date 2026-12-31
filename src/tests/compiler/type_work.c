@@ -85,6 +85,10 @@ static bool wf_type_work_levels(char* text, WfTypeWorkCompile compile, const cha
         { "overloaded calls", "(int)sizeof(ov(", "))", BUSTER_WF_BESIDE, true, false },
         { "overloaded calls in parentheses", "(int)sizeof((ov)(", "))", BUSTER_WF_BESIDE, false, false },
         { "overloaded calls that run", "ov(", ")", BUSTER_WF_BESIDE, true, false },
+        { "lists that nobody reads", "(int)sizeof((int[]){ 1, (int)(", ") })", BUSTER_WF_BESIDE, false, false },
+        { "statements that nobody reads", "(int)sizeof(({ if (1) { int k = (int)(", "); (void)k; } 1; }))", BUSTER_WF_BESIDE, true, false },
+        { "values without a place", "(int)sizeof((int[1]){ 1, (int)(", ") })", BUSTER_WF_BESIDE, true, false },
+        { "what __builtin_choose_expr leaves out", "(int)sizeof(__builtin_choose_expr(1, 2, (int)(", ")))", BUSTER_WF_BESIDE, false, false },
     };
     static const uint32_t besides[] = { 0u, 1u, 7u, 70u };
     bool ok = true;
@@ -281,16 +285,178 @@ static bool wf_type_work_reasons(char* text, WfTypeWorkCompile compile)
     return ok;
 }
 
+// The places of definitions (wf_note_place_cold) take no row from the prototypes, whose table has BUSTER_WF_MAX_FN_SIGS of them, and the index by
+// name reads each place once, however many blocks ask, and also when the names have none. Arrays have no places: the names of a body that is read
+// late have the meanings from where it stands.
+static bool wf_type_work_definitions(char* text, WfTypeWorkCompile compile)
+{
+    static const struct
+    {
+        const char* name;
+        const char* form;
+        uint32_t count;
+        uint32_t prototypes; // in front
+        uint32_t places;
+        uint32_t rows;
+        bool asks;
+    } cases[] = {
+        { "names without a place", "int x%1$u; static inline int f%1$u(void) { extern int x%1$u; return x%1$u; } int g%1$u(void) { return f%1$u(); }\n", 2000u, 0u, 0u, 0u, true },
+        { "counted arrays", "static inline int f%1$u(void) { extern int x%1$u[2]; return x%1$u[1]; } int x%1$u[] = { 1, 2 }; int g%1$u(void) { return f%1$u(); }\n", 1000u, 0u, 0u, 0u, true },
+        { "functions", "static inline int f%1$u(void) { int x%1$u(int); return x%1$u(1); } int x%1$u(int a) { return a; } int y%1$u() { return 1; } int g%1$u(void) { return f%1$u() + y%1$u(); }\n", 1000u, 0u, 1000u, 0u, true },
+        { "twice as many functions", "static inline int f%1$u(void) { int x%1$u(int); return x%1$u(1); } int x%1$u(int a) { return a; } int y%1$u() { return 1; } int g%1$u(void) { return f%1$u() + y%1$u(); }\n", 2000u, 0u, 2000u, 0u, true },
+        { "16 functions", "static inline int f%1$u(void) { int x%1$u(int); return x%1$u(1); } int x%1$u(int a) { return a; } int y%1$u() { return 1; } int g%1$u(void) { return f%1$u() + y%1$u(); }\n", 16u, 0u, 16u, 0u, false },
+        { "17 functions", "static inline int f%1$u(void) { int x%1$u(int); return x%1$u(1); } int x%1$u(int a) { return a; } int y%1$u() { return 1; } int g%1$u(void) { return f%1$u() + y%1$u(); }\n", 17u, 0u, 17u, 0u, true },
+        { "16,383 empty lists", "int f%u() { return 1; }\n", 16383u, 0u, 16383u, 0u, false },
+        { "16,384 empty lists", "int f%u() { return 1; }\n", 16384u, 0u, 16384u, 0u, false },
+        { "16,385 empty lists", "int f%u() { return 1; }\n", 16385u, 0u, 16385u, 0u, false },
+        { "empty lists behind 16,000 prototypes", "int f%u() { return 1; }\n", 16385u, 16000u, 16385u, 16000u, false },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        const WfEngine* eng = NULL;
+        char part[256];
+        size_t at = 0u;
+        bool right = true;
+        for (uint32_t n = 0u; n < cases[i].prototypes; n += 1u)
+        {
+            (void)snprintf(part, sizeof(part), "int p%u(int);\n", n);
+            right = right && wf_type_work_put(text, &at, part);
+        }
+        for (uint32_t n = 0u; n < cases[i].count; n += 1u)
+        {
+            (void)snprintf(part, sizeof(part), cases[i].form, n);
+            right = right && wf_type_work_put(text, &at, part);
+        }
+        right = right && compile(text, at, &eng);
+        const uint32_t indexed = eng != NULL ? eng->places_indexed : 0u;
+        const uint32_t places = eng != NULL ? eng->place_count : 0u;
+        const uint32_t rows = eng != NULL ? eng->lazy_proto_count : 0u;
+        if (!right || places != cases[i].places || rows != cases[i].rows || indexed != (cases[i].asks ? places : 0u))
+        {
+            fprintf(stderr, "FAIL: %s: %s, %u places, %u of them indexed, %u rows for prototypes\n", cases[i].name, right ? "compiled" : "refused", places, indexed, rows);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// Declarations that name N things again: whether the scope has them already takes a walk back to the scope's start, which the next declarator of the same
+// declaration doesn't repeat. So twice as many names take twice as many steps. The merge queue's fuzzer ran out of time in such a list.
+static bool wf_type_work_scopes(char* text, WfTypeWorkCompile compile)
+{
+    static const struct
+    {
+        const char* name;
+        const char* first; // of each half, with the names' numbers
+        const char* next;
+        const char* half; // between the halves, or NULL for one alone
+    } cases[] = {
+        { "a typedef", "typedef int T", ", T", NULL },
+        { "an object", "extern int a", ", a", NULL },
+        { "a function", "int a(int (*)(void))", ", a(int (*)(void))", NULL },
+        { "names of an outer block", "int x%u", ", x%u", "; { " },
+        { "arrays of an outer block", "int x%u[(2)]", ", x%u[(2)]", "; { " },
+        { "enumerators of an outer block", "enum { x%u", ", x%u", " }; { " },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        uint32_t steps[2] = { 0u, 0u };
+        bool right = true;
+        for (uint32_t k = 0u; k < 2u && right; k += 1u)
+        {
+            const WfEngine* eng = NULL;
+            char part[64];
+            size_t at = 0u;
+            right = wf_type_work_put(text, &at, "void f(void) { ");
+            for (uint32_t half = 0u; half < (cases[i].half != NULL ? 2u : 1u); half += 1u)
+            {
+                right = right && (half == 0u || wf_type_work_put(text, &at, cases[i].half));
+                for (uint32_t n = 0u; n < 500u << k; n += 1u)
+                {
+                    (void)snprintf(part, sizeof(part), n == 0u ? cases[i].first : cases[i].next, n);
+                    right = right && wf_type_work_put(text, &at, part);
+                }
+            }
+            right = right && wf_type_work_put(text, &at, cases[i].half == NULL ? "; }\n" : cases[i].half[1] == '}' ? " }; } }\n" : "; } }\n") && compile(text, at, &eng);
+            steps[k] = eng != NULL ? eng->jumps.scope_steps : 0u;
+        }
+        if (!right || steps[0] < 500u || steps[1] > 2u * steps[0] + 16u)
+        {
+            fprintf(stderr, "FAIL: %s declared again: %s, %u steps for 500 names and %u for 1,000\n", cases[i].name, right ? "compiled" : "refused", steps[0], steps[1]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// Statements inside one another, with and without braces, in an operand that isn't evaluated: none is looked at twice for the end of the one around it, so
+// twice the levels take twice as many steps.
+static bool wf_type_work_statements(char* text, WfTypeWorkCompile compile)
+{
+    static const struct
+    {
+        const char* name;
+        const char* open;
+        const char* close;
+    } cases[] = {
+        { "while", "while (a) ", "" },
+        { "for", "for (int i = 0; i < a; i++) ", "" },
+        { "switch", "switch (a) case 1: ", "" },
+        { "if", "if (a) ", "" },
+        { "if with an else each", "if (a) ", " else a = 2;" },
+        { "else if", "if (a) a = 1; else ", "" },
+        { "do", "do ", " while (a);" },
+        { "blocks", "{ int b = a; ", " }" },
+        { "if and blocks", "if (a) { ", " }" },
+        { "while and if", "while (a) if (a) ; else ", "" },
+        { "do and while", "do while (a) ", " while (a);" },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        uint32_t steps[2] = { 0u, 0u };
+        bool right = true;
+        for (uint32_t k = 0u; k < 2u && right; k += 1u)
+        {
+            const WfEngine* eng = NULL;
+            const uint32_t levels = 100u << k; // half of what brace_depth holds
+            size_t at = 0u;
+            right = wf_type_work_put(text, &at, "int f(int a) { return sizeof(({ ");
+            for (uint32_t n = 0u; n < levels; n += 1u)
+            {
+                right = right && wf_type_work_put(text, &at, cases[i].open);
+            }
+            right = right && wf_type_work_put(text, &at, "a = 1;");
+            for (uint32_t n = 0u; n < levels; n += 1u)
+            {
+                right = right && wf_type_work_put(text, &at, cases[i].close);
+            }
+            right = right && wf_type_work_put(text, &at, " 1; })); }\n") && compile(text, at, &eng);
+            steps[k] = eng != NULL ? eng->jumps.stmt_steps : 0u;
+        }
+        if (!right || steps[0] < 100u || steps[1] > 2u * steps[0] + 16u)
+        {
+            fprintf(stderr, "FAIL: %s inside itself where nobody evaluates it: %s, %u steps for 100 levels and %u for 200\n", cases[i].name, right ? "compiled" : "refused", steps[0], steps[1]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 static bool wf_test_type_work(WfTypeWorkCompile compile)
 {
     char* const text = (char*)malloc(BUSTER_WF_TYPE_WORK_TEXT);
     const bool ok = text != NULL && wf_type_work_levels(text, compile, "3", false) && wf_type_work_levels(text, compile, "nowhere", true) &&
-                    wf_type_work_calls(text, compile) && wf_type_work_wide(text, compile) && wf_type_work_reasons(text, compile) && wf_type_work_places(text, compile);
+                    wf_type_work_calls(text, compile) && wf_type_work_wide(text, compile) && wf_type_work_reasons(text, compile) && wf_type_work_places(text, compile) &&
+                    wf_type_work_definitions(text, compile) && wf_type_work_scopes(text, compile) &&
+                    wf_type_work_statements(text, compile);
     free(text);
     if (ok)
     {
-        printf("wf_test_type_work: PASS (each level of nested operands and calls costs the same, also past the first room of the log, and bodies that wait have "
-               "answers of their own)\n");
+        printf("wf_test_type_work: PASS (each level of nested operands and calls costs the same, also past the first room of the log, bodies that wait have "
+               "answers of their own, and the places of definitions are read once)\n");
     }
     return ok;
 }
