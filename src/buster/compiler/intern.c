@@ -249,7 +249,48 @@ static inline uint8_t wf_word_kind(uint32_t id)
 
 static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
 {
-    return (uint8_t)(wf_ident_kinds[eng->pp_strict_ansi][id < BUSTER_WF_IDENT_KINDS ? id : 0u] + WF_TOK_IDENT);
+    uint8_t result = (uint8_t)(wf_ident_kinds[eng->pp_strict_ansi][id < BUSTER_WF_IDENT_KINDS ? id : 0u] + WF_TOK_IDENT);
+    if (BUSTER_UNLIKELY(id > BUSTER_WF_KW_COUNT && result == WF_TOK_IDENT && wf_c23_keywords_enabled(eng)))
+    {
+        const uint32_t len = eng->ident_str_len[id];
+        if (len == 4u)
+        {
+            const uint8_t* const name = wf_ident_ptr(eng, id);
+            if (memcmp(name, "bool", 4u) == 0)
+            {
+                result = WF_TOK_KW_BOOL;
+            }
+            else if (memcmp(name, "true", 4u) == 0)
+            {
+                result = WF_TOK_KW_TRUE;
+            }
+        }
+        else if (len == 5u && memcmp(wf_ident_ptr(eng, id), "false", 5u) == 0)
+        {
+            result = WF_TOK_KW_FALSE;
+        }
+        else if (len == 7u)
+        {
+            const uint8_t* const name = wf_ident_ptr(eng, id);
+            if (memcmp(name, "alignas", 7u) == 0)
+            {
+                result = WF_TOK_KW_ALIGNAS;
+            }
+            else if (memcmp(name, "alignof", 7u) == 0)
+            {
+                result = WF_TOK_KW_ALIGNOF;
+            }
+        }
+        else if (len == 12u && memcmp(wf_ident_ptr(eng, id), "thread_local", 12u) == 0)
+        {
+            result = WF_TOK_KW_THREAD_LOCAL;
+        }
+        else if (len == 13u && memcmp(wf_ident_ptr(eng, id), "static_assert", 13u) == 0)
+        {
+            result = WF_TOK_KW_STATIC_ASSERT;
+        }
+    }
+    return result;
 }
 #endif
 
@@ -2270,6 +2311,12 @@ static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint3
             }
             *out_val = 0;
             result = true;
+#if !BUSTER_WF_CXX
+            if (BUSTER_UNLIKELY(wf_c23_keywords_enabled(eng) && name_len == 4u && memcmp(name, "true", 4u) == 0))
+            {
+                *out_val = 1;
+            }
+#endif
         }
         else
         {
@@ -2285,6 +2332,11 @@ static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint3
                 result = true;
 #if BUSTER_WF_CXX
                 result = !(name_len <= BUSTER_CXX_IF_WORD_BYTES && cxx_text_if_word(eng, name, name_len) != 0u);
+#else
+                if (BUSTER_UNLIKELY(wf_c23_keywords_enabled(eng) && name_len == 4u && memcmp(name, "true", 4u) == 0))
+                {
+                    *out_val = 1;
+                }
 #endif
             }
             else
@@ -2496,7 +2548,7 @@ static inline __attribute__((always_inline)) uint32_t wf_define_intern_impl(
                 wf_note_named(eng, hash);
                 eng->ident_str_len[new_id] = (uint16_t)nlen;
                 WfT1Entry* const dst = &setp->w[ins_w];
-                const uint64_t tk = tag_now ? (uint64_t)WF_TOK_MACRO_IDENT : (uint64_t)WF_TOK_IDENT;
+                const uint64_t tk = tag_now ? (uint64_t)WF_TOK_MACRO_IDENT : (uint64_t)wf_kw_kind_for_eng(eng, new_id);
                 const uint64_t dk = (uint64_t)new_id | (tk << 32) | ((uint64_t)nlen << 40) | gen_hi;
                 _mm256_store_si256((__m256i*)dst, _mm256_insert_epi64(vk, (long long)dk, 3));
                 eng->t1_used += 1u;

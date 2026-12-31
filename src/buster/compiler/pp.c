@@ -1015,6 +1015,26 @@ static inline uint8_t wf_pp_base_kind_for_eng(const WfEngine* eng, uint32_t id)
     return wf_kw_kind_for_eng(eng, id);
 }
 
+#if !BUSTER_WF_CXX
+static inline bool wf_pp_c23_kw_is_macro(const WfEngine* eng)
+{
+    bool result = false;
+    if (BUSTER_UNLIKELY(eng->c23_kw_ids[0] != 0u))
+    {
+        const uint64_t* const bits = eng->is_macro_bits;
+        for (uint32_t i = 0u; i < BUSTER_WF_C23_KW_COUNT; i += 1u)
+        {
+            const uint32_t id = eng->c23_kw_ids[i];
+            if (id != 0u && ((bits[id >> 6] >> (id & 63u)) & 1u) != 0u)
+            {
+                result = true;
+            }
+        }
+    }
+    return result;
+}
+#endif
+
 BUSTER_WF_COLD
 static void wf_pp_evict_ident_caches_cold(WfEngine* eng, uint32_t id)
 {
@@ -6078,7 +6098,8 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
 #else
                 const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
                 const bool kw_mac = (((mac_bits[0] & ~UINT64_C(1)) | (mac_bits[1] & kw1_mask)) != 0u) ||
-                                    (((mac_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u);
+                                    (((mac_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u) ||
+                                    wf_pp_c23_kw_is_macro(eng);
 #endif
                 const uint32_t inv_soff = fr->inv_src_off;
                 const uint32_t body_i_start = fr->cur_body_i;
@@ -8347,7 +8368,8 @@ static __attribute__((noinline)) void wf_pp_read_body(WfEngine* eng, WfPpBody* r
     const __m512i iota = _mm512_load_si512((const void*)wf_iota64);
     const __m512i one8 = _mm512_set1_epi8(1);
     const uint64_t typeof_key = wf_load_key8_src((const uint8_t*)"typeof\0", 8u);
-    const bool special_names = eng->pp_has_line_macros;
+    // A keyword can be shadowed while the body is stored, then exposed again by #undef.
+    const bool special_names = eng->pp_has_line_macros || wf_c23_keywords_enabled(eng);
     const uint32_t first = r->tw;
     const uint32_t cap = eng->pp_tok_cap; // the pool's arrays have 64 more places
     uint32_t p = 0u;
@@ -15579,6 +15601,11 @@ static inline __attribute__((always_inline)) int64_t wf_pp_eval_if_stacks(WfEngi
             {
                 v.v = 1;
             }
+#else
+            else if (k == WF_TOK_KW_TRUE)
+            {
+                v.v = 1;
+            }
 #endif
             else if (k == WF_TOK_PP_NUMBER)
             {
@@ -16542,6 +16569,18 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
         const bool is_mac = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
         const uint32_t mid = is_mac ? wf_mid_of(eng, id) : 0u;
         WfIfxTok zero = wf_ifx_num(0, false);
+#if !BUSTER_WF_CXX
+        if (BUSTER_UNLIKELY(wf_c23_keywords_enabled(eng)))
+        {
+            const bool is_true = by_name ? (t.u.s.len == 4u && memcmp(name, "true", 4u) == 0)
+                                         : (id != 0u && id <= eng->ident_count && eng->ident_str_len[id] == 4u &&
+                                            memcmp(wf_ident_ptr(eng, id), "true", 4u) == 0);
+            if (is_true)
+            {
+                zero.u.val = 1;
+            }
+        }
+#endif
         if (mid == 0u)
         {
             // Not a macro: 0, unless defined some other way (a builtin name), which the general evaluator decides.
@@ -16817,8 +16856,10 @@ static bool wf_pp_if_id_is_operand(WfEngine* eng, uint32_t id)
         const bool single = m->mac_kind == WF_MAC_SINGLE;
         const bool integer = single ? m->single_kind == WF_TOK_INT || m->single_kind == WF_TOK_INT64
                                     : m->mac_kind != WF_MAC_FUNC && (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u;
+        more = macro && single &&
+               (m->single_kind == WF_TOK_IDENT || (m->single_kind >= WF_TOK_KW_FIRST && m->single_kind <= WF_TOK_KW_LAST)) &&
+               m->single_data != id;
         ok = macro ? integer : (!wf_pp_id_is_defined(eng, id) && id != eng->defined_ident_id);
-        more = macro && single && m->single_kind == WF_TOK_IDENT && m->single_data != id;
         id = m->single_data;
     }
     return ok;
@@ -23315,8 +23356,8 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
     }
     else if (BUSTER_UNLIKELY(mid == 0u))
     {
-        const uint8_t sk = WF_TOK_IDENT;
         const uint32_t sd = st->src_d[in_i];
+        const uint8_t sk = wf_pp_base_kind_for_eng(eng, sd);
         if (BUSTER_LIKELY(out_n < st->out_cap))
         {
             st->out_k[out_n] = sk;
@@ -23339,7 +23380,8 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
 #else
         const uint64_t kw1_mask = (UINT64_C(1) << (BUSTER_WF_KW_COUNT - 63u)) - 1u;
         const bool kw_mac = (((eng->is_macro_bits[0] & ~UINT64_C(1)) | (eng->is_macro_bits[1] & kw1_mask)) != 0u) ||
-                            (((eng->is_macro_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u);
+                            (((eng->is_macro_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u) ||
+                            wf_pp_c23_kw_is_macro(eng);
 #endif
         _Alignas(64) uint8_t first[BUSTER_WF_SOA_BUFFER_BYTES];
         WfSoaCtx ctx;
@@ -24888,6 +24930,30 @@ static void wf_pp_materialize_all_lazy_cold(WfEngine* eng)
     }
 }
 
+#if !BUSTER_WF_CXX
+static const char* const wf_c23_kw_names[BUSTER_WF_C23_KW_COUNT] = {
+    "bool",
+    "true",
+    "false",
+    "alignas",
+    "alignof",
+    "thread_local",
+    "static_assert",
+};
+
+BUSTER_WF_COLD
+static void wf_pp_seed_c23_keywords_cold(WfEngine* eng)
+{
+    for (uint32_t i = 0u; i < BUSTER_WF_C23_KW_COUNT; i += 1u)
+    {
+        const char* const name = wf_c23_kw_names[i];
+        eng->c23_kw_ids[i] = wf_pp_intern_raw(eng, (const uint8_t*)name, (uint32_t)strlen(name));
+        const uint32_t id = eng->c23_kw_ids[i];
+        wf_pp_update_ident_caches(eng, id, wf_kw_kind_for_eng(eng, id));
+    }
+}
+#endif
+
 BUSTER_WF_COLD
 static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
 {
@@ -24923,6 +24989,9 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
         else if (c_std == WF_C_STD_23)
         {
             wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 202311L");
+#if !BUSTER_WF_CXX
+            wf_pp_seed_c23_keywords_cold(eng);
+#endif
         }
         if (eng->pp_strict_ansi)
         {

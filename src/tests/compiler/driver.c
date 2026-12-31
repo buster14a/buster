@@ -396,6 +396,206 @@ static bool wf_test_line_cache_order(void)
     return ok;
 }
 
+// C23 keywords across lazy, eager (>16 KiB), warm-reset snapshot, persistent batch (including first-seen #define
+// of 9..24B C23 keywords and shared header #if true invalidation), and cross-mode isolation (#6764).
+static bool wf_test_c23_keywords_isolation(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_c23_kw_iso_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char hdr_path[PATH_MAX];
+        char u_def_path[PATH_MAX];
+        char u_c23_path[PATH_MAX];
+        char u_ov_path[PATH_MAX];
+        char u_c17_path[PATH_MAX];
+        char u_big_path[PATH_MAX];
+        char inc_flag[PATH_MAX];
+        snprintf(hdr_path, sizeof(hdr_path), "%s/shared.h", dir);
+        snprintf(u_def_path, sizeof(u_def_path), "%s/u_def.c", dir);
+        snprintf(u_c23_path, sizeof(u_c23_path), "%s/u_c23.c", dir);
+        snprintf(u_ov_path, sizeof(u_ov_path), "%s/u_ov.c", dir);
+        snprintf(u_c17_path, sizeof(u_c17_path), "%s/u_c17.c", dir);
+        snprintf(u_big_path, sizeof(u_big_path), "%s/u_big.c", dir);
+        snprintf(inc_flag, sizeof(inc_flag), "-I%s", dir);
+        static const char hdr_src[] =
+            "#if true\n"
+            "#define WF_H_TRUE 10\n"
+            "#else\n"
+            "#define WF_H_TRUE 20\n"
+            "#endif\n";
+        static const char u_def_src[] =
+            "#define thread_local 3\n"
+            "#define static_assert 4\n"
+            "enum { WF_KW_CODE = thread_local + static_assert };\n"
+            "int f_def(void) { return WF_KW_CODE; }\n";
+        static const char u_c23_src[] =
+            "#include \"shared.h\"\n"
+            "bool flag = true;\n"
+            "thread_local int counter = 1;\n"
+            "alignas(16) int aligned = 2;\n"
+            "static_assert(alignof(int) >= 1);\n"
+            "enum {\n"
+            "    WF_KW_CODE = WF_H_TRUE * 100 + _Generic(true, bool: 1, default: 0) * 10 + (int)sizeof(true)\n"
+            "};\n"
+            "int f_c23(void) { return (flag != false) + counter + aligned + WF_KW_CODE; }\n";
+        static const char u_ov_src[] =
+            "#define true 0\n"
+            "#include \"shared.h\"\n"
+            "enum { WF_KW_CODE = WF_H_TRUE * 10 + true };\n"
+            "int f_ov(void) { return WF_KW_CODE; }\n";
+        static const char u_c17_src[] =
+            "#include \"shared.h\"\n"
+            "typedef int bool;\n"
+            "static int true(int false) { return false + 1; }\n"
+            "enum { WF_KW_CODE = WF_H_TRUE };\n"
+            "int f_c17(void) {\n"
+            "    bool alignas = 1;\n"
+            "    int alignof = 2;\n"
+            "    int thread_local = 3;\n"
+            "    int static_assert = 4;\n"
+            "    return true(alignas) + alignof + thread_local + static_assert + WF_KW_CODE;\n"
+            "}\n";
+        FILE* const f_hdr = fopen(hdr_path, "wb");
+        FILE* const f_def = fopen(u_def_path, "wb");
+        FILE* const f_c23 = fopen(u_c23_path, "wb");
+        FILE* const f_ov = fopen(u_ov_path, "wb");
+        FILE* const f_c17 = fopen(u_c17_path, "wb");
+        FILE* const f_big = fopen(u_big_path, "wb");
+        bool wrote = f_hdr != NULL && f_def != NULL && f_c23 != NULL && f_ov != NULL && f_c17 != NULL && f_big != NULL;
+        if (wrote)
+        {
+            wrote = fwrite(hdr_src, 1u, sizeof(hdr_src) - 1u, f_hdr) == sizeof(hdr_src) - 1u &&
+                    fwrite(u_def_src, 1u, sizeof(u_def_src) - 1u, f_def) == sizeof(u_def_src) - 1u &&
+                    fwrite(u_c23_src, 1u, sizeof(u_c23_src) - 1u, f_c23) == sizeof(u_c23_src) - 1u &&
+                    fwrite(u_ov_src, 1u, sizeof(u_ov_src) - 1u, f_ov) == sizeof(u_ov_src) - 1u &&
+                    fwrite(u_c17_src, 1u, sizeof(u_c17_src) - 1u, f_c17) == sizeof(u_c17_src) - 1u;
+            if (wrote)
+            {
+                wrote = fputs("/*", f_big) >= 0;
+                for (uint32_t k = 0u; wrote && k < 18000u; k += 1u)
+                {
+                    wrote = fputc(' ', f_big) != EOF;
+                }
+                wrote = wrote && fputs("*/\n", f_big) >= 0 &&
+                        fwrite(u_c23_src, 1u, sizeof(u_c23_src) - 1u, f_big) == sizeof(u_c23_src) - 1u;
+            }
+        }
+        if (f_hdr != NULL)
+        {
+            fclose(f_hdr);
+        }
+        if (f_def != NULL)
+        {
+            fclose(f_def);
+        }
+        if (f_c23 != NULL)
+        {
+            fclose(f_c23);
+        }
+        if (f_ov != NULL)
+        {
+            fclose(f_ov);
+        }
+        if (f_c17 != NULL)
+        {
+            fclose(f_c17);
+        }
+        if (f_big != NULL)
+        {
+            fclose(f_big);
+        }
+        if (wrote && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            // Phase 1: Single small C23 unit (lazy mode 1), then warm-reset snapshot (mode 2), then eager (>16 KiB, mode 0).
+            ok = true;
+            typedef struct KwIsoStep KwIsoStep;
+            struct KwIsoStep
+            {
+                const char* std_flag;
+                const char* path;
+                bool batch_on;
+                bool batch_path;
+                int want;
+            };
+            const KwIsoStep steps[] = {
+                { "-std=c23", u_c23_path, false, false, 1011 },
+                { "-std=c23", u_c23_path, false, false, 1011 },
+                { "-std=c23", u_big_path, false, false, 1011 },
+                { "-std=c17", u_c17_path, false, false, 20 },
+                { "-std=gnu23", u_c23_path, false, false, 1011 },
+                { "-std=c90", u_c17_path, false, false, 20 },
+                { "-std=c23", u_def_path, true, false, 7 },
+                { "-std=c23", u_c23_path, true, false, 1011 },
+                { "-std=c23", u_ov_path, true, false, 200 },
+                { "-std=c23", u_c23_path, true, true, 1011 },
+                { "-std=c17", u_c17_path, true, true, 20 },
+                { "-std=c23", u_c23_path, true, true, 1011 },
+            };
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                eng.batch_mode = steps[s].batch_on;
+                WfCli cli;
+                memset(&cli, 0, sizeof(cli));
+                cli.tool = "buster-wf";
+                char* av[5];
+                av[0] = "buster-wf";
+                av[1] = "-c";
+                av[2] = inc_flag;
+                av[3] = (char*)steps[s].std_flag;
+                av[4] = (char*)steps[s].path;
+                for (int ai = 1; ai < 5; ai += 1)
+                {
+                    wf_cli_take(&cli, 5, av, &ai);
+                }
+                wf_cli_apply(&cli, &eng);
+                if (s != 0u)
+                {
+                    wf_engine_reset_warm(&eng);
+                }
+                eng.dm_items = false;
+                eng.dm_full = true;
+                const bool built = steps[s].batch_path
+                                       ? wf_compile_unit(&eng, steps[s].path, false)
+                                       : (wf_read_source_into_slab(&eng, steps[s].path) && wf_compile_memory(&eng, false));
+                int got = -1;
+                if (built)
+                {
+                    for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                    {
+                        if (eng.ident_str_len[id] == 10u && memcmp(wf_ident_ptr(&eng, id), "WF_KW_CODE", 10u) == 0)
+                        {
+                            got = (int)wf_val_disp(eng.binds[id]);
+                            break;
+                        }
+                    }
+                }
+                if (!built || got != steps[s].want)
+                {
+                    fprintf(stderr, "FAIL: wf_test_c23_keywords_isolation step %u (%s %s): built=%d got=%d want=%d reason=%s\n",
+                            s, steps[s].std_flag, steps[s].path, (int)built, got, steps[s].want,
+                            eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                    ok = false;
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_c23_keywords_isolation: PASS (%u lazy/eager/snap/batch/cross-mode steps)\n",
+                       (unsigned)(sizeof(steps) / sizeof(steps[0])));
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(hdr_path);
+        (void)unlink(u_def_path);
+        (void)unlink(u_c23_path);
+        (void)unlink(u_ov_path);
+        (void)unlink(u_c17_path);
+        (void)unlink(u_big_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 // Verify unity T1M heap growth (wf_t1_grow_cold): exceed initial t1_grow_limit with distinct 15 B identifiers (#5371).
 static bool wf_test_unity_t1m_grow(void)
 {
@@ -4709,6 +4909,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_c23_keywords_isolation())
                                             {
                                                 result = 1;
                                                 done = true;

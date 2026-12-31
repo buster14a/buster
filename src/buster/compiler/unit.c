@@ -883,6 +883,9 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
                 snap->date_ident_id = eng->date_ident_id;
                 snap->time_ident_id = eng->time_ident_id;
                 snap->base_file_ident_id = eng->base_file_ident_id;
+#if !BUSTER_WF_CXX
+                memcpy(snap->c23_kw_ids, eng->c23_kw_ids, sizeof(eng->c23_kw_ids));
+#endif
                 snap->has_macros = eng->has_macros;
                 snap->has_defines = eng->has_defines;
 
@@ -1732,6 +1735,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->date_ident_id = snap->date_ident_id;
         eng->time_ident_id = snap->time_ident_id;
         eng->base_file_ident_id = snap->base_file_ident_id;
+#if !BUSTER_WF_CXX
+        memcpy(eng->c23_kw_ids, snap->c23_kw_ids, sizeof(eng->c23_kw_ids));
+#endif
         eng->has_macros = snap->has_macros;
         eng->has_defines = snap->has_defines;
         eng->struct_count = 1u;
@@ -1774,6 +1780,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->date_ident_id = 0u;
         eng->time_ident_id = 0u;
         eng->base_file_ident_id = 0u;
+#if !BUSTER_WF_CXX
+        memset(eng->c23_kw_ids, 0, sizeof(eng->c23_kw_ids));
+#endif
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
         wf_restore_baked_base_cold(eng);
 #else
@@ -5130,7 +5139,8 @@ static void wf_census_call_args_cold(WfEngine* eng, const uint32_t* arg_s, const
             else if (ae == as + 1u)
             {
                 const uint8_t k = kinds[as];
-                if (k == WF_TOK_INT || k == WF_TOK_CHAR || k == WF_TOK_INT64 || k == WF_TOK_FLOAT)
+                if (k == WF_TOK_INT || k == WF_TOK_CHAR || k == WF_TOK_INT64 || k == WF_TOK_FLOAT ||
+                    k == WF_TOK_KW_TRUE || k == WF_TOK_KW_FALSE)
                 {
                     form = WF_CFORM_IMM;
                 }

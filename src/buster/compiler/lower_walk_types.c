@@ -503,7 +503,7 @@ static WfExprInfo wf_type_rare_atom_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t
     const bool call = kinds[p + 1u] == WF_TOK_LPAREN;
     WfExprInfo x = wf_type_int_value();
     *p_io = p + 1u;
-    if (k == WF_TOK_CHAR || k == WF_TOK_INT64 || k == WF_TOK_FLOAT)
+    if (k == WF_TOK_CHAR || k == WF_TOK_INT64 || k == WF_TOK_FLOAT || k == WF_TOK_KW_TRUE || k == WF_TOK_KW_FALSE)
     {
         x = wf_expr_number_cold(eng, k, data);
     }

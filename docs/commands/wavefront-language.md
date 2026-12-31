@@ -57,6 +57,14 @@ words to tell whether two types match.
   included; `types.c` computes 186 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The `batch`
   suite's `rows`, `bodies`, `neighbours`, `siblings` and `links` hold the tables' life, and `wf_sema` the rules.
 
+
+## C23 keywords (#6764)
+
+In ISO C23 and GNU23, `bool`, `true`, `false`, `alignas`, `alignof`, `thread_local` and `static_assert` are keywords.
+Earlier editions treat them as identifiers. The underscore spellings remain available. Both Boolean constants
+have type `_Bool`. The constant `false` can stand for a null pointer. In `#if`, unexpanded `true` and `false`
+have values one and zero. Switching editions between translation units also switches the cached keyword set.
+
 ## Specifiers (#6202)
 
 `compiler/lower_specifiers.c` reads what stands in front of a declarator or in a type name: `static const unsigned long int`,

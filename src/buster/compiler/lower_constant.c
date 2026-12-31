@@ -2333,7 +2333,7 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
     const uint8_t k = eng->tile->kind[p];
     const uint32_t id = eng->tile->data[p];
     const WfCeBuiltinRow* row = NULL;
-    if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_LAST)
+    if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_BUILTIN_SIGNBITL)
     {
         row = wf_ce_keyword_builtin(k);
     }
@@ -2554,6 +2554,11 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
         x.c = wf_const_integer((int32_t)datas[p], wf_type_int(WF_RANK_INT, false));
         c->p += 1u;
     }
+    else if (k == WF_TOK_KW_TRUE || k == WF_TOK_KW_FALSE)
+    {
+        x.c = wf_const_integer(k == WF_TOK_KW_TRUE ? 1 : 0, wf_type_of_word(wf_ty_bool()));
+        c->p += 1u;
+    }
     else if (k == WF_TOK_INT64)
     {
         x.c = wf_const_literal_integer(eng, datas[p]);
@@ -2611,7 +2616,7 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
     {
         x = wf_ce_string_cold(eng, c);
     }
-    else if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_LAST && call)
+    else if (k >= WF_TOK_KW_BUILTIN_VA_START && k <= WF_TOK_KW_BUILTIN_SIGNBITL && call)
     {
         c->p = wf_group_end(kinds, p + 1u, c->limit);
         x = wf_ce_opaque_cold(eng, p, c->p, WF_REASON_CALL);
@@ -3656,7 +3661,9 @@ BUSTER_WF_COLD
 static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* out)
 {
     const uint8_t first = c->p < c->limit ? eng->tile->kind[c->p] : (uint8_t)WF_TOK_EOF;
-    const bool number = first == WF_TOK_INT || first == WF_TOK_INT64 || first == WF_TOK_CHAR || first == WF_TOK_MINUS || first == WF_TOK_BITNOT;
+    const bool number = first == WF_TOK_INT || first == WF_TOK_INT64 || first == WF_TOK_CHAR ||
+                        first == WF_TOK_KW_TRUE || first == WF_TOK_KW_FALSE ||
+                        first == WF_TOK_MINUS || first == WF_TOK_BITNOT;
     const bool integer = (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u && !wf_ty_is_ldouble(ty);
     bool taken = false;
     if (integer && (number || first == WF_TOK_LPAREN || first == WF_TOK_IDENT))

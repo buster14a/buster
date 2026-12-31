@@ -203,6 +203,8 @@ static const uint8_t wf_pair_left[128] __attribute__((aligned(64))) = {
     [WF_TOK_KW_FLOAT] = BUSTER_WF_PAIR_LN(PLAIN),
     [WF_TOK_KW_DOUBLE] = BUSTER_WF_PAIR_LN(DOUBLE),
     [WF_TOK_KW_INT128] = BUSTER_WF_PAIR_LN(CHAR),
+    [WF_TOK_KW_TRUE] = BUSTER_WF_PAIR_LN(CONSTANT),
+    [WF_TOK_KW_FALSE] = BUSTER_WF_PAIR_LN(CONSTANT),
 };
 
 // A right class's low three bits, and its top two where a left class's bits end.
@@ -272,7 +274,9 @@ static const uint8_t wf_pair_right[128] __attribute__((aligned(64))) = {
     [WF_TOK_KW_INT128] = BUSTER_WF_PAIR_R(CHAR),
     [WF_TOK_KW_COMPLEX ... WF_TOK_KW_ALIGNAS] = BUSTER_WF_PAIR_R(WORD),
     [WF_TOK_KW_TYPEOF] = BUSTER_WF_PAIR_R(PLAIN),
-    [WF_TOK_KW_BUILTIN_VA_START ... WF_TOK_KW_BUILTIN_BSWAP64] = BUSTER_WF_PAIR_R(OPERAND),
+    [WF_TOK_KW_TRUE] = BUSTER_WF_PAIR_R(VALUE),
+    [WF_TOK_KW_FALSE] = BUSTER_WF_PAIR_R(VALUE),
+    [WF_TOK_KW_BUILTIN_VA_START ... WF_TOK_KW_BUILTIN_BSWAP16] = BUSTER_WF_PAIR_R(OPERAND),
 };
 
 // The tokens which the next one never follows: bit j for vk's token j and vn's, vn being the 64 tokens one past vk's.
