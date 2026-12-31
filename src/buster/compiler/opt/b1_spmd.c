@@ -55,11 +55,99 @@ static bool wf_spmd_ident(const uint8_t* k, uint32_t i)
            prev != WF_TOK_KW_STRUCT && prev != WF_TOK_KW_UNION && prev != WF_TOK_KW_ENUM && !wf_spmd_label(k, i);
 }
 
-// The ordinary reader checks these operands for type errors. Their
-// assignments and calls do not execute in the region.
-static bool wf_spmd_unevaluated(const uint8_t* k, uint32_t i, uint32_t end)
+// End token (exclusive) of an unevaluated sizeof/_Alignof operand starting at I, or I if K[I] is not one.
+// The ordinary reader checks these operands for type errors; their assignments and calls do not execute.
+static uint32_t wf_spmd_unevaluated_end(const uint8_t* k, uint32_t i, uint32_t end)
 {
-    return (k[i] == WF_TOK_KW_SIZEOF || k[i] == WF_TOK_KW_ALIGNOF) && i + 1u < end && k[i + 1u] == WF_TOK_LPAREN;
+    uint32_t p = i;
+    if (k[i] == WF_TOK_KW_ALIGNOF && i + 1u < end && k[i + 1u] == WF_TOK_LPAREN)
+    {
+        p = wf_group_end(k, i + 1u, end);
+    }
+    else if (k[i] == WF_TOK_KW_SIZEOF && i + 1u < end)
+    {
+        p = i + 1u;
+        bool need_primary = true;
+        bool allow_postfix = true;
+        while (need_primary && p < end)
+        {
+            const uint8_t t = k[p];
+            if (t == WF_TOK_LPAREN)
+            {
+                const uint32_t after = wf_group_end(k, p, end);
+                if (after < end && k[after] == WF_TOK_LBRACE)
+                {
+                    p = wf_group_end(k, after, end);
+                }
+                else
+                {
+                    p = after;
+                    allow_postfix = p < end && (k[p] == WF_TOK_LPAREN || k[p] == WF_TOK_LBRACKET ||
+                                                k[p] == WF_TOK_DOT || k[p] == WF_TOK_ARROW ||
+                                                k[p] == WF_TOK_INC || k[p] == WF_TOK_DEC);
+                }
+                need_primary = false;
+            }
+            else if (t == WF_TOK_KW_SIZEOF || t == WF_TOK_KW_ALIGNOF)
+            {
+                if (t == WF_TOK_KW_ALIGNOF && p + 1u < end && k[p + 1u] == WF_TOK_LPAREN)
+                {
+                    p = wf_group_end(k, p + 1u, end);
+                    need_primary = false;
+                    allow_postfix = false;
+                }
+                else
+                {
+                    p += 1u;
+                }
+            }
+            else if (t == WF_TOK_KW_GENERIC && p + 1u < end && k[p + 1u] == WF_TOK_LPAREN)
+            {
+                p = wf_group_end(k, p + 1u, end);
+                need_primary = false;
+            }
+            else if (t == WF_TOK_PLUS || t == WF_TOK_MINUS || t == WF_TOK_LNOT || t == WF_TOK_BITNOT ||
+                     t == WF_TOK_STAR || t == WF_TOK_AMP || t == WF_TOK_INC || t == WF_TOK_DEC ||
+                     t == WF_TOK_KW_EXTENSION || t == WF_TOK_KW_REAL || t == WF_TOK_KW_IMAG)
+            {
+                p += 1u;
+            }
+            else if (t == WF_TOK_STR)
+            {
+                while (p < end && k[p] == WF_TOK_STR)
+                {
+                    p += 1u;
+                }
+                need_primary = false;
+            }
+            else
+            {
+                p += 1u;
+                need_primary = false;
+            }
+        }
+        while (allow_postfix && p < end)
+        {
+            const uint8_t t = k[p];
+            if (t == WF_TOK_LPAREN || t == WF_TOK_LBRACKET)
+            {
+                p = wf_group_end(k, p, end);
+            }
+            else if ((t == WF_TOK_DOT || t == WF_TOK_ARROW) && p + 1u < end)
+            {
+                p += 2u;
+            }
+            else if (t == WF_TOK_INC || t == WF_TOK_DEC)
+            {
+                p += 1u;
+            }
+            else
+            {
+                break;
+            }
+        }
+    }
+    return p;
 }
 
 // Qualifiers on a pointer's target, including ones hidden behind typedefs,
@@ -463,9 +551,10 @@ static void wf_spmd_header(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t init, uint3
     const bool up = (k[cmp] <= WF_TOK_LE) == left;
     for (uint32_t i = left ? cmp + 1u : first; i < (left ? end : cmp) && !eng->failed; i += 1u)
     {
-        if (wf_spmd_unevaluated(k, i, left ? end : cmp))
+        const uint32_t uend = wf_spmd_unevaluated_end(k, i, left ? end : cmp);
+        if (uend > i)
         {
-            i = wf_group_end(k, i + 1u, left ? end : cmp) - 1u;
+            i = uend - 1u;
             continue;
         }
         if (wf_spmd_assign(k[i]) || (wf_spmd_ident(k, i) && d[i] == id))
@@ -635,9 +724,10 @@ static void wf_spmd_bound(WfSpmdBody* body, const WfSpmdAccess* dst, int64_t ele
     const uint8_t* const k = eng->tok_kind;
     for (uint32_t i = body->cond_first; i < body->cond_end && !eng->failed; i += 1u)
     {
-        if (wf_spmd_unevaluated(k, i, body->cond_end))
+        const uint32_t uend = wf_spmd_unevaluated_end(k, i, body->cond_end);
+        if (uend > i)
         {
-            i = wf_group_end(k, i + 1u, body->cond_end) - 1u;
+            i = uend - 1u;
         }
         else if (wf_spmd_ident(k, i) && eng->tok_data[i] == dst->id && wf_spmd_base(body, dst->id) == dst->base)
         {
@@ -1058,6 +1148,78 @@ static void wf_spmd_apply(WfSpmdBody* body, uint32_t fi, uint32_t open, bool gua
     }
 }
 
+static uint32_t wf_spmd_comma_decl_head(const WfB1FnCtx* fc, const uint8_t* k, const uint32_t* d, const uint32_t* bindings,
+                                        const WfSpmdLoop* loop, uint32_t comma)
+{
+    uint32_t head = 0u;
+    uint32_t p = comma;
+    uint32_t qdepth = 0u;
+    bool in_ternary = false;
+    while (p > 1u)
+    {
+        p -= 1u;
+        const uint8_t t = k[p];
+        if (t == WF_TOK_RPAREN || t == WF_TOK_RBRACKET || t == WF_TOK_RBRACE)
+        {
+            const uint32_t start = wf_group_start(k, p);
+            if (start >= p)
+            {
+                break;
+            }
+            p = start;
+        }
+        else if (t == WF_TOK_COLON)
+        {
+            if (p > 1u && (k[p - 1u] == WF_TOK_KW_DEFAULT || wf_spmd_label(k, p - 1u)))
+            {
+                head = p + 1u;
+                break;
+            }
+            qdepth += 1u;
+        }
+        else if (t == WF_TOK_QUESTION)
+        {
+            if (qdepth == 0u)
+            {
+                in_ternary = true;
+                break;
+            }
+            qdepth -= 1u;
+        }
+        else if (t == WF_TOK_SEMI || t == WF_TOK_LBRACE || t == WF_TOK_LPAREN)
+        {
+            if (t == WF_TOK_LPAREN && (p < 2u || k[p - 1u] != WF_TOK_KW_FOR))
+            {
+                break;
+            }
+            head = p + 1u;
+            break;
+        }
+    }
+    if (in_ternary || head == 0u || head >= comma)
+    {
+        head = 0u;
+    }
+    else
+    {
+        while (head < comma && (k[head] == WF_TOK_KW_EXTENSION || k[head] == WF_TOK_KW_ATTRIBUTE))
+        {
+            head = k[head] == WF_TOK_KW_ATTRIBUTE && head + 1u < comma && k[head + 1u] == WF_TOK_LPAREN
+                       ? wf_group_end(k, head + 1u, comma)
+                       : head + 1u;
+        }
+        const bool is_decl = head < comma &&
+                             (k[head] == WF_TOK_IDENT && bindings[head] != 0u
+                                  ? loop->storage[bindings[head]] == WF_TOK_KW_TYPEDEF
+                                  : wf_b1d_is_decl_stmt_start(fc, k, d, head, comma));
+        if (!is_decl)
+        {
+            head = 0u;
+        }
+    }
+    return head;
+}
+
 static bool wf_spmd_is_decl_prefix(const WfB1FnCtx* fc, const uint8_t* k, const uint32_t* d, const uint32_t* bindings,
                                    const WfSpmdLoop* loop, uint32_t pos, uint32_t limit)
 {
@@ -1100,19 +1262,7 @@ static bool wf_spmd_is_decl_prefix(const WfB1FnCtx* fc, const uint8_t* k, const 
     }
     if (!decl && k[before] == WF_TOK_COMMA)
     {
-        for (uint32_t p = before; p > 1u && !decl;)
-        {
-            p -= 1u;
-            if (k[p] == WF_TOK_LPAREN || k[p] == WF_TOK_LBRACE || k[p] == WF_TOK_SEMI || k[p] == WF_TOK_COMMA)
-            {
-                break;
-            }
-            if (k[p] == WF_TOK_RPAREN || k[p] == WF_TOK_RBRACKET || k[p] == WF_TOK_RBRACE)
-            {
-                p = wf_group_start(k, p);
-            }
-            decl = bindings[p] == p;
-        }
+        decl = wf_spmd_comma_decl_head(fc, k, d, bindings, loop, before) != 0u;
     }
     return decl;
 }
@@ -1403,25 +1553,23 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
                     }
                 }
             }
-            if (k[before] == WF_TOK_COMMA)
+            if (!decl && k[before] == WF_TOK_COMMA)
             {
-                // Look for the preceding declarator in the same list. A
-                // comma in its initializer belongs to a nested group.
-                for (uint32_t p = before; p > 1u && !decl;)
+                const uint32_t head = wf_spmd_comma_decl_head(fc, k, d, bindings, loop, before);
+                if (head != 0u)
                 {
-                    p -= 1u;
-                    if (k[p] == WF_TOK_LPAREN || k[p] == WF_TOK_LBRACE || k[p] == WF_TOK_SEMI || k[p] == WF_TOK_COMMA)
+                    decl = true;
+                    for (uint32_t p = head; p < before; p += 1u)
                     {
-                        break;
-                    }
-                    if (k[p] == WF_TOK_RPAREN || k[p] == WF_TOK_RBRACKET || k[p] == WF_TOK_RBRACE)
-                    {
-                        p = wf_group_start(k, p);
-                    }
-                    decl = bindings[p] == p;
-                    if (decl)
-                    {
-                        loop->storage[i] = loop->storage[p];
+                        if (k[p] == WF_TOK_KW_TYPEDEF || k[p] == WF_TOK_KW_EXTERN)
+                        {
+                            loop->storage[i] = k[p];
+                            break;
+                        }
+                        if (k[p] != WF_TOK_IDENT && !wf_b1d_is_decl_spec_kw(k[p]))
+                        {
+                            break;
+                        }
                     }
                 }
             }
@@ -1488,9 +1636,10 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
             conditional = arm_end;
         }
         const uint8_t t = k[i];
-        if (wf_spmd_unevaluated(k, i, loop->end))
+        const uint32_t uend = wf_spmd_unevaluated_end(k, i, loop->end);
+        if (uend > i)
         {
-            i = wf_group_end(k, i + 1u, loop->end) - 1u;
+            i = uend - 1u;
         }
         else if (t == WF_TOK_KW_SWITCH || t == WF_TOK_KW_FOR || t == WF_TOK_KW_DO || t == WF_TOK_KW_WHILE || t == WF_TOK_KW_IF)
         {
@@ -1666,9 +1815,10 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
         }
         for (uint32_t i = 1u; i < body_end && !eng->failed; i += 1u)
         {
-            if (wf_spmd_unevaluated(k, i, body_end))
+            const uint32_t uend = wf_spmd_unevaluated_end(k, i, body_end);
+            if (uend > i)
             {
-                i = wf_group_end(k, i + 1u, body_end) - 1u;
+                i = uend - 1u;
             }
             else if (wf_spmd_ident(k, i) && d[i] == c->name)
             {

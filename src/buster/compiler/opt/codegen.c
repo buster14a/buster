@@ -1177,9 +1177,10 @@ static void wf_spmd_calls(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
             }
             const uint8_t* const k = s->tok_kind + fn->tok_off;
             const uint32_t i = path->next++;
-            if (wf_spmd_unevaluated(k, i, path->end))
+            const uint32_t uend = wf_spmd_unevaluated_end(k, i, path->end);
+            if (uend > i)
             {
-                path->next = wf_group_end(k, i + 1u, path->end);
+                path->next = uend;
                 continue;
             }
             const uint32_t id = s->tok_data[fn->data_off + i];
