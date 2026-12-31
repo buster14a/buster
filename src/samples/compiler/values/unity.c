@@ -56,7 +56,7 @@ static inline int un_atomic(_Atomic(int)* a, int b)
 
 static inline int un_local(int x)
 {
-    _Atomic int value = x;
+    UnAtomic value = x;
     return _Generic(&value, UnAtomic*: 7, default: 5000) + value;
 }
 

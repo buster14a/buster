@@ -5018,7 +5018,25 @@ static void wf_vl_deferred_worklist(WfFx* fx)
                            "dw_make:t dw_sum:t dw_rec:t dw_many:t dw_edge:t dw_set:t dw_at:t dw_ptr:t dw_plain:t "
                            "dw_long:t dw_narrow:t dw_dead:- dw_missing:-");
     }
-    // Both the short span and the longer packed body must preserve _Atomic, which shares a kind with auto.
+    // _Atomic and auto share one token kind. Losing the data when a tile ends changes the
+    // type of &value and selects 5000 instead of 7, even though the body still compiles.
+    wf_dr_write(fx, "dw_qualified.c",
+                "#include \"du_a.c\"\n#include \"du_b.c\"\n#include \"du_c.c\"\n"
+                "typedef _Atomic(int) UnAtomic;\n"
+                "static inline int qualified(int x)\n"
+                "{\n"
+                "    _Atomic int value = x;\n"
+                "    auto int plain = x;\n"
+                "    return _Generic(&value, UnAtomic*: 7, default: 5000) + _Generic(&plain, int*: 1, default: 9000) + value;\n"
+                "}\n"
+                "int dw_run(int seed) { return qualified(seed); }\n");
+    wf_vl_differential(fx, "deferred qualifiers", wf_dr_at(fx, "dw_qualified.c"), wf_dr_at(fx, "dw_main.c"), "-std=c17", "-no-pie", "9 4\n");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(fx->out, fx->log, fx->cc, "-c", "-w", "-std=c17", "--tile-target", "16",
+                                        wf_dr_at(fx, "dw_qualified.c"), "-o", wf_dr_at(fx, "dw_tiled/qualified.o")), "deferred qualifiers multi-tile"))
+    {
+        wf_vl_same_object(fx, "deferred qualifiers multi-tile", wf_dr_at(fx, "d_wf.o"), wf_dr_at(fx, "dw_tiled/qualified.o"));
+    }
+    // Check the parenthesized type in both a short span and a longer packed body.
     wf_dr_write(fx, "dw_atomic.c",
                 "#include \"du_a.c\"\n#include \"du_b.c\"\n#include \"du_c.c\"\n"
                 "static inline int short_body(int v) { _Atomic(int) obj = v; return obj += 7; }\n"
