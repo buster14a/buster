@@ -37101,7 +37101,7 @@ static inline __attribute__((always_inline)) bool wf_materialize_plain_proto_col
 }
 
 // The prototype of the function NAME_ID, whose COUNT tokens are these, may name what the body around the call doesn't see, as the type in `int f(T)`: the names behind the body that it mentions are
-// hidden from it (wf_hide_names_behind_cold). Shows those that stand in front of the function, or all if no
+// hidden from it (wf_hide_names_behind). Shows those that stand in front of the function, or all if no
 // held-back body before it has its name, so that it has no row. Lists them in SHOWN, which has room for BUSTER_WF_PROTO_SHOWN, and returns how many.
 #define BUSTER_WF_PROTO_SHOWN 32u
 BUSTER_WF_COLD_OZ
@@ -39857,8 +39857,7 @@ static bool wf_least_late_ids_cold(WfEngine* eng)
 // The names that the file declares behind held-back function HELD, whose identifiers go up to LAST_NAME, are hidden while its body is read: those of them that can stand in it. VIEW is
 // of the body that was read last, and becomes this one's. They are few, where all names behind a body can be thousands. Lists their rows in
 // WfEngine.late_hidden, and returns how many they are.
-BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_hide_names_behind_cold(WfEngine* eng, WfLateView* view, uint32_t held, uint32_t last_name)
+static inline __attribute__((always_inline)) uint32_t wf_hide_names_behind(WfEngine* eng, WfLateView* view, uint32_t held, uint32_t last_name)
 {
     const uint32_t count = eng->late_name_count;
     const uint32_t* const ids = eng->late_ids;
@@ -39868,18 +39867,20 @@ static uint32_t wf_hide_names_behind_cold(WfEngine* eng, WfLateView* view, uint3
     const uint32_t sees = held << BUSTER_WF_LATE_FNS_BITS | ((1u << BUSTER_WF_LATE_FNS_BITS) - 1u);
     const __m512i seen = _mm512_set1_epi32((int)sees);
     uint32_t row = view->sorted ? view->row : 0u;
-    while (row != 0u && eng->late_behind[row - 1u] > sees)
+    uint32_t front;
+    do
     {
         const uint32_t from = row > 16u ? row - 16u : 0u;
-        const uint32_t front = _mm512_mask_cmple_epu32_mask(wf_first_rows(row - from), _mm512_loadu_si512((const void*)(eng->late_behind + from)), seen);
+        front = _mm512_mask_cmple_epu32_mask(wf_first_rows(row - from), _mm512_loadu_si512((const void*)(eng->late_behind + from)), seen);
         row = from + (32u - _lzcnt_u32(front));
-    }
-    uint32_t in_front = 16u;
-    for (; row < count && in_front == 16u; row += in_front)
+    } while (BUSTER_UNLIKELY(front == 0u && row != 0u));
+    uint32_t in_front;
+    do
     {
         const __mmask16 later = _mm512_cmpgt_epu32_mask(_mm512_loadu_si512((const void*)(eng->late_behind + row)), seen);
         in_front = (uint32_t)__builtin_ctz((uint32_t)later | 0x10000u);
-    }
+        row += in_front;
+    } while (BUSTER_UNLIKELY(in_front == 16u && row < count));
     row = row < count ? row : count;
     view->row = row;
     const __m512i last = _mm512_set1_epi32((int)last_name);
@@ -39887,7 +39888,8 @@ static uint32_t wf_hide_names_behind_cold(WfEngine* eng, WfLateView* view, uint3
     for (uint32_t first = row / 64u; first < blocks; first += 16u)
     {
         const __mmask16 has = _mm512_mask_cmple_epu32_mask(wf_first_rows(blocks - first), _mm512_loadu_si512((const void*)(eng->late_least + first)), last);
-        for (uint32_t some = has; some != 0u; some &= some - 1u)
+        // Two of three bodies hide a name, and most of those one of the block that they stand in: that is read without asking.
+        for (uint32_t some = has | (first == row / 64u ? 1u : 0u); some != 0u; some &= some - 1u)
         {
             const uint32_t from = (first + (uint32_t)__builtin_ctz(some)) * 64u;
             const uint64_t a = _mm512_cmple_epu32_mask(_mm512_loadu_si512((const void*)(ids + from)), last);
@@ -39916,8 +39918,7 @@ static uint32_t wf_hide_names_behind_cold(WfEngine* eng, WfLateView* view, uint3
 }
 
 // Shows the HIDDEN names of WfEngine.late_hidden again, from the last to the first: a name that has two rows had its meaning in the first.
-BUSTER_WF_PRESERVE_COLD
-static void wf_show_names_behind_cold(WfEngine* eng, uint32_t hidden)
+static inline __attribute__((always_inline)) void wf_show_names_behind(WfEngine* eng, uint32_t hidden)
 {
     for (uint32_t i = hidden; i != 0u; i -= 1u)
     {
@@ -39993,7 +39994,7 @@ static void wf_emit_one_deferred_inline_cold(
     {
         wf_names_move_cold(eng, names_pos, di + 1u);
     }
-    const uint32_t hidden = wf_hide_names_behind_cold(eng, late_view, di, d->last_name);
+    const uint32_t hidden = eng->late_name_count != 0u ? wf_hide_names_behind(eng, late_view, di, d->last_name) : 0u;
     if (!in_tile && (far_store ? (d->tok_count > bpos ? d->tok_count : bpos) : bpos + d->tok_count) > BUSTER_WF_TILE_MAX - 64u)
     {
         wf_fail_cold(eng, "deferred inline function exceeds tile capacity");
@@ -40152,7 +40153,7 @@ static void wf_emit_one_deferred_inline_cold(
         eng->pragma_visibility = unit_vis;
         eng->fn_is_variadic = false;
     }
-    wf_show_names_behind_cold(eng, hidden);
+    wf_show_names_behind(eng, hidden);
 }
 
 // The kept functions by name: a bit for each identifier that is one's, how many such bits stand before each word of them, and the functions in the
