@@ -37187,12 +37187,14 @@ static void wf_materialize_any_proto_cold(WfEngine* eng, uint32_t name_id, uint3
 #endif
                 const WfFailure was = wf_failure_now(eng);
                 const bool stays = eng->fail_stays;
-                // `int (T)` has a type T or declares T, so what the calling body hides is shown before such a list is read. Any other list without its types fails.
+                // `int (T)` has a type T or declares T, so what the calling body hides is shown before such a list is read, as one with attributes in
+                // front of the name. Any other list without its types fails.
                 const bool hides = eng->late_name_count != 0u;
                 bool groups = false;
                 for (uint32_t t = base + 1u; hides && t < rp_pos; t += 1u)
                 {
-                    groups |= lt->kind[t] == WF_TOK_IDENT && lt->kind[t - 1u] == WF_TOK_LPAREN && eng->binds[lt->data[t]] == 0u;
+                    const bool hidden_name = lt->kind[t] == WF_TOK_IDENT && eng->binds[lt->data[t]] == 0u;
+                    groups |= lt->kind[t - 1u] == WF_TOK_LPAREN && (hidden_name || lt->kind[t] == WF_TOK_KW_ATTRIBUTE);
                 }
                 uint32_t shown[BUSTER_WF_PROTO_SHOWN];
                 uint32_t n = groups ? wf_show_proto_names_cold(eng, name_id, lt->kind + base, lt->data + base, lp->tok_len, shown) : 0u;
