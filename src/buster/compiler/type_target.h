@@ -26,7 +26,12 @@
 // The format of `long double`, a WfRealFormat.
 #define BUSTER_WF_TARGET_LONG_DOUBLE WF_REAL_F80
 #endif
+// Native widths (bytes) for ABI integer modes on x86-64: machine word, pointer and stack-unwinder word are 8 bytes.
+// On x86-64 Linux (LP64) they map to `long` / `unsigned long` by the underlying typedef's signedness; on x86-64
+// Windows (LLP64) `long` is 4 bytes while these remain 8 bytes (`long long` / `unsigned long long`).
+#define BUSTER_WF_TARGET_WORD_BYTES 8u
 #define BUSTER_WF_TARGET_POINTER_BYTES 8u
+#define BUSTER_WF_TARGET_UNWIND_WORD_BYTES 8u
 #define BUSTER_WF_TARGET_CHAR_UNSIGNED 0u
 
 // x86-64 System V DWARF register numbers and address size for .eh_frame and debug info (#6568, #6265).

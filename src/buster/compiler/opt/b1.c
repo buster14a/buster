@@ -570,6 +570,11 @@ static inline uint8_t wf_b1_v_kind(WfB1Val v)
 {
     return (uint8_t)(v.meta & 0x0Fu);
 }
+// Whether V is what lies somewhere, an object nearly always.
+static bool wf_b1_has_place(WfB1Val v)
+{
+    return wf_b1_v_kind(v) >= WF_B1_V_VAR && wf_b1_v_kind(v) <= WF_B1_V_BF_VAR;
+}
 static inline uint16_t wf_b1_v_mfl(WfB1Val v)
 {
     return (uint16_t)(v.meta & 0xF0u);
@@ -5852,19 +5857,22 @@ static inline bool wf_b1_cast_invalid(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
     return BUSTER_UNLIKELY(odd) && wf_b1_ok(fc) && wf_b1_cast_invalid_cold(fc, v, dst);
 }
 
-// Whether V is the integer constant 0, folded or not.
-static bool wf_b1_v_is_zero(const WfB1FnCtx* fc, WfB1Val v)
+// Whether a 0 of the statement that is being read may be no constant expression.
+static bool wf_b1_no_constant(const WfB1FnCtx* fc)
 {
-    uint64_t bits = 1u;
-    return wf_b1_v_kind(v) == WF_B1_V_IMM_I ? v.u == 0u : wf_b1_v_kind(v) == WF_B1_V_SSA && wf_b1_const_int(fc->ssa, wf_b1_v_id(v), &bits) && bits == 0u;
+    const WfB1SinkCtx* const sink = (const WfB1SinkCtx*)fc->eng->opt->b1_sink;
+    return sink != NULL && sink->expr_next_p <= sink->no_constant_to; // no expression has ended behind that statement
 }
 
+// Whether V is the integer constant 0 for sure. One that was folded, as `2 * n` for a variable n known to be 0, may be no constant expression, and
+// then -O0's reader tells.
 BUSTER_WF_COLD
 static bool wf_b1_convert_invalid_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst, bool argument)
 {
     const uint32_t own = wf_b1_v_kind(v) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, v) : v.wf_ty;
     const uint32_t src = wf_ty_decay_array(fc->eng, own); // most that come here are arrays for a pointer to their elements
-    const bool zero = wf_b1_v_is_zero(fc, v);
+    const bool zero = wf_b1_v_kind(v) == WF_B1_V_IMM_I && v.u == 0u;
+    fc->unread = fc->unread || (zero && wf_b1_no_constant(fc) && (dst & BUSTER_WF_TY_PTR_MASK) != 0u); // -O0's reader knows whether it is this one
     return wf_convert_may_fail(dst, src) && (argument ? wf_convert_arg_type_invalid_cold(fc->eng, dst, src, zero) : wf_convert_invalid_cold(fc->eng, dst, src, zero));
 }
 
@@ -5985,18 +5993,18 @@ static bool wf_b1_fp_imm_truth(const WfB1FnCtx* fc, WfB1Val v, bool* holds)
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1_convert_to_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
+static uint32_t wf_b1_convert_to_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst, bool argument)
 {
     const bool may = wf_convert_differs(dst, v.wf_ty) || wf_b1_v_kind(v) == WF_B1_V_FN_SYM;
-    (void)(may && fc->refused == WF_B1_OK && wf_b1_convert_invalid_cold(fc, v, dst, false));
+    (void)(may && fc->refused == WF_B1_OK && wf_b1_convert_invalid_cold(fc, v, dst, argument));
     return wf_b1_materialize_as(fc, v, dst);
 }
 
-// V as a value of type DST, which an object gets without a cast: a conversion that C doesn't have fails the unit.
-static inline __attribute__((always_inline)) uint32_t wf_b1_convert_to(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
+// V as a value of type DST, which an object, or a parameter if ARGUMENT, gets without a cast: a conversion that C doesn't have fails the unit.
+static inline __attribute__((always_inline)) uint32_t wf_b1_convert_to(WfB1FnCtx* fc, WfB1Val v, uint32_t dst, bool argument)
 {
     const uint8_t kind = wf_b1_v_kind(v);
-    return BUSTER_LIKELY(v.wf_ty == dst && kind != WF_B1_V_IMM_I && kind != WF_B1_V_FN_SYM) ? wf_b1_materialize_rval(fc, v) : wf_b1_convert_to_cold(fc, v, dst);
+    return BUSTER_LIKELY(v.wf_ty == dst && kind != WF_B1_V_IMM_I && kind != WF_B1_V_FN_SYM) ? wf_b1_materialize_rval(fc, v) : wf_b1_convert_to_cold(fc, v, dst, argument);
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -6410,6 +6418,7 @@ static WfB1Val wf_b1_store_to_lval(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs)
                     ssa->draft_aux[dc0 + 1u] = (WfOptInstAux){ 0u, 0u, 0u };
                     ssa->draft_count = dc0 + 2u;
                     rv = dc0 + 1u;
+                    fc->unread |= wf_b1_no_constant(fc) && (rhs.wf_ty & BUSTER_WF_TY_PTR_MASK) == 0u; // as in wf_b1_convert_invalid_cold
                 }
             }
             if (BUSTER_LIKELY(rv != BUSTER_WF_IR_VAL_NONE))
@@ -6786,6 +6795,10 @@ static WfB1Val wf_b1_emit_incdec(WfB1FnCtx* fc, WfB1Val lhs, bool is_inc, bool i
         const uint8_t lk = wf_b1_v_kind(lhs);
         const uint16_t lmfl = wf_b1_v_access(lhs);
         const WfTypeCode lcode = wf_b1_v_code(lhs);
+        if (BUSTER_UNLIKELY(wf_place_is_whole(lhs.wf_ty)))
+        {
+            wf_place_check_whole_cold(fc->eng, lhs.wf_ty, true);
+        }
         WfB1Val stable_lhs = lhs;
         if (lk == WF_B1_V_ADDR || lk == WF_B1_V_SYM)
         {
@@ -7436,6 +7449,7 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uint32_t field_id)
 {
     WfB1Val res = wf_b1_v_none();
+    fc->eng->place_mark |= !is_arrow && wf_b1_v_kind(base) == WF_B1_V_SSA ? BUSTER_WF_PLACE_ODD : 0u; // `f().x`
     base = wf_b1_plain_pointer(fc->eng, base);
     uint32_t bty = wf_ty_strip_bitfield(base.wf_ty);
     if (BUSTER_UNLIKELY(is_arrow && (bty & BUSTER_WF_TY_ARRAY) != 0u))
@@ -7529,7 +7543,7 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
         const WfMemberCache* const mc1 =
             eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> eng->member_l1_shift);
         // The entry can be another field's, whose number is one of this unit or 0, so its code can be read, and isn't used.
-        const WfTypeCode f_code = wf_field_code(&eng->struct_fields[mc1->field_idx]);
+        const WfTypeCode f_code = wf_field_code(&eng->struct_fields[wf_member_cache_field(mc1)]);
         // Nothing volatile, neither the field nor on the way to it, and no type with a row, which an atomic pointer's has.
         const uint32_t own = is_arrow ? BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_VOLATILE << 1u : BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_VOLATILE;
         const uint32_t odd = fc->opt->struct_from[sid] | (wf_b1_v_code(base) & own) | (f_code & (BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_VOLATILE)) |
@@ -7647,7 +7661,8 @@ static uint32_t wf_b1_decode_str_to_rodata(WfB1FnCtx* fc, const uint8_t* kinds, 
 {
     WfEngine* const eng = fc->eng;
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
-    const uint32_t width = wf_str_adj_width(eng, *pos_io, limit);
+    const uint32_t start = *pos_io;
+    const uint32_t width = wf_str_adj_width(eng, start, limit);
     const size_t mark = fc->ssa->scratch.used;
     // An element takes at least one byte of the source.
     size_t cap = 64u;
@@ -7671,6 +7686,10 @@ static uint32_t wf_b1_decode_str_to_rodata(WfB1FnCtx* fc, const uint8_t* kinds, 
         if (sym_id == BUSTER_WF_IR_SYM_NONE)
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's string literals");
+        }
+        else
+        {
+            wf_const_string_is_at(eng, start, BUSTER_WF_CE_SYM_IR | sym_id, 0u);
         }
         if (out_len != NULL)
         {
@@ -7880,10 +7899,12 @@ static WfB1Val wf_b1_transparent_union_cold(WfB1FnCtx* fc, WfB1Val av, uint32_t 
     }
     else if (!wf_ty_is_complex(eng, pty))
     {
-        const uint32_t member = wf_transparent_member_cold(eng, pty, aty, wf_b1_v_kind(av) == WF_B1_V_IMM_I && av.u == 0u);
+        const bool zero = wf_b1_v_kind(av) == WF_B1_V_IMM_I && av.u == 0u;
+        fc->unread = fc->unread || (zero && wf_b1_no_constant(fc)); // as in wf_b1_convert_invalid_cold
+        const uint32_t member = wf_transparent_member_cold(eng, pty, aty, zero);
         if (member == UINT32_MAX)
         {
-            wf_b1_invalid(eng, "an argument's type is incompatible with its structure, union or vector parameter");
+            wf_b1_invalid(eng, BUSTER_WF_ARG_TYPE_ERROR);
         }
         else if (wf_b1_wfty_is_agg_val(eng, member))
         {
@@ -8046,7 +8067,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i)
                                                         : wf_param_word_type(fc->eng, fc->eng->fn_sig_ext_words[plain - 1u + i]);
                     const bool scalar = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT;
-                    (void)(!is_direct && wf_b1_convert_arg_invalid(fc, av, pty)); // -O0 doesn't look at a direct call's either (#6492)
+                    (void)wf_b1_convert_arg_invalid(fc, av, pty);
                     if (BUSTER_UNLIKELY(!scalar && wf_ty_is_complex(fc->eng, pty) && wf_b1_is_void(aty)))
                     {
                         (void)wf_cast_invalid_cold(fc->eng, aty, wf_ty_scalar(2u, false));
@@ -8063,6 +8084,10 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     else
                     {
+                        if (BUSTER_UNLIKELY(wf_ty_is_incomplete(fc->eng, pty)))
+                        {
+                            wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_CALL);
+                        }
                         aid = wf_b1_materialize_rval(fc, av);
                         passed_ty = wf_ty_is_vector(fc->eng, pty) ? pty : passed_ty;
                     }

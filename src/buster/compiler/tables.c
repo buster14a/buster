@@ -43,7 +43,7 @@
     X(HDR, hdr_cap, hdr_cache_count, hdr_ang_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_HDR_CACHE) \
     X(LINK_LOG, link_log_cap, link_log_count, link_log_count, 0u, 0u, 1u, 0u, BUSTER_WF_LINK_LOG_CAP) \
     X(CONST_OBJECT, const_object_cap, const_object_count, const_object_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_CONST_OBJECTS) \
-    X(FN_SIG_EXT, fn_sig_ext_cap, fn_sig_ext_used, fn_sig_ext_used, 0u, 0u, 1u, 0u, BUSTER_WF_FN_SIG_EXT_CAP) \
+    X(FN_SIG_EXT, fn_sig_ext_cap, fn_sig_ext_used, fn_sig_ext_used, 0u, 8u, 1u, 0u, BUSTER_WF_FN_SIG_EXT_CAP) \
     X(HIDDEN_NAME, hidden_name_cap, hidden_name_count, hidden_name_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_HIDDEN) \
     X(HIDDEN_TAG, hidden_tag_cap, hidden_tag_count, hidden_tag_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_HIDDEN) \
     X(INL_DEF, inl_def_cap, inl_def_count, inl_def_count, 0u, 0u, 2u, 16384u, 65536u) \

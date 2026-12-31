@@ -7356,10 +7356,14 @@ static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lane
                     fprintf(stderr, "buster-ld: cannot bind/listen on %s: %s\n", socket_path, strerror(errno));
                 }
                 close(lfd);
-                unlinkat(start, socket_path, 0);
                 if (start >= 0)
                 {
+                    unlinkat(start, socket_path, 0);
                     close(start);
+                }
+                else if (socket_path[0] == '/')
+                {
+                    unlink(socket_path);
                 }
             }
         }
