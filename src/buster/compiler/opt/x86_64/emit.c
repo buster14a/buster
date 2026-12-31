@@ -3469,7 +3469,25 @@ static uint32_t wf_ke_param_ops(const WfOptPhysMop* m, uint32_t count)
     return end;
 }
 
-// Check the last two body ops after allocation. JE and JNE read only ZF. A folded load in the arithmetic is
+// A do-while can put its test in a block of its own. Only look through a fallthrough from the block just
+// emitted, with no other way into the test and no edge moves between it and the result.
+static const WfOptPhysMop* wf_ke_fallthrough_result(const WfEmit* e, uint32_t previous)
+{
+    const WfOptBlock* const blk = &e->fn->blocks[e->cur_bb];
+    const WfOptPhysMop* result = NULL;
+    if (blk->pred_count == 1u && e->fn->preds[blk->pred_off] == previous && (blk->flags & BUSTER_WF_BB_ADDR_TAKEN) == 0u)
+    {
+        const uint32_t count = e->b2->bb_pmop_cnt[previous];
+        const WfOptPhysMop* const m = e->b2->pmops + e->b2->bb_pmop_off[previous];
+        if (count >= 2u && m[count - 1u].op == WF_MOP2_JMP && wf_ke_edge_count(e, e->fn->blocks[previous].succ_off) == 0u)
+        {
+            result = &m[count - 2u];
+        }
+    }
+    return result;
+}
+
+// Check the adjacent body ops after allocation. JE and JNE read only ZF. A folded load in the arithmetic is
 // fine, but a memory operand in the test is a separate read, even if its base is the same register.
 static bool wf_ke_redundant_test(const WfOptPhysMop* result, const WfOptPhysMop* test, uint8_t cc)
 {
@@ -3506,6 +3524,7 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b, uint32_t fir
     const WfOptBlock* const blk = &fn->blocks[b];
     const WfOptPhysMop* const m = e->b2->pmops + e->b2->bb_pmop_off[b];
     const uint32_t count = e->b2->bb_pmop_cnt[b];
+    const uint32_t previous = e->cur_bb;
     e->cur_bb = b;
     wf_ke_place(e, b);
     // K-RA makes edge moves only for the target's phis.
@@ -3525,9 +3544,13 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b, uint32_t fir
     const WfOptPhysMop last = count > first ? m[count - 1u] : (WfOptPhysMop){ .op = WF_MOP2_NOP };
     const bool branches = last.op == WF_MOP2_JMP || last.op == WF_MOP2_JCC || last.op == WF_MOP2_JMP_TABLE;
     uint32_t body = count - first - (branches ? 1u : 0u);
-    if (last.op == WF_MOP2_JCC && body >= 2u && wf_ke_redundant_test(&m[count - 3u], &m[count - 2u], wf_b2_unpack_cc(last.cc_scale)))
+    if (last.op == WF_MOP2_JCC && body != 0u)
     {
-        body -= 1u;
+        const WfOptPhysMop* const result = body >= 2u ? &m[count - 3u] : wf_ke_fallthrough_result(e, previous);
+        if (result != NULL && wf_ke_redundant_test(result, &m[count - 2u], wf_b2_unpack_cc(last.cc_scale)))
+        {
+            body -= 1u;
+        }
     }
     if (body != 0u)
     {
@@ -4065,6 +4088,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         wf_ke_prologue(&e);
         const uint32_t param_ops = wf_ke_param_ops(params, b2->bb_pmop_cnt[entry]);
         wf_ke_params(&e, params, param_ops, &e.places);
+        e.cur_bb = UINT32_MAX;
         for (uint32_t ri = 0u; ri < b2->rpo_count && e.refused == NULL; ri += 1u)
         {
             e.next_label = ri + 1u < b2->rpo_count ? b2->layout[ri + 1u] : UINT32_MAX;

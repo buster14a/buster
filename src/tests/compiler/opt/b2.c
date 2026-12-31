@@ -2676,6 +2676,39 @@ static bool b2_emit_zero_branch(WfOptPhysMop last, WfOptPhysMop test, uint8_t cc
     return ok;
 }
 
+// A countdown and its test in consecutive blocks. A second entry or a copy into eax breaks the proof.
+static bool b2_emit_zero_fallthrough(uint32_t preds, uint32_t flags, uint32_t moves, bool reuse)
+{
+    const uint8_t none = BUSTER_WF_B2_REG_NONE;
+    WfOptPhysMop input[] = {
+        wf_ke_mop(WF_MOP2_SUB_RR, 4u, 0u, 0u, 1u),
+        { .op = WF_MOP2_JMP, .disp = 1 },
+        wf_ke_mop(WF_MOP2_TEST_RR, 4u, none, 0u, 0u),
+        { .op = WF_MOP2_JCC, .cc_scale = BUSTER_WF_EMIT_CC_NE },
+    };
+    WfOptBlock blocks[] = {
+        { .succ_count = 1u },
+        { .pred_count = preds, .flags = flags, .phi_count = moves, .succ_off = 1u, .succ_count = 2u },
+        { .succ_off = 3u, .succ_count = preds - 1u },
+    };
+    uint32_t pred[] = { 0u, 2u }, succ[] = { 1u, 0u, 2u, 1u };
+    const WfOptFunc fn = { .blocks = blocks, .preds = pred, .succs = succ };
+    uint32_t off[] = { 0u, 2u }, count[] = { 2u, 2u }, labels[2];
+    WfOptPhysMop move = wf_ke_mop(WF_MOP2_MOV_RR, 4u, 0u, 2u, none);
+    uint32_t edge_off = 0u, edge_count[] = { moves, 0u, 0u };
+    const WfOptB2FuncOut b2 = { .pmops = input, .bb_pmop_off = off, .bb_pmop_cnt = count, .edge_mops = &move,
+                                .edge_mop_count = moves, .edge_mop_off = &edge_off, .edge_mop_cnt = edge_count };
+    WfOptEmitOut out = { .label_op = labels };
+    WfOptPhysMop ops[8];
+    WfEmit e = { .fn = &fn, .b2 = &b2, .out = &out, .ops = ops, .op_cap = 8u, .next_label = 1u };
+    wf_ke_block(&e, NULL, 0u, 0u);
+    e.next_label = 2u;
+    wf_ke_block(&e, NULL, 1u, 0u);
+    const uint32_t j = (reuse ? 1u : 2u) + moves;
+    return e.refused == NULL && e.op_count == j + 1u && labels[1] == 1u + moves && ops[0].op == WF_MOP2_SUB_RR &&
+           (moves == 0u || ops[1].op == WF_MOP2_MOV_RR) && (reuse || ops[j - 1u].op == WF_MOP2_TEST_RR) && ops[j].op == WF_MOP2_JCC;
+}
+
 static bool b2_run_zero_branches(void)
 {
     const uint8_t eq = BUSTER_WF_EMIT_CC_E, ne = BUSTER_WF_EMIT_CC_NE, none = BUSTER_WF_B2_REG_NONE;
@@ -2683,7 +2716,9 @@ static bool b2_run_zero_branches(void)
     const WfOptPhysMop test = wf_ke_mop(WF_MOP2_TEST_RR, 4u, none, 0u, 0u);
     WfOptPhysMop cmp = wf_ke_mop(WF_MOP2_CMP_RI, 4u, none, 0u, none);
     cmp.flags = BUSTER_WF_PMOP_F_HAS_IMM;
-    bool ok = b2_emit_zero_branch(add, test, eq, true) && b2_emit_zero_branch(add, cmp, ne, true) &&
+    bool ok = b2_emit_zero_fallthrough(1u, 0u, 0u, true) && b2_emit_zero_fallthrough(2u, 0u, 0u, false) &&
+              b2_emit_zero_fallthrough(1u, BUSTER_WF_BB_ADDR_TAKEN, 0u, false) && b2_emit_zero_fallthrough(1u, 0u, 1u, false) &&
+              b2_emit_zero_branch(add, test, eq, true) && b2_emit_zero_branch(add, cmp, ne, true) &&
               b2_emit_zero_branch(wf_ke_mop(WF_MOP2_SUB_RR, 4u, 0u, 0u, 1u), test, ne, true) &&
               b2_emit_zero_branch(wf_ke_mop(WF_MOP2_AND_RR, 4u, 0u, 0u, 1u), test, eq, true) &&
               b2_emit_zero_branch(wf_ke_mop(WF_MOP2_OR_RR, 4u, 0u, 0u, 1u), test, ne, true) &&
