@@ -91,6 +91,9 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
         "shared_counter: every iteration", "shared_counter: every iteration",
         "unknown: call without a definition", "recursive call", "recursive call",
         "volatile", "volatile",
+        "floor: call without a definition", "plain: call without a definition",
+        "floor: call without a definition", "floor: call without a definition",
+        "floor: call without a definition",
     };
     for (uint32_t i = 0u; ok && i < BUSTER_WF_FX_COUNT(effects); i += 1u)
     {

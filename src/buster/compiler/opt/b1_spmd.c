@@ -394,19 +394,68 @@ static bool wf_spmd_reads_update(const uint8_t* k, WfSpmdUse use, uint32_t body)
 // effect, and a call in the bound must be safe to evaluate only once.
 static bool wf_spmd_known_call(const WfB1ModuleCtx* mc, uint32_t id)
 {
-    const WfEngine* const eng = mc->eng;
+    WfEngine* const eng = mc->eng;
     const uint32_t attrs = id < eng->opt->ident_meta_cap ? eng->opt->ident_meta[id].attr_flags : 0u;
     bool ok = (attrs & BUSTER_WF_LINK_SIDE_EFFECT_FREE) != 0u;
     const bool in_unit = id < mc->ident_cap && mc->ident_to_fn_desc[id] != 0u;
-    if (!ok && !in_unit)
+    if (!ok && !in_unit && id != 0u && id <= eng->ident_count)
     {
-        static const char* const names[] = {
-            "sqrt", "sqrtf", "fabs", "fabsf", "floor", "floorf", "ceil", "ceilf",
-            "trunc", "truncf", "rint", "rintf", "fma", "fmaf", "copysign", "copysignf"
-        };
-        for (uint32_t i = 0u; i < sizeof(names) / sizeof(names[0]) && !ok; i += 1u)
+        typedef struct WfSpmdMathOp WfSpmdMathOp;
+        struct WfSpmdMathOp
         {
-            ok = wf_spmd_word(eng, id, names[i]);
+            const char* name;
+            uint8_t arity;
+            bool is_double;
+        };
+        static const WfSpmdMathOp ops[] = {
+            { "sqrt", 1u, true }, { "sqrtf", 1u, false },
+            { "fabs", 1u, true }, { "fabsf", 1u, false },
+            { "floor", 1u, true }, { "floorf", 1u, false },
+            { "ceil", 1u, true }, { "ceilf", 1u, false },
+            { "trunc", 1u, true }, { "truncf", 1u, false },
+            { "rint", 1u, true }, { "rintf", 1u, false },
+            { "fma", 3u, true }, { "fmaf", 3u, false },
+            { "copysign", 2u, true }, { "copysignf", 2u, false },
+        };
+        if (wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
+        {
+            for (uint32_t i = 0u; i < sizeof(ops) / sizeof(ops[0]) && !ok; i += 1u)
+            {
+                if (wf_spmd_word(eng, id, ops[i].name))
+                {
+                    wf_b1_materialize_proto(eng, id);
+                    const uint64_t fb = eng->binds[id];
+                    const uint32_t want = wf_ty_float(ops[i].is_double);
+                    if (wf_bind_sym_kind(fb) == WF_SYM_FUNC && !wf_bind_fn_is_open(eng, fb) && wf_val_type(fb) == want)
+                    {
+                        const uint32_t sidx = wf_bind_fn_call_sig(fb);
+                        const WfFnSig* wf_sig = sidx != 0u && sidx <= eng->fn_sig_count ? &eng->fn_sigs[sidx] : NULL;
+                        uint32_t plain = 0u;
+                        uint32_t nparams = 0u;
+                        bool sig_ok = false;
+                        if (wf_sig != NULL)
+                        {
+                            nparams = wf_sig->nparams;
+                            sig_ok = !wf_fn_sig_is_variadic(wf_sig) && !wf_fn_sig_is_old_style(wf_sig) && nparams == ops[i].arity;
+                        }
+                        else if (wf_bind_fn_has_plain_sig(fb))
+                        {
+                            plain = wf_bind_fn_plain_off(fb) + 1u;
+                            nparams = wf_bind_fn_plain_nparams(fb);
+                            sig_ok = nparams == ops[i].arity;
+                        }
+                        for (uint32_t pi = 0u; sig_ok && pi < nparams; pi += 1u)
+                        {
+                            const uint32_t pty = wf_sig != NULL
+                                                     ? wf_fn_sig_param_type(eng, wf_sig, pi)
+                                                     : wf_param_word_type(eng, eng->fn_sig_ext_words[plain - 1u + pi]);
+                            sig_ok = pty == want;
+                        }
+                        ok = sig_ok;
+                    }
+                    break;
+                }
+            }
         }
     }
     return ok;

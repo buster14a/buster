@@ -335,7 +335,7 @@ void stripe(int* cells, int n)
 }
 #endif
 
-#if BUSTER_CASE == 0 || (BUSTER_CASE >= 45 && BUSTER_CASE <= 75)
+#if BUSTER_CASE == 0 || (BUSTER_CASE >= 45 && BUSTER_CASE <= 80)
 int shared_counter;
 typedef int FileTypedef;
 struct HelperBox
@@ -583,6 +583,16 @@ static int plain(int a)
 {
     return a + signal_value;
 }
+#elif BUSTER_CASE == 76
+extern void floor(int *);
+#elif BUSTER_CASE == 77
+extern void plain(int *);
+#elif BUSTER_CASE == 78
+extern double floor(double, ...);
+#elif BUSTER_CASE == 79
+extern double floor(int);
+#elif BUSTER_CASE == 80
+extern double floor();
 #else
 extern double floor(double);
 #endif
@@ -590,12 +600,25 @@ extern double floor(double);
 int local_sum(int n)
 {
     int sum = 0;
+#if BUSTER_CASE == 76 || BUSTER_CASE == 77
+    int out[16];
+#endif
     _Foreach (int i = 0; i < n; ++i)
     {
 #if BUSTER_CASE == 74
         sum += floor(i);
 #elif BUSTER_CASE == 75
         sum += plain(i);
+#elif BUSTER_CASE == 76
+        floor(out + i);
+#elif BUSTER_CASE == 77
+        plain(out + i);
+#elif BUSTER_CASE == 78
+        sum += (int)floor((double)i, i);
+#elif BUSTER_CASE == 79
+        sum += (int)floor(i);
+#elif BUSTER_CASE == 80
+        sum += (int)floor((double)i);
 #else
         sum += local_binding(i) + (first_stmt_helper(i) - i) + (after_block_helper(i) - i) +
                (param_shadow_helper(i) - i) + (lazy_outer(i) - i) + (lazy_outer_z(i) - i) +
