@@ -486,39 +486,71 @@ BUSTER_WF_PRESERVE_COLD static WfType wf_type_aligned_to(WfEngine* eng, WfType t
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_type_reword_cold(WfEngine* eng, WfTypeCode code, uint32_t word)
 {
-    WfType result = wf_type_make(word, code);
-    if (BUSTER_UNLIKELY((code & BUSTER_WF_TYPE_ROW) != 0u))
+    // Each row refers to an earlier one. Save the changed prefix, then intern its replacement from
+    // the inside out. A long declarator uses space proportional to the unit's type rows, not C stack frames.
+    WfType local[32];
+    WfType* path = local;
+    const size_t bytes = (size_t)eng->type_row_count * sizeof(*path);
+    uint32_t depth = 0u;
+    while ((code & BUSTER_WF_TYPE_ROW) != 0u)
     {
         const WfTypeRow old = *wf_type_row_of(eng, code);
-        if (old.kind != WF_ROW_ENUM && old.word != word)
+        if (old.kind == WF_ROW_ENUM || old.word == word)
         {
-            WfTypeRow row = old;
-            uint32_t child_word = word;
-            if (old.kind == WF_ROW_ARRAY || old.kind == WF_ROW_FUNCTION)
-            {
-                const uint32_t id = old.kind == WF_ROW_ARRAY ? wf_ty_arr_id(word) : (word & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-                const bool found = id != 0u && id <= eng->arr_count;
-                row.number = found ? id : old.number;
-                child_word = wf_ty_fresh(eng, found ? eng->arr_info[id].elem_type : old.of_word);
-            }
-            else if (old.kind == WF_ROW_ATOMIC)
-            {
-                child_word = wf_ty_unatomic(eng, word);
-            }
-            else if (old.kind == WF_ROW_POINTER)
-            {
-                child_word = wf_ty_is_fnptr(word) && (word & BUSTER_WF_TY_SIZE_MASK) == 3u ? wf_ty_fn_type_of_fnptr(word) : wf_ty_deref_ext(eng, word);
-            }
-            else if (old.kind == WF_ROW_ALIGNED && old.word != old.of_word)
-            {
-                child_word = old.of_word;
-            }
-            const WfType child = wf_type_reword_cold(eng, old.of_code, child_word);
-            row.word = word;
-            row.of_word = child.word;
-            row.of_code = (uint16_t)child.code;
-            result = wf_type_row_cold(eng, row);
+            break;
         }
+        if (BUSTER_UNLIKELY(depth == sizeof(local) / sizeof(local[0])))
+        {
+            void* const space = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (space == MAP_FAILED)
+            {
+                wf_fail_cold(eng, "no memory for the evaluated type");
+                break;
+            }
+            path = (WfType*)space;
+            memcpy(path, local, sizeof(local));
+        }
+        path[depth++] = wf_type_make(word, code);
+        code = old.of_code;
+        if (old.kind == WF_ROW_ARRAY || old.kind == WF_ROW_FUNCTION)
+        {
+            const uint32_t id = old.kind == WF_ROW_ARRAY ? wf_ty_arr_id(word) : (word & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            word = wf_ty_fresh(eng, id != 0u && id <= eng->arr_count ? eng->arr_info[id].elem_type : old.of_word);
+        }
+        else if (old.kind == WF_ROW_ATOMIC)
+        {
+            word = wf_ty_unatomic(eng, word);
+        }
+        else if (old.kind == WF_ROW_POINTER)
+        {
+            word = wf_ty_is_fnptr(word) && (word & BUSTER_WF_TY_SIZE_MASK) == 3u ? wf_ty_fn_type_of_fnptr(word) : wf_ty_deref_ext(eng, word);
+        }
+        else if (old.kind == WF_ROW_ALIGNED && old.word != old.of_word)
+        {
+            word = old.of_word;
+        }
+    }
+    WfType result = wf_type_make(word, code);
+    while (depth != 0u && !eng->failed)
+    {
+        const WfType parent = path[--depth];
+        WfTypeRow row = *wf_type_row_of(eng, parent.code);
+        if (row.kind == WF_ROW_ARRAY || row.kind == WF_ROW_FUNCTION)
+        {
+            const uint32_t id = row.kind == WF_ROW_ARRAY ? wf_ty_arr_id(parent.word) : (parent.word & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            if (id != 0u && id <= eng->arr_count)
+            {
+                row.number = id;
+            }
+        }
+        row.word = parent.word;
+        row.of_word = result.word;
+        row.of_code = (uint16_t)result.code;
+        result = wf_type_row_cold(eng, row);
+    }
+    if (path != local)
+    {
+        (void)munmap(path, bytes);
     }
     return result;
 }
