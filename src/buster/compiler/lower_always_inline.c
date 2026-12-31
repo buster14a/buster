@@ -96,7 +96,6 @@ struct WfAlwaysInline
     uint32_t param_types[BUSTER_WF_AI_MAX_PARAMS];
     uint32_t names[BUSTER_WF_AI_NAMES + 16u];
     uint32_t late_rows[BUSTER_WF_AI_LATE_ROWS];
-    uint32_t late_ids[2u * BUSTER_WF_MAX_IDENTS + 16u]; // the names of WfEngine.late_names' rows
 };
 
 // How many definitions there are to look through: the optimizer's, which has every body of the unit where it runs, or the
@@ -858,12 +857,8 @@ static void wf_ai_bind(WfEngine* eng, uint32_t id, WfBind b, WfTypeCode code)
 
 // Begins late_rows anew, for the rows that late_names has now.
 BUSTER_WF_COLD
-static void wf_ai_new_late_rows_cold(const WfEngine* eng, WfAlwaysInline* st, uint64_t key)
+static void wf_ai_new_late_rows_cold(WfAlwaysInline* st, uint64_t key)
 {
-    for (uint32_t row = 0u; row < eng->late_name_count; row += 1u)
-    {
-        st->late_ids[row] = eng->late_names[row].id;
-    }
     st->late_key = key;
     st->late_turn += 1u;
     st->late_used = 0u;
@@ -882,14 +877,13 @@ static bool wf_ai_find_late_rows_cold(const WfEngine* eng, WfAlwaysInline* st, W
     const __m512i low = _mm512_set1_epi32(31);
     for (uint32_t row = 0u; row < count; row += 16u)
     {
-        const __m512i ids = _mm512_loadu_si512((const void*)(st->late_ids + row));
+        const __m512i ids = _mm512_loadu_si512((const void*)(eng->late_ids + row));
         const __m512i bit = _mm512_sllv_epi32(one, _mm512_and_si512(ids, low));
         const __mmask16 may = _mm512_mask_test_epi32_mask(_mm512_cmple_epu32_mask(ids, last), bit, _mm512_permutexvar_epi32(_mm512_srli_epi32(ids, 5), bits));
-        // Behind the last row are zeros or older numbers.
         for (uint32_t left = BUSTER_LIKELY(may == 0u) ? 0u : may & wf_first_rows(count - row); left != 0u && used < BUSTER_WF_AI_LATE_ROWS; left &= left - 1u)
         {
             const uint32_t at = row + (uint32_t)__builtin_ctz(left);
-            const bool has = f->name_count == BUSTER_WF_AI_NAMES || wf_find_word(names, f->name_count, st->late_ids[at]) != f->name_count;
+            const bool has = f->name_count == BUSTER_WF_AI_NAMES || wf_find_word(names, f->name_count, eng->late_ids[at]) != f->name_count;
             st->late_rows[used] = at;
             used += has ? 1u : 0u;
         }
@@ -906,18 +900,18 @@ static bool wf_ai_find_late_rows_cold(const WfEngine* eng, WfAlwaysInline* st, W
 // NAME is a function that the file hides, with a prototype that waits. Reads that for the row, at file scope, before the body has the name: a reading from inside of the body would be
 // for the file's name, which this is not. One of a type that isn't supported waits on.
 BUSTER_WF_COLD_OZ
-static void wf_ai_read_late_proto_cold(WfEngine* eng, WfLateName* name)
+static void wf_ai_read_late_proto_cold(WfEngine* eng, WfLateName* name, uint32_t id)
 {
     const WfHiddenScopes hidden = wf_hide_scopes(eng);
     if (!hidden.rows.no_room)
     {
-        eng->binds[name->id] = name->bind;
-        eng->fn_proto_idx[name->id] = (uint16_t)name->proto;
+        eng->binds[id] = name->bind;
+        eng->fn_proto_idx[id] = (uint16_t)name->proto;
         (void)wf_read_proto_early_cold(eng, name->proto);
-        name->bind = eng->binds[name->id];
-        name->proto = eng->fn_proto_idx[name->id];
-        eng->binds[name->id] = 0u;
-        eng->fn_proto_idx[name->id] = 0u;
+        name->bind = eng->binds[id];
+        name->proto = eng->fn_proto_idx[id];
+        eng->binds[id] = 0u;
+        eng->fn_proto_idx[id] = 0u;
         wf_show_scopes(eng, hidden);
     }
 }
@@ -930,25 +924,27 @@ static void wf_ai_late_names_cold(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInl
     const uint64_t key = (uint64_t)eng->late_name_moves << 32 | eng->late_name_count;
     if (st->late_key != key)
     {
-        wf_ai_new_late_rows_cold(eng, st, key);
+        wf_ai_new_late_rows_cold(st, key);
     }
     const bool found = f->late_turn == st->late_turn || wf_ai_find_late_rows_cold(eng, st, f);
     const uint32_t count = found ? f->late_count : eng->late_name_count;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        WfLateName* const name = &eng->late_names[found ? st->late_rows[f->late_from + i] : i];
-        const WfBind now = eng->binds[name->id];
+        const uint32_t row = found ? st->late_rows[f->late_from + i] : i;
+        WfLateName* const name = &eng->late_names[row];
+        const uint32_t id = eng->late_ids[row];
+        const WfBind now = eng->binds[id];
         const bool sees = name->behind >> BUSTER_WF_LATE_FNS_BITS <= f->def;
-        if ((f->names >> (name->id & 63u) & 1u) != 0u && sees != (now != 0u))
+        if ((f->names >> (id & 63u) & 1u) != 0u && sees != (now != 0u))
         {
             name->bind = now != 0u ? now : name->bind;
-            name->proto = now != 0u ? eng->fn_proto_idx[name->id] : name->proto;
+            name->proto = now != 0u ? eng->fn_proto_idx[id] : name->proto;
             if (BUSTER_UNLIKELY(now == 0u && name->proto != 0u))
             {
-                wf_ai_read_late_proto_cold(eng, name);
+                wf_ai_read_late_proto_cold(eng, name, id);
             }
-            wf_ai_bind(eng, name->id, sees ? name->bind : 0u, wf_ident_code(eng, name->id));
-            eng->fn_proto_idx[name->id] = (uint16_t)name->proto; // of a name that was hidden, the end takes it back
+            wf_ai_bind(eng, id, sees ? name->bind : 0u, wf_ident_code(eng, id));
+            eng->fn_proto_idx[id] = (uint16_t)name->proto; // of a name that was hidden, the end takes it back
         }
     }
 }
@@ -1282,7 +1278,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     wf_ai_hide_caller(eng, f);
     // Its names have by now the types that the outermost body gives them, however deep this one is.
     st->clock = st->depth == 0u ? saved_clock : st->clock;
-    // As in wf_file_view_move_cold, a name is shown before its type is completed, and hidden behind that.
+    // A name is shown before its type is completed, and hidden behind that.
     const bool ahead = st->clock != 0u && eng->late_clock > st->clock;
     if (BUSTER_UNLIKELY(eng->late_name_count != 0u) && kept_back && ahead)
     {

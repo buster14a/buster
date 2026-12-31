@@ -3876,7 +3876,6 @@ typedef struct WfLateName WfLateName;
 struct WfLateName
 {
     WfBind bind; // what it is, while a body that doesn't see it is read
-    uint32_t id;
     uint32_t behind; // HELD above BUSTER_WF_LATE_FNS_BITS bits for FNS
     uint32_t proto;  // its number in fn_proto_idx, as BIND
 };
@@ -4250,6 +4249,8 @@ struct WfEngine
     uint32_t* qfn_pids;
     uint32_t* qfn_ptys;
     WfLateName* late_names; // in the file's order
+    uint32_t* late_ids;     // whose names they are
+    uint32_t* late_hidden;  // the rows that the body being read hides
     uint32_t late_name_count;
     uint32_t late_name_cap;
     uint32_t late_name_moves; // how often rows have got other places, or the names of a unit began
@@ -5708,7 +5709,7 @@ static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t ta
 }
 
 BUSTER_WF_PRESERVE_WARM_FE static void wf_note_late_name_warm(WfEngine* eng, uint32_t id);
-BUSTER_WF_WARM_FE static void wf_note_held_body(WfEngine* eng, uint32_t from, uint32_t end);
+BUSTER_WF_WARM_FE static uint32_t wf_note_held_body(WfEngine* eng, uint32_t from, uint32_t end);
 BUSTER_WF_COLD_OZ static void wf_place_late_name_cold(WfEngine* eng, uint32_t proto);
 
 // The name ID gets a binding, its first one if IS_NEW.
@@ -6827,6 +6828,7 @@ struct WfDeferredInline
     uint32_t protos_known; // WfEngine's (#6732)
     uint32_t places_known; // WfEngine's
     uint32_t ov_limit; // overload candidate count at definition time (#6927)
+    uint32_t last_name; // the last identifier, by number, in the body, or one behind it
 };
 
 #if BUSTER_WF_OPT

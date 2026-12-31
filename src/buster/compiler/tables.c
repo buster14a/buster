@@ -39,7 +39,7 @@
     X(ENUM_CONST, enum_const_cap, enum_const_count, enum_const_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_ENUM_POOL) \
     X(QFN, qfn_cap, qfn_count, qfn_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_QFN) \
     X(QFN_PARAM, qfn_param_cap, qfn_pused, qfn_pused, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_QFN_PARAMS) \
-    X(LATE_NAME, late_name_cap, late_name_count, late_name_count, 0u, 0u, 1u, 0u, 2u * BUSTER_WF_MAX_IDENTS) \
+    X(LATE_NAME, late_name_cap, late_name_count, late_name_count, 0u, 64u, 1u, 0u, 2u * BUSTER_WF_MAX_IDENTS) \
     X(VFS, vfs_cap, vfs_count, vfs_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_VFS_HDRS) \
     X(HDR, hdr_cap, hdr_cache_count, hdr_ang_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_HDR_CACHE) \
     X(LINK_LOG, link_log_cap, link_log_count, link_log_count, 0u, 0u, 1u, 0u, BUSTER_WF_LINK_LOG_CAP) \
@@ -176,6 +176,8 @@ typedef enum WfPlan
     X(QFN_PARAM, qfn_pids, sizeof(uint32_t), DENSE, 6)                           \
     X(QFN_PARAM, qfn_ptys, sizeof(uint32_t), DENSE, 6)                           \
     X(LATE_NAME, late_names, sizeof(WfLateName), DENSE, 6)                       \
+    X(LATE_NAME, late_ids, sizeof(uint32_t), DENSE, 6)                           \
+    X(LATE_NAME, late_hidden, sizeof(uint32_t), DENSE, 6)                        \
     X(STRUCT, structs, sizeof(WfStructInfo), DENSE, 6)                           \
     X(F64, f64_pool, sizeof(uint64_t), DENSE, 6)                                 \
     X(F64, f64_src, sizeof(uint64_t), DENSE, 6)                                  \
@@ -443,6 +445,8 @@ enum
     X(QFN_PARAM, qfn_pids)           \
     X(QFN_PARAM, qfn_ptys)           \
     X(LATE_NAME, late_names)         \
+    X(LATE_NAME, late_ids)           \
+    X(LATE_NAME, late_hidden)        \
     X(FN_SIG, fn_sigs)               \
     X(LAZY_PROTO, lazy_protos)       \
     X(INL_DEF, inl_defs)             \

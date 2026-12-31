@@ -608,7 +608,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
     uint32_t data_off = 0u;
     uint32_t tok_off;
-    wf_note_held_body(eng, ps, tail + body);
+    const uint32_t last_name = wf_note_held_body(eng, ps, tail + body);
     uint8_t base_inl = made_inline ? BUSTER_WF_INL_ALWAYS : 0u;
     if (eng->in_tile_lazy)
     {
@@ -647,6 +647,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .protos_known = wf_protos_known(eng),
             .places_known = wf_places_known(eng),
             .ov_limit = wf_ov_capture_limit(eng),
+            .last_name = last_name,
         };
         eng->inl_def_count += 1u;
         if (kept1 != 0u || hf_ret)
@@ -691,6 +692,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .protos_known = wf_protos_known(eng),
             .places_known = wf_places_known(eng),
             .ov_limit = wf_ov_capture_limit(eng),
+            .last_name = last_name,
         };
         eng->inl_def_count += 1u;
         eng->lazy_protos[pidx] = (WfLazyProto){

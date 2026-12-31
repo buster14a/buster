@@ -35223,7 +35223,7 @@ static bool wf_defer_static_inline_store_cold(
                     inl_flags |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
                 }
                 WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
-                wf_note_held_body(eng, body_start, body_start + tok_count);
+                const uint32_t last_name = wf_note_held_body(eng, body_start, body_start + tok_count);
                 eng->inl_names[eng->inl_def_count] = name_id;
                 defs[eng->inl_def_count++] = (WfDeferredInline){
                     .name_id = name_id,
@@ -35244,6 +35244,7 @@ static bool wf_defer_static_inline_store_cold(
                     .protos_known = wf_protos_known(eng),
                     .places_known = wf_places_known(eng),
                     .ov_limit = wf_ov_capture_limit(eng),
+                    .last_name = last_name,
                 };
                 if (BUSTER_UNLIKELY(eng->decl_keep_fn))
                 {
@@ -35498,7 +35499,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         inl_flags |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
                     }
                     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
-                    wf_note_held_body(eng, ps, body_start + tok_count);
+                    const uint32_t last_name = wf_note_held_body(eng, ps, body_start + tok_count);
                     defs[di] = (WfDeferredInline){
                         .name_id = name_id,
                         .ret_ty = base_ty,
@@ -35518,6 +35519,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .protos_known = wf_protos_known(eng),
                         .places_known = wf_places_known(eng),
                         .ov_limit = wf_ov_capture_limit(eng),
+                        .last_name = last_name,
                     };
                     eng->inl_names[di] = name_id;
                     eng->inl_def_count = di + 1u;
@@ -37019,27 +37021,29 @@ static inline __attribute__((always_inline)) bool wf_materialize_plain_proto_col
     return plain;
 }
 
-// The prototype of the function NAME_ID, whose COUNT tokens are these, may name what the body around the call doesn't see, as the type in `int f(T)`: only the names that a body has are
-// shown for it (wf_late_names_move_cold). Shows those that stand in front of the function, lists them in SHOWN, which has room for BUSTER_WF_PROTO_SHOWN, and returns how many.
+// The prototype of the function NAME_ID, whose COUNT tokens are these, may name what the body around the call doesn't see, as the type in `int f(T)`: the names behind the body that it mentions are
+// hidden from it (wf_hide_names_behind_cold). Shows those that stand in front of the function, or all if no
+// held-back body before it has its name, so that it has no row. Lists them in SHOWN, which has room for BUSTER_WF_PROTO_SHOWN, and returns how many.
 #define BUSTER_WF_PROTO_SHOWN 32u
 BUSTER_WF_COLD_OZ
 static uint32_t wf_show_proto_names_cold(WfEngine* eng, uint32_t name_id, const uint8_t* kinds, const uint32_t* datas, uint32_t count, uint32_t* shown)
 {
     uint32_t end = eng->late_name_count;
     uint32_t n = 0u;
-    while (end != 0u && eng->late_names[end - 1u].id != name_id)
+    while (end != 0u && eng->late_ids[end - 1u] != name_id)
     {
         end -= 1u;
     }
-    for (uint32_t t = 0u; t < count && end != 0u && n < BUSTER_WF_PROTO_SHOWN; t += 1u)
+    end = end != 0u ? end : eng->late_name_count;
+    for (uint32_t t = 0u; t < count && n < BUSTER_WF_PROTO_SHOWN; t += 1u)
     {
         for (uint32_t row = 0u; kinds[t] == WF_TOK_IDENT && row < end && eng->binds[datas[t]] == 0u; row += 1u)
         {
             const WfLateName* const name = &eng->late_names[row];
-            if (name->id == datas[t] && name->bind != 0u)
+            if (eng->late_ids[row] == datas[t] && name->bind != 0u)
             {
-                eng->binds[name->id] = name->bind;
-                shown[n] = name->id;
+                eng->binds[datas[t]] = name->bind;
+                shown[n] = datas[t];
                 n += 1u;
             }
         }
@@ -37329,13 +37333,13 @@ static WfParamMask wf_kr_promoted_mask_cold(WfEngine* eng, uint32_t id, const ui
     return mask;
 }
 
-// The tokens [FROM, END) are those of a function that is held back: raises WfEngine.held_ident to their last identifier.
+// The tokens [FROM, END) are those of a function that is held back: returns their last identifier, by number, and raises WfEngine.held_ident to it.
 BUSTER_WF_WARM_FE
-static void wf_note_held_body(WfEngine* eng, uint32_t from, uint32_t end)
+static uint32_t wf_note_held_body(WfEngine* eng, uint32_t from, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
-    __m512i last = _mm512_set1_epi32((int)eng->held_ident);
+    __m512i last = _mm512_setzero_si512();
     const __m512i ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
     uint32_t t = from;
     for (; t + 64u <= end; t += 64u)
@@ -37354,8 +37358,10 @@ static void wf_note_held_body(WfEngine* eng, uint32_t from, uint32_t end)
         last = _mm512_mask_max_epu32(last, (__mmask16)(rest >> 32), last, _mm512_loadu_si512((const void*)(datas + t + 32u)));
         last = _mm512_mask_max_epu32(last, (__mmask16)(rest >> 48), last, _mm512_loadu_si512((const void*)(datas + t + 48u)));
     }
-    eng->held_ident = _mm512_reduce_max_epu32(last);
-    eng->late_watch = eng->late_watch > eng->held_ident ? eng->late_watch : eng->held_ident;
+    const uint32_t result = _mm512_reduce_max_epu32(last);
+    eng->held_ident = eng->held_ident > result ? eng->held_ident : result;
+    eng->late_watch = eng->late_watch > result ? eng->late_watch : result;
+    return result;
 }
 
 // Notes the name ID, which is declared behind the functions that wait. One that has just been held back sees its own. There is always room for one more row behind the last.
@@ -37365,8 +37371,8 @@ static void wf_note_late_name_warm(WfEngine* eng, uint32_t id)
     const uint32_t at = eng->late_name_count;
     const uint32_t held = eng->inl_def_count;
     const bool own = held != 0u && ((const WfDeferredInline*)eng->inl_defs)[held - 1u].name_id == id;
+    eng->late_ids[at] = id;
     eng->late_names[at] = (WfLateName){
-        .id = id,
         .behind = (held - (own ? 1u : 0u)) << BUSTER_WF_LATE_FNS_BITS | eng->qfn_count,
     };
     eng->late_name_count = at + 1u;
@@ -37384,6 +37390,7 @@ static void wf_place_late_name_cold(WfEngine* eng, uint32_t proto)
 {
     const uint32_t last = eng->late_name_count - 1u;
     WfLateName name = eng->late_names[last];
+    const uint32_t id = eng->late_ids[last];
     uint32_t fns = 0u;
     while (fns < eng->qfn_count && proto >= eng->qfn[fns].protos_known)
     {
@@ -37401,9 +37408,11 @@ static void wf_place_late_name_cold(WfEngine* eng, uint32_t proto)
         while (at != 0u && (eng->late_names[at - 1u].behind & mask) > fns)
         {
             eng->late_names[at] = eng->late_names[at - 1u];
+            eng->late_ids[at] = eng->late_ids[at - 1u];
             at -= 1u;
         }
         eng->late_names[at] = name;
+        eng->late_ids[at] = id;
         eng->late_name_moves += 1u;
     }
 }
@@ -37417,11 +37426,12 @@ static uint32_t wf_show_queued_names(WfEngine* eng, uint32_t row, uint32_t fn)
     const uint32_t held = eng->inl_def_count << BUSTER_WF_LATE_FNS_BITS;
     const uint32_t count = eng->late_name_count;
     WfLateName* const names = eng->late_names;
+    const uint32_t* const ids = eng->late_ids;
     WfBind* const binds = eng->binds;
     while (row < count && (names[row].behind & mask) <= fn)
     {
-        binds[names[row].id] = names[row].bind;
-        eng->fn_proto_idx[names[row].id] = (uint16_t)names[row].proto;
+        binds[ids[row]] = names[row].bind;
+        eng->fn_proto_idx[ids[row]] = (uint16_t)names[row].proto;
         names[row].behind = lazy ? held : names[row].behind & ~mask; // no queued function is left in front of it
         row += 1u;
     }
@@ -37436,7 +37446,7 @@ static void wf_hide_late_names(WfEngine* eng, uint32_t end, uint32_t row)
     uint16_t* const restrict protos = eng->fn_proto_idx;
     for (uint32_t i = end; i > row; i -= 1u)
     {
-        const uint32_t id = names[i - 1u].id;
+        const uint32_t id = eng->late_ids[i - 1u];
         names[i - 1u].bind = binds[id];
         names[i - 1u].proto = protos[id];
         binds[id] = 0u;
@@ -37533,8 +37543,10 @@ static void wf_flush_queued_fns(WfEngine* eng)
         uint32_t kept = names;
         for (uint32_t row = names; row < eng->late_name_count && eng->held_ident != 0u; row += 1u)
         {
+            const uint32_t id = eng->late_ids[row];
             eng->late_names[kept] = eng->late_names[row];
-            kept += eng->late_names[row].id <= eng->held_ident ? 1u : 0u;
+            eng->late_ids[kept] = id;
+            kept += id <= eng->held_ident ? 1u : 0u;
         }
         eng->late_name_count = kept;
         eng->late_name_moves += 1u;
@@ -39755,50 +39767,64 @@ static void wf_names_move_cold(WfEngine* eng, uint32_t* pos_io, uint32_t clock)
     *pos_io = pos;
 }
 
-// Shows of the names that the file declares behind held-back functions those that function HELD of them sees, where so far the first *POS_IO are.
+// The names that the file declares behind held-back function HELD, whose identifiers go up to LAST_NAME, are hidden while its body is read: those of them that can stand in it. ROW_IO is
+// the first name behind the body that was read last, and becomes the first one behind this. They are few, where all names behind a body can be thousands. Lists their rows in
+// WfEngine.late_hidden, and returns how many they are.
 BUSTER_WF_PRESERVE_COLD
-static void wf_late_names_move_cold(WfEngine* eng, uint32_t* pos_io, uint32_t held)
+static uint32_t wf_hide_names_behind_cold(WfEngine* eng, uint32_t* row_io, uint32_t held, uint32_t last_name)
 {
     const uint32_t count = eng->late_name_count;
-    WfLateName* const restrict names = eng->late_names;
-    WfBind* const restrict binds = eng->binds;
-    uint16_t* const restrict protos = eng->fn_proto_idx;
-    uint32_t pos = *pos_io;
-    while (pos != 0u && names[pos - 1u].behind >> BUSTER_WF_LATE_FNS_BITS > held)
+    const uint32_t* const ids = eng->late_ids;
+    WfLateName* const names = eng->late_names;
+    uint32_t row = *row_io;
+    uint32_t hidden = 0u;
+    while (row != 0u && names[row - 1u].behind >> BUSTER_WF_LATE_FNS_BITS > held)
     {
-        pos -= 1u;
-        const uint32_t id = names[pos].id;
-        names[pos].bind = binds[id];
-        names[pos].proto = protos[id];
-        binds[id] = 0u;
-        protos[id] = 0u;
+        row -= 1u;
     }
-    while (pos < count && names[pos].behind >> BUSTER_WF_LATE_FNS_BITS <= held)
+    while (row < count && names[row].behind >> BUSTER_WF_LATE_FNS_BITS <= held)
     {
-        const uint32_t id = names[pos].id;
-        binds[id] = names[pos].bind;
-        protos[id] = (uint16_t)names[pos].proto;
-        pos += 1u;
+        row += 1u;
     }
-    *pos_io = pos;
+    *row_io = row;
+    const __m512i last = _mm512_set1_epi32((int)last_name);
+    for (uint32_t from = row; from < count; from += 64u)
+    {
+        const __m512i a = _mm512_loadu_si512((const void*)(ids + from));
+        const __m512i b = _mm512_loadu_si512((const void*)(ids + from + 16u));
+        const __m512i c = _mm512_loadu_si512((const void*)(ids + from + 32u));
+        const __m512i d = _mm512_loadu_si512((const void*)(ids + from + 48u));
+        const __m512i least = _mm512_min_epu32(_mm512_min_epu32(a, b), _mm512_min_epu32(c, d));
+        if (BUSTER_UNLIKELY(_mm512_cmple_epu32_mask(least, last) != 0u))
+        {
+            const uint64_t low = _mm512_kunpackw(_mm512_cmple_epu32_mask(b, last), _mm512_cmple_epu32_mask(a, last));
+            const uint64_t high = _mm512_kunpackw(_mm512_cmple_epu32_mask(d, last), _mm512_cmple_epu32_mask(c, last));
+            for (uint64_t left = _bzhi_u64(high << 32 | low, count - from < 64u ? count - from : 64u); left != 0u; left &= left - 1u)
+            {
+                const uint32_t at = from + (uint32_t)__builtin_ctzll(left);
+                const uint32_t id = ids[at];
+                names[at].bind = eng->binds[id];
+                names[at].proto = eng->fn_proto_idx[id];
+                eng->binds[id] = 0u;
+                eng->fn_proto_idx[id] = 0u;
+                eng->late_hidden[hidden] = at;
+                hidden += 1u;
+            }
+        }
+    }
+    return hidden;
 }
 
-// Moves what the file says to where held-back function HELD stands, the end of the unit for UINT32_MAX. What a declaration changed belongs to a name that is there: a completed type is
-// taken back before the name is hidden, and the name is shown before its type is completed again. NAMES_POS is NULL where nothing is declared twice.
+// Shows the HIDDEN names of WfEngine.late_hidden again, from the last to the first: a name that has two rows had its meaning in the first.
 BUSTER_WF_PRESERVE_COLD
-static void wf_file_view_move_cold(WfEngine* eng, uint32_t* names_pos, uint32_t* late_pos, uint32_t held)
+static void wf_show_names_behind_cold(WfEngine* eng, uint32_t hidden)
 {
-    const uint32_t clock = held == UINT32_MAX ? held : held + 1u;
-    const bool changes = names_pos != NULL && eng->redeclared_count != 0u;
-    const bool back = changes && *names_pos != 0u && eng->types->redeclared[*names_pos - 1u].held_back >= clock;
-    if (back)
+    for (uint32_t i = hidden; i != 0u; i -= 1u)
     {
-        wf_names_move_cold(eng, names_pos, clock);
-    }
-    wf_late_names_move_cold(eng, late_pos, held);
-    if (changes && !back)
-    {
-        wf_names_move_cold(eng, names_pos, clock);
+        const uint32_t at = eng->late_hidden[i - 1u];
+        const uint32_t id = eng->late_ids[at];
+        eng->binds[id] = eng->late_names[at].bind;
+        eng->fn_proto_idx[id] = (uint16_t)eng->late_names[at].proto;
     }
 }
 
@@ -39851,7 +39877,7 @@ static bool wf_name_dead_fns_cold(WfEngine* eng)
 BUSTER_WF_COLD_OZ
 static void wf_emit_one_deferred_inline_cold(
     WfEngine* eng, WfTile* tile, uint8_t* own_kind, uint32_t* own_data,
-    const WfDeferredInline* d, uint32_t di, bool far_store, uint32_t* names_pos, uint32_t* late_pos)
+    const WfDeferredInline* d, uint32_t di, bool far_store, uint32_t* names_pos, uint32_t* late_row)
 {
     const bool c99_only = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
     const bool params_lazy = (d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u;
@@ -39863,7 +39889,11 @@ static void wf_emit_one_deferred_inline_cold(
     eng->tags_known = d->tags_known;
     eng->protos_known = d->protos_known;
     eng->places_known = d->places_known;
-    wf_file_view_move_cold(eng, names_pos, late_pos, di);
+    if (names_pos != NULL)
+    {
+        wf_names_move_cold(eng, names_pos, di + 1u);
+    }
+    const uint32_t hidden = wf_hide_names_behind_cold(eng, late_row, di, d->last_name);
     if (!in_tile && (far_store ? (d->tok_count > bpos ? d->tok_count : bpos) : bpos + d->tok_count) > BUSTER_WF_TILE_MAX - 64u)
     {
         wf_fail_cold(eng, "deferred inline function exceeds tile capacity");
@@ -40022,6 +40052,7 @@ static void wf_emit_one_deferred_inline_cold(
         eng->pragma_visibility = unit_vis;
         eng->fn_is_variadic = false;
     }
+    wf_show_names_behind_cold(eng, hidden);
 }
 
 // The kept functions by name: a bit for each identifier that is one's, how many such bits stand before each word of them, and the functions in the
@@ -40359,7 +40390,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         const bool names_change = eng->redeclared_count != 0u;
 #endif
         uint32_t names_pos = eng->redeclared_count;
-        uint32_t late_pos = eng->late_name_count; // so many of late_names are shown
+        uint32_t late_row = 0u; // of late_names, the first one behind the body that was read last
         uint32_t* const names_cur = names_change ? &names_pos : NULL;
         // For large deferred pools (e.g. 5,050+ `<immintrin.h>` + static fns), index the names (WfKeptIndex) inside the dead,
         // pre-populated tile->buf1_data buffer (no page faults of its own) and walk only ready bitset words in exact pass order (#6506).
@@ -40481,7 +40512,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                                     }
                                 }
                                 const uint32_t prev_syms = eng->sym_count;
-                                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_cur, &late_pos);
+                                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_cur, &late_row);
                                 const uint32_t cur_syms = eng->sym_count;
                                 const WfObjSym* const syms = eng->syms;
                                 for (uint32_t s = prev_syms; s < cur_syms; s += 1u)
@@ -40555,7 +40586,6 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                         {
                             // Each new name has a new symbol, which says which function to read.
                             const uint32_t before = eng->sym_count;
-                            wf_late_names_move_cold(eng, &late_pos, UINT32_MAX);
                             has_ready = wf_name_dead_fns_marked_cold(eng, &checks, &kept);
                             for (uint32_t sym = before; sym < eng->sym_count; sym += 1u)
                             {
@@ -40573,7 +40603,6 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                     if (!need_scalar && !eng->failed && eng->has_asm_renames && eng->sym_count != asm_checked_syms)
                     {
                         asm_checked_syms = eng->sym_count;
-                        wf_late_names_move_cold(eng, &late_pos, UINT32_MAX);
                         need_scalar = wf_name_asm_referenced_inlines_cold(eng);
                     }
                 }
@@ -40594,10 +40623,6 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                     continue;
                 }
                 const bool c99_only = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
-                if (c99_only && eng->binds[d->name_id] == 0u)
-                {
-                    wf_late_names_move_cold(eng, &late_pos, di); // The body that was read last stands in front of it and doesn't see its name.
-                }
                 if (c99_only && !wf_bind_fn_needs_extdef(eng->binds[d->name_id]))
                 {
                     continue;
@@ -40640,12 +40665,11 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                         wf_inl_prefetch_body(eng, &defs[ndefs - 1u - ahead]);
                     }
                 }
-                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_cur, &late_pos);
+                wf_emit_one_deferred_inline_cold(eng, tile, saved_kind, saved_data, d, di, far_store, names_cur, &late_row);
             }
             if (!progress && !eng->failed && eng->has_asm_renames && eng->sym_count != asm_checked_syms)
             {
                 asm_checked_syms = eng->sym_count;
-                wf_late_names_move_cold(eng, &late_pos, UINT32_MAX);
                 if (wf_name_asm_referenced_inlines_cold(eng))
                 {
                     progress = true;
@@ -40653,12 +40677,14 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             }
             if (!progress && !eng->failed && eng->dead_name_count != 0u)
             {
-                wf_late_names_move_cold(eng, &late_pos, UINT32_MAX);
                 progress = wf_name_dead_fns_marked_cold(eng, &checks, &kept);
             }
         }
         // Always restore the final file-scope bindings before returning, even on error exits (#6584).
-        wf_file_view_move_cold(eng, &names_pos, &late_pos, UINT32_MAX);
+        if (names_change)
+        {
+            wf_names_move_cold(eng, &names_pos, UINT32_MAX);
+        }
         // wf_lower_function flushes when its tables fill: what the last functions left goes out here.
         if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
         {
