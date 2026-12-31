@@ -460,21 +460,19 @@ was not parsed, and the assignment stored an uninitialized register (`main`'s co
 registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_decl_item_cold` reads nested
 declarators level by level, without recursion (#6041).
 
-Not yet diagnosed: the address of a vector's element, and what is in an `inline` function that nothing calls
-([#6501](https://github.com/buster14a/buster/issues/6501)). Other GCC/Clang warning-only extensions (such as `p == 1`) have no message yet
-([#6493](https://github.com/buster14a/buster/issues/6493)).
+Missing diagnostics include taking a vector element's address, errors in unused `inline` bodies (#6501)
+and comparisons such as `p == 1` (#6493).
 
 <a id="pedantic"></a>
-For `sizeof(void)` and void expressions, `-pedantic` warns and keeps object and dependency files.
-`-pedantic-errors` removes stale outputs and rejects the unit ([#6493](https://github.com/buster14a/buster/issues/6493)).
-System headers and `__extension__` suppress these diagnostics. Warnings follow source order per file, main first.
-Buffer exhaustion or allocation failure stops compilation.
+For `sizeof` on `void` or a void expression, `-pedantic` warns and writes the object and depfile.
+`-pedantic-errors` rejects the unit and removes stale outputs. System headers and `__extension__`
+suppress both. Warnings follow source order within each file, main first. A full buffer or failed
+allocation stops compilation.
 
-The `self` gate runs `wf_gates --fixture required BUSTER_WF_CC [CLANG]` after the diagnostic pairs. Clang and
-`buster-cc` must reject each invalid unit with the expected message and no object. The `errors` fixture checks
-`buster-opt` too. Both compilers must accept the controls for `offsetof`, `sizeof`, self-reference, `__func__`,
-typedef-like members, parenthesized declarators, nested `continue`, labels, distinct promoted cases, skipped
-`#bogus`, `#warning` and a void return expression.
+After the diagnostic pairs, `self` runs `wf_gates --fixture required BUSTER_WF_CC [CLANG]`.
+Clang and `buster-cc` must reject invalid units with the expected message and no object, and accept
+valid controls including nested declarators, distinct promoted cases and skipped directives.
+The `errors` fixture checks `buster-opt` too.
 
 ## Multiple errors in a C unit (#6533)
 
