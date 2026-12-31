@@ -45,6 +45,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <limits.h>
 #include <math.h>
 #include <sched.h>
 #include <spawn.h>
@@ -2781,19 +2782,6 @@ static bool wfb_argv_equal(char* const* a, char* const* b)
     return equal;
 }
 
-static bool wfb_label_valid(const char* label)
-{
-    bool ok = label != NULL && label[0] != '\0';
-    size_t len = 0u;
-    while (ok && label[len] != '\0')
-    {
-        const unsigned char ch = (unsigned char)label[len];
-        ok = ch > 0x20u && ch < 0x7fu && len + 1u < 64u;
-        len += 1u;
-    }
-    return ok;
-}
-
 static bool wfb_both_orders_validate_args(int nv, const char* const* var_label, char** const* var_argv, const WfbPairConfig* config)
 {
     bool ok = false;
@@ -2824,9 +2812,10 @@ static bool wfb_both_orders_validate_args(int nv, const char* const* var_label, 
         bool cmds_ok = true;
         for (int v = 0; cmds_ok && v < BUSTER_WFB_BOTH_ARMS; v += 1)
         {
-            if (!wfb_label_valid(var_label[v]))
+            if (var_label[v] == NULL || strcmp(var_label[v], wfb_both_arm_names[v]) != 0)
             {
-                fprintf(stderr, "wf_bench: --both-orders: invalid label for arm %s\n", wfb_both_arm_names[v]);
+                fprintf(stderr, "wf_bench: --both-orders requires arm %d to be named '%s' (exact A1 B1 B2 A2 order), got '%s'\n",
+                        v, wfb_both_arm_names[v], var_label[v] != NULL ? var_label[v] : "");
                 cmds_ok = false;
             }
             else if (var_argv[v][0] == NULL)
@@ -2841,7 +2830,7 @@ static bool wfb_both_orders_validate_args(int nv, const char* const* var_label, 
             const bool b_match = wfb_argv_equal(var_argv[1], var_argv[2]);
             if (!a_match && !b_match)
             {
-                fprintf(stderr, "wf_bench: --both-orders requires arms in A1 B1 B2 A2 order (A1 must match A2 and B1 must match B2)\n");
+                fprintf(stderr, "wf_bench: --both-orders requires A1==A2 and B1==B2 on original full commands\n");
             }
             else if (!a_match)
             {
@@ -2983,7 +2972,7 @@ static WfbBothOrdersCI wfb_both_orders_estimate_metric(const WfbBothOrdersMetric
 
 static int wfb_format_both_orders_first(char* out, size_t cap, uint32_t set, uint32_t arm, const char* label, const WfbRun* run)
 {
-    int length = snprintf(out, cap, "first set=%u arm=%s label=%s wall_ns=%llu faults=%ld rss_kb=%ld",
+    int length = snprintf(out, cap, "first order=initial set=%u arm=%s label=%s wall_ns=%llu faults=%ld rss_kb=%ld",
                           set, wfb_both_arm_names[arm], label, (unsigned long long)run->wall_ns, run->faults, run->maxrss_kb);
     if (run->has_cycles && length > 0 && (size_t)length < cap)
     {
@@ -3079,17 +3068,13 @@ static bool wfb_parse_arm_name(const char* s, uint32_t* out)
     return ok;
 }
 
-// Splits one raw line on single ASCII spaces after stripping at most one trailing newline.
-// Rejects empty lines, tabs, CR, leading/trailing/consecutive spaces, control characters, or extra tokens.
+// Splits one raw line on single ASCII spaces, clearing `toks` first so stale pointers from prior lines cannot persist.
+// Rejects empty lines, tabs, CR, leading/trailing/consecutive spaces, control/non-ASCII characters, or extra tokens.
 static int wfb_split_spaces(char* line, char** toks, int max_toks)
 {
+    memset(toks, 0, (size_t)max_toks * sizeof(char*));
     int count = -1;
-    size_t len = strlen(line);
-    if (len > 0u && line[len - 1u] == '\n')
-    {
-        line[len - 1u] = '\0';
-        len -= 1u;
-    }
+    const size_t len = strlen(line);
     bool valid = len > 0u && line[0] != ' ' && line[len - 1u] != ' ';
     int n = 0;
     size_t i = 0u;
@@ -3124,61 +3109,125 @@ static int wfb_split_spaces(char* line, char** toks, int max_toks)
     return count;
 }
 
+// Reads one newline-terminated raw line byte by byte so embedded NUL bytes (and any hidden bytes following them),
+// overlong lines, and non-newline-terminated final lines/footers are all rejected.
 static bool wfb_both_orders_read_line(FILE* f, char* buf, size_t cap, uint32_t* line_no, bool* eof_out, char* err, size_t err_cap)
 {
-    bool ok = false;
+    bool ok = true;
     *eof_out = false;
-    if (fgets(buf, (int)cap, f) == NULL)
+    buf[0] = '\0';
+    int ch = fgetc(f);
+    if (ch == EOF)
     {
         if (ferror(f))
         {
             snprintf(err, err_cap, "I/O error reading raw file after line %u", *line_no);
+            ok = false;
         }
         else
         {
             *eof_out = true;
-            ok = true;
         }
     }
     else
     {
         *line_no += 1u;
-        const size_t len = strlen(buf);
-        if (len + 1u >= cap && (len == 0u || buf[len - 1u] != '\n'))
+        size_t len = 0u;
+        bool saw_nl = false;
+        bool saw_nul = false;
+        bool too_long = false;
+        while (ch != EOF)
+        {
+            if (ch == '\0')
+            {
+                saw_nul = true;
+            }
+            else if (ch == '\n')
+            {
+                saw_nl = true;
+                break;
+            }
+            else if (len + 1u < cap)
+            {
+                buf[len] = (char)ch;
+                len += 1u;
+            }
+            else
+            {
+                too_long = true;
+            }
+            ch = fgetc(f);
+        }
+        buf[len] = '\0';
+        if (ferror(f))
+        {
+            snprintf(err, err_cap, "I/O error reading line %u", *line_no);
+            ok = false;
+        }
+        else if (saw_nul)
+        {
+            snprintf(err, err_cap, "line %u: embedded NUL byte in raw file", *line_no);
+            ok = false;
+        }
+        else if (too_long)
         {
             snprintf(err, err_cap, "line %u: line exceeds %zu bytes", *line_no, cap - 1u);
+            ok = false;
         }
-        else
+        else if (!saw_nl)
         {
-            ok = true;
+            snprintf(err, err_cap, "line %u: missing trailing newline", *line_no);
+            ok = false;
         }
     }
     return ok;
 }
 
-static bool wfb_parse_cycles_tokens(char* const* toks, int base_idx, uint64_t* cyc_out, uint64_t* u_out, uint64_t* k_out)
+// Bounds-checked parser for trailing run metrics: wall_ns, faults, rss_kb and (when has_cycles) cycles, cycles_u,
+// cycles_k with cycles > 0 and cycles_u + cycles_k == cycles. Checks token count before indexing any metric field.
+static bool wfb_parse_run_metrics(char* const* toks, int nt, int base_idx, bool has_cycles,
+                                  uint64_t* wall_out, uint64_t* cyc_out, uint64_t* u_out, uint64_t* k_out)
 {
-    const char* v_c = NULL;
-    const char* v_u = NULL;
-    const char* v_k = NULL;
-    uint64_t c = 0u;
-    uint64_t u = 0u;
-    uint64_t k = 0u;
-    const bool ok = wfb_parse_kv(toks[base_idx], "cycles", &v_c) && wfb_parse_kv(toks[base_idx + 1], "cycles_u", &v_u) &&
-                    wfb_parse_kv(toks[base_idx + 2], "cycles_k", &v_k) && wfb_parse_u64_exact(v_c, &c) &&
-                    wfb_parse_u64_exact(v_u, &u) && wfb_parse_u64_exact(v_k, &k) && c > 0u && u <= c && (c - u) == k;
+    const int need = base_idx + (has_cycles ? 6 : 3);
+    bool ok = base_idx >= 0 && nt == need;
     if (ok)
     {
-        *cyc_out = c;
-        *u_out = u;
-        *k_out = k;
+        const char* v_wall = NULL;
+        const char* v_flt = NULL;
+        const char* v_rss = NULL;
+        uint64_t wall_ns = 0u;
+        long faults = 0;
+        long rss_kb = 0;
+        ok = wfb_parse_kv(toks[base_idx], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) && wall_ns > 0u &&
+             wfb_parse_kv(toks[base_idx + 1], "faults", &v_flt) && wfb_parse_nonneg_long_exact(v_flt, &faults) &&
+             wfb_parse_kv(toks[base_idx + 2], "rss_kb", &v_rss) && wfb_parse_nonneg_long_exact(v_rss, &rss_kb);
+        uint64_t cyc = 0u;
+        uint64_t cyc_u = 0u;
+        uint64_t cyc_k = 0u;
+        if (ok && has_cycles)
+        {
+            const char* v_c = NULL;
+            const char* v_u = NULL;
+            const char* v_k = NULL;
+            ok = wfb_parse_kv(toks[base_idx + 3], "cycles", &v_c) && wfb_parse_kv(toks[base_idx + 4], "cycles_u", &v_u) &&
+                 wfb_parse_kv(toks[base_idx + 5], "cycles_k", &v_k) && wfb_parse_u64_exact(v_c, &cyc) &&
+                 wfb_parse_u64_exact(v_u, &cyc_u) && wfb_parse_u64_exact(v_k, &cyc_k) && cyc > 0u && cyc_u <= cyc && (cyc - cyc_u) == cyc_k;
+        }
+        if (ok)
+        {
+            *wall_out = wall_ns;
+            *cyc_out = cyc;
+            *u_out = cyc_u;
+            *k_out = cyc_k;
+        }
     }
     return ok;
 }
 
-// Strictly parses and validates a --both-orders raw stream line by line: header, 4*sets first lines, 16*sets warmup
-// lines (round 0), rounds*16*sets sample lines in exact alternating F/R order with verified predecessor and self/other
-// state, and the closing both-orders-end footer at EOF. Populates `data` with counted second-run values only.
+// Strictly parses and validates a --both-orders raw stream line by line: header (requiring exact canonical A1 B1 B2 A2
+// labels), 4*sets first lines (order=initial), 16*sets warmup lines (round 0), rounds*16*sets sample lines in exact
+// alternating F/R order with verified predecessor and self/other state, and the closing both-orders-end footer at EOF.
+// Populates `data` with counted second-run values only.
 static bool wfb_both_orders_read_raw_stream(FILE* f, uint32_t want_sets, uint32_t want_rounds, bool require_cycles,
                                             WfbBothOrdersData* data, char* err, size_t err_cap)
 {
@@ -3187,6 +3236,7 @@ static bool wfb_both_orders_read_raw_stream(FILE* f, uint32_t want_sets, uint32_
     err[0] = '\0';
     char line[1024];
     char* toks[24];
+    memset(toks, 0, sizeof(toks));
     uint32_t line_no = 0u;
     bool eof = false;
 
@@ -3214,15 +3264,16 @@ static bool wfb_both_orders_read_raw_stream(FILE* f, uint32_t want_sets, uint32_
                             wfb_parse_kv(toks[2], "rounds", &v_rounds) && wfb_parse_u32_exact(v_rounds, &rounds) &&
                             wfb_parse_kv(toks[3], "repeat", &v_rep) && wfb_parse_u32_exact(v_rep, &rep) &&
                             wfb_parse_kv(toks[4], "core_cycles", &v_cyc) && wfb_parse_u32_exact(v_cyc, &cyc_flag) &&
-                            wfb_parse_kv(toks[5], "a1", &v_lbl[0]) && wfb_parse_kv(toks[6], "b1", &v_lbl[1]) &&
-                            wfb_parse_kv(toks[7], "b2", &v_lbl[2]) && wfb_parse_kv(toks[8], "a2", &v_lbl[3]) &&
+                            wfb_parse_kv(toks[5], "a1", &v_lbl[0]) && strcmp(v_lbl[0], wfb_both_arm_names[0]) == 0 &&
+                            wfb_parse_kv(toks[6], "b1", &v_lbl[1]) && strcmp(v_lbl[1], wfb_both_arm_names[1]) == 0 &&
+                            wfb_parse_kv(toks[7], "b2", &v_lbl[2]) && strcmp(v_lbl[2], wfb_both_arm_names[2]) == 0 &&
+                            wfb_parse_kv(toks[8], "a2", &v_lbl[3]) && strcmp(v_lbl[3], wfb_both_arm_names[3]) == 0 &&
                             rep == 2u && (cyc_flag == 0u || cyc_flag == 1u) &&
                             sets >= (uint32_t)BUSTER_WFB_BOTH_MIN_SETS && sets <= (uint32_t)BUSTER_WFB_MAX_COPIES &&
-                            rounds >= (uint32_t)BUSTER_WFB_BOTH_MIN_ROUNDS && rounds <= (uint32_t)BUSTER_WFB_MAX_REPS &&
-                            wfb_label_valid(v_lbl[0]) && wfb_label_valid(v_lbl[1]) && wfb_label_valid(v_lbl[2]) && wfb_label_valid(v_lbl[3]);
+                            rounds >= (uint32_t)BUSTER_WFB_BOTH_MIN_ROUNDS && rounds <= (uint32_t)BUSTER_WFB_MAX_REPS;
         if (!hdr_ok)
         {
-            snprintf(err, err_cap, "line %u: invalid both-orders header", line_no);
+            snprintf(err, err_cap, "line %u: invalid or mislabeled both-orders header", line_no);
             ok = false;
         }
         else if (want_sets != 0u && sets != want_sets)
@@ -3247,19 +3298,19 @@ static bool wfb_both_orders_read_raw_stream(FILE* f, uint32_t want_sets, uint32_
             data->has_cycles = cyc_flag == 1u;
             for (uint32_t a = 0u; a < (uint32_t)BUSTER_WFB_BOTH_ARMS; a += 1u)
             {
-                snprintf(data->labels[a], sizeof(data->labels[a]), "%s", v_lbl[a]);
+                snprintf(data->labels[a], sizeof(data->labels[a]), "%s", wfb_both_arm_names[a]);
             }
         }
     }
 
-    // 2. Initial untimed `first` lines: 4*sets lines, one per file in set then arm order.
+    // 2. Initial untimed `first` lines: 4*sets lines, one per file in set then arm order, each with order=initial.
     const uint32_t sets = data->sets;
     const uint32_t rounds = data->rounds;
     const bool has_cycles = data->has_cycles;
     uint32_t prev_set = 0u;
     uint32_t prev_arm = 0u;
     const uint32_t first_count = sets * (uint32_t)BUSTER_WFB_BOTH_ARMS;
-    const int want_first_toks = has_cycles ? 10 : 7;
+    const int want_first_toks = has_cycles ? 11 : 8;
     for (uint32_t u = 0u; ok && u < first_count; u += 1u)
     {
         const uint32_t exp_set = u / (uint32_t)BUSTER_WFB_BOTH_ARMS;
@@ -3273,31 +3324,26 @@ static bool wfb_both_orders_read_raw_stream(FILE* f, uint32_t want_sets, uint32_
         if (ok)
         {
             const int nt = wfb_split_spaces(line, toks, 24);
+            const char* v_ord = NULL;
             const char* v_set = NULL;
             const char* v_arm = NULL;
             const char* v_lbl = NULL;
-            const char* v_wall = NULL;
-            const char* v_flt = NULL;
-            const char* v_rss = NULL;
             uint32_t got_set = 0u;
             uint32_t got_arm = 0u;
             uint64_t wall_ns = 0u;
-            long faults = 0;
-            long rss_kb = 0;
             uint64_t cyc = 0u;
             uint64_t cyc_u = 0u;
             uint64_t cyc_k = 0u;
-            const bool base_ok = nt == want_first_toks && strcmp(toks[0], "first") == 0 &&
-                                 wfb_parse_kv(toks[1], "set", &v_set) && wfb_parse_u32_exact(v_set, &got_set) && got_set == exp_set &&
-                                 wfb_parse_kv(toks[2], "arm", &v_arm) && wfb_parse_arm_name(v_arm, &got_arm) && got_arm == exp_arm &&
-                                 wfb_parse_kv(toks[3], "label", &v_lbl) && strcmp(v_lbl, data->labels[exp_arm]) == 0 &&
-                                 wfb_parse_kv(toks[4], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) && wall_ns > 0u &&
-                                 wfb_parse_kv(toks[5], "faults", &v_flt) && wfb_parse_nonneg_long_exact(v_flt, &faults) &&
-                                 wfb_parse_kv(toks[6], "rss_kb", &v_rss) && wfb_parse_nonneg_long_exact(v_rss, &rss_kb);
-            const bool cyc_ok = !has_cycles || wfb_parse_cycles_tokens(toks, 7, &cyc, &cyc_u, &cyc_k);
-            if (!base_ok || !cyc_ok)
+            const bool first_ok = nt == want_first_toks && strcmp(toks[0], "first") == 0 &&
+                                  wfb_parse_kv(toks[1], "order", &v_ord) && strcmp(v_ord, "initial") == 0 &&
+                                  wfb_parse_kv(toks[2], "set", &v_set) && wfb_parse_u32_exact(v_set, &got_set) && got_set == exp_set &&
+                                  wfb_parse_kv(toks[3], "arm", &v_arm) && wfb_parse_arm_name(v_arm, &got_arm) && got_arm == exp_arm &&
+                                  wfb_parse_kv(toks[4], "label", &v_lbl) && strcmp(v_lbl, data->labels[exp_arm]) == 0 &&
+                                  wfb_parse_run_metrics(toks, nt, 5, has_cycles, &wall_ns, &cyc, &cyc_u, &cyc_k);
+            if (!first_ok)
             {
-                snprintf(err, err_cap, "line %u: malformed or misplaced first line (expected set=%u arm=%s)", line_no, exp_set, wfb_both_arm_names[exp_arm]);
+                snprintf(err, err_cap, "line %u: malformed or misplaced first line (expected order=initial set=%u arm=%s)",
+                         line_no, exp_set, wfb_both_arm_names[exp_arm]);
                 ok = false;
             }
             else
@@ -3339,9 +3385,6 @@ static bool wfb_both_orders_read_raw_stream(FILE* f, uint32_t want_sets, uint32_
                 const char* v_parm = NULL;
                 const char* v_plbl = NULL;
                 const char* v_state = NULL;
-                const char* v_wall = NULL;
-                const char* v_flt = NULL;
-                const char* v_rss = NULL;
                 uint32_t got_round = 0u;
                 uint32_t got_set = 0u;
                 uint32_t got_slot = 0u;
@@ -3349,28 +3392,23 @@ static bool wfb_both_orders_read_raw_stream(FILE* f, uint32_t want_sets, uint32_
                 uint32_t got_pset = 0u;
                 uint32_t got_parm = 0u;
                 uint64_t wall_ns = 0u;
-                long faults = 0;
-                long rss_kb = 0;
                 uint64_t cyc = 0u;
                 uint64_t cyc_u = 0u;
                 uint64_t cyc_k = 0u;
                 const bool pred_self = prev_set == step.set && prev_arm == step.arm;
-                const bool fields_ok = nt == want_sample_toks && strcmp(toks[0], exp_kind) == 0 &&
-                                       wfb_parse_kv(toks[1], "round", &v_round) && wfb_parse_u32_exact(v_round, &got_round) && got_round == raw_r &&
-                                       wfb_parse_kv(toks[2], "order", &v_order) && v_order[0] == exp_order && v_order[1] == '\0' &&
-                                       wfb_parse_kv(toks[3], "set", &v_set) && wfb_parse_u32_exact(v_set, &got_set) && got_set == step.set &&
-                                       wfb_parse_kv(toks[4], "slot", &v_slot) && wfb_parse_u32_exact(v_slot, &got_slot) && got_slot == slot &&
-                                       wfb_parse_kv(toks[5], "arm", &v_arm) && wfb_parse_arm_name(v_arm, &got_arm) && got_arm == step.arm &&
-                                       wfb_parse_kv(toks[6], "label", &v_lbl) && strcmp(v_lbl, data->labels[step.arm]) == 0 &&
-                                       wfb_parse_kv(toks[7], "prev_set", &v_pset) && wfb_parse_u32_exact(v_pset, &got_pset) && got_pset == prev_set &&
-                                       wfb_parse_kv(toks[8], "prev_arm", &v_parm) && wfb_parse_arm_name(v_parm, &got_parm) && got_parm == prev_arm &&
-                                       wfb_parse_kv(toks[9], "prev", &v_plbl) && strcmp(v_plbl, data->labels[prev_arm]) == 0 &&
-                                       wfb_parse_kv(toks[10], "state", &v_state) && strcmp(v_state, exp_state) == 0 && pred_self == (step.rep == 1u) &&
-                                       wfb_parse_kv(toks[11], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) && wall_ns > 0u &&
-                                       wfb_parse_kv(toks[12], "faults", &v_flt) && wfb_parse_nonneg_long_exact(v_flt, &faults) &&
-                                       wfb_parse_kv(toks[13], "rss_kb", &v_rss) && wfb_parse_nonneg_long_exact(v_rss, &rss_kb);
-                const bool cyc_ok = !has_cycles || wfb_parse_cycles_tokens(toks, 14, &cyc, &cyc_u, &cyc_k);
-                if (!fields_ok || !cyc_ok)
+                const bool row_ok = nt == want_sample_toks && strcmp(toks[0], exp_kind) == 0 &&
+                                    wfb_parse_kv(toks[1], "round", &v_round) && wfb_parse_u32_exact(v_round, &got_round) && got_round == raw_r &&
+                                    wfb_parse_kv(toks[2], "order", &v_order) && v_order[0] == exp_order && v_order[1] == '\0' &&
+                                    wfb_parse_kv(toks[3], "set", &v_set) && wfb_parse_u32_exact(v_set, &got_set) && got_set == step.set &&
+                                    wfb_parse_kv(toks[4], "slot", &v_slot) && wfb_parse_u32_exact(v_slot, &got_slot) && got_slot == slot &&
+                                    wfb_parse_kv(toks[5], "arm", &v_arm) && wfb_parse_arm_name(v_arm, &got_arm) && got_arm == step.arm &&
+                                    wfb_parse_kv(toks[6], "label", &v_lbl) && strcmp(v_lbl, data->labels[step.arm]) == 0 &&
+                                    wfb_parse_kv(toks[7], "prev_set", &v_pset) && wfb_parse_u32_exact(v_pset, &got_pset) && got_pset == prev_set &&
+                                    wfb_parse_kv(toks[8], "prev_arm", &v_parm) && wfb_parse_arm_name(v_parm, &got_parm) && got_parm == prev_arm &&
+                                    wfb_parse_kv(toks[9], "prev", &v_plbl) && strcmp(v_plbl, data->labels[prev_arm]) == 0 &&
+                                    wfb_parse_kv(toks[10], "state", &v_state) && strcmp(v_state, exp_state) == 0 && pred_self == (step.rep == 1u) &&
+                                    wfb_parse_run_metrics(toks, nt, 11, has_cycles, &wall_ns, &cyc, &cyc_u, &cyc_k);
+                if (!row_ok)
                 {
                     if (nt > 0 && strcmp(toks[0], "both-orders-end") == 0)
                     {
@@ -3540,17 +3578,15 @@ static void wfb_both_orders_print(const WfbBothOrdersData* data, const WfbBothOr
         const double r_mean = r_sum / (double)sets;
         const double f_spread = f_min > 0.0 ? (f_max / f_min - 1.0) * 100.0 : NAN;
         const double r_spread = r_min > 0.0 ? (r_max / r_min - 1.0) * 100.0 : NAN;
-        char name[80];
-        snprintf(name, sizeof(name), "%s (%s)", wfb_both_arm_names[arm], data->labels[arm]);
         printf("  %-24s F mean=%8.3f ms (spread %.2f%%) | R mean=%8.3f ms (spread %.2f%%)",
-               name, f_mean * 1e-6, f_spread, r_mean * 1e-6, r_spread);
+               wfb_both_arm_names[arm], f_mean * 1e-6, f_spread, r_mean * 1e-6, r_spread);
         if (src_bytes > 0u && f_mean > 0.0 && r_mean > 0.0)
         {
             printf(" | %5.3f GB/s", (double)src_bytes / (0.5 * (f_mean + r_mean)));
         }
         printf("\n");
     }
-    printf("both-orders | time   | B/A | between-files %.4f [%.4f, %.4f] (n=%u sets, df=%u) | between-rounds %.4f [%.4f, %.4f] (R=%u rounds, k=%u, df=%u)\n",
+    printf("both-orders | time   | B/A | between-files %.6f [%.6f, %.6f] (n=%u sets, df=%u) | between-rounds %.6f [%.6f, %.6f] (R=%u rounds, k=%u, df=%u)\n",
            wall_ci->files.ratio, wall_ci->files.low, wall_ci->files.high, sets, sets - 1u,
            wall_ci->rounds.ratio, wall_ci->rounds.low, wall_ci->rounds.high, rounds, cut, retained - 1u);
     if (data->has_cycles && cyc_ci != NULL && cyc_ci->ok)
@@ -3568,12 +3604,10 @@ static void wfb_both_orders_print(const WfbBothOrdersData* data, const WfbBothOr
                 u_sum += 0.5 * (wfb_median_u64_exact(data->cycles_u.values[0][i][arm], rounds) + wfb_median_u64_exact(data->cycles_u.values[1][i][arm], rounds));
                 k_sum += 0.5 * (wfb_median_u64_exact(data->cycles_k.values[0][i][arm], rounds) + wfb_median_u64_exact(data->cycles_k.values[1][i][arm], rounds));
             }
-            char name[80];
-            snprintf(name, sizeof(name), "%s (%s)", wfb_both_arm_names[arm], data->labels[arm]);
             printf("  %-24s F mean=%8.3fM | R mean=%8.3fM (u=%7.3fM k=%6.3fM)\n",
-                   name, (f_sum / (double)sets) * 1e-6, (r_sum / (double)sets) * 1e-6, (u_sum / (double)sets) * 1e-6, (k_sum / (double)sets) * 1e-6);
+                   wfb_both_arm_names[arm], (f_sum / (double)sets) * 1e-6, (r_sum / (double)sets) * 1e-6, (u_sum / (double)sets) * 1e-6, (k_sum / (double)sets) * 1e-6);
         }
-        printf("both-orders | cycles | B/A | between-files %.4f [%.4f, %.4f] (n=%u sets, df=%u) | between-rounds %.4f [%.4f, %.4f] (R=%u rounds, k=%u, df=%u)\n",
+        printf("both-orders | cycles | B/A | between-files %.6f [%.6f, %.6f] (n=%u sets, df=%u) | between-rounds %.6f [%.6f, %.6f] (R=%u rounds, k=%u, df=%u)\n",
                cyc_ci->files.ratio, cyc_ci->files.low, cyc_ci->files.high, sets, sets - 1u,
                cyc_ci->rounds.ratio, cyc_ci->rounds.low, cyc_ci->rounds.high, rounds, cut, retained - 1u);
     }
@@ -3882,7 +3916,19 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
     char** var_argv[BUSTER_WFB_MAX_VARIANTS];
     char** eff_argv[BUSTER_WFB_MAX_VARIANTS];
     const char* var_label[BUSTER_WFB_MAX_VARIANTS];
-    const int nv = wfb_pair_split(groups, ngroups_args, var_label, var_argv);
+    bool bad_delims = false;
+    if (config->both_orders)
+    {
+        bad_delims = ngroups_args <= 0 || strcmp(groups[0], ":::") == 0 || strcmp(groups[ngroups_args - 1], ":::") == 0;
+        for (int i = 0; !bad_delims && i + 1 < ngroups_args; i += 1)
+        {
+            if (strcmp(groups[i], ":::") == 0 && strcmp(groups[i + 1], ":::") == 0)
+            {
+                bad_delims = true;
+            }
+        }
+    }
+    const int nv = bad_delims ? 0 : wfb_pair_split(groups, ngroups_args, var_label, var_argv);
     const int copies = config->copies;
     const uint32_t unit_count = (uint32_t)nv * (uint32_t)(copies > 0 ? copies : 1);
     bool arms_ok = nv >= 1 && nv <= BUSTER_WFB_MAX_VARIANTS;
@@ -3892,7 +3938,13 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
     }
     if (config->both_orders)
     {
-        if (!wfb_both_orders_validate_args(nv, var_label, var_argv, config))
+        if (bad_delims)
+        {
+            fprintf(stderr, "wf_bench: --both-orders: unexpected leading, trailing or empty ':::' delimiter\n");
+            result = 2;
+            done = true;
+        }
+        else if (!wfb_both_orders_validate_args(nv, var_label, var_argv, config))
         {
             result = 2;
             done = true;
@@ -7204,8 +7256,8 @@ static int wfb_self_test_both_orders(void)
             {
                 char pbuf[8192];
                 print_ok = wfb_test_capture_both_print(data, &t_ci, &c_ci, pbuf, sizeof(pbuf)) &&
-                           strstr(pbuf, "both-orders | time   | B/A | between-files 1.1035 [1.1026, 1.1043] (n=8 sets, df=7) | between-rounds 1.1034 [1.0995, 1.1073] (R=15 rounds, k=3, df=8)") != NULL &&
-                           strstr(pbuf, "both-orders | cycles | B/A | between-files 1.0775 [1.0759, 1.0792] (n=8 sets, df=7) | between-rounds 1.0774 [1.0739, 1.0808] (R=15 rounds, k=3, df=8)") != NULL &&
+                           strstr(pbuf, "both-orders | time   | B/A | between-files 1.103475 [1.102623, 1.104328] (n=8 sets, df=7) | between-rounds 1.103419 [1.099527, 1.107325] (R=15 rounds, k=3, df=8)") != NULL &&
+                           strstr(pbuf, "both-orders | cycles | B/A | between-files 1.077531 [1.075876, 1.079188] (n=8 sets, df=7) | between-rounds 1.077373 [1.073931, 1.080827] (R=15 rounds, k=3, df=8)") != NULL &&
                            strstr(pbuf, "to A1") == NULL && strstr(pbuf, "copy-gmean") == NULL && strstr(pbuf, "round-trim") == NULL && strstr(pbuf, "paired-trim") == NULL;
             }
         }
@@ -7743,8 +7795,23 @@ int main(int argc, char** argv)
             errno = 0;
             const long value = strtol(text, &end, 10);
             reps_set = true;
-            reps_ok = errno == 0 && end != text && *end == '\0' && value >= 1 && value <= BUSTER_WFB_MAX_REPS;
-            reps = (int)atoi(text);
+            reps_ok = errno == 0 && end != text && *end == '\0' && value >= 1L && value <= (long)BUSTER_WFB_MAX_REPS;
+            if (errno == ERANGE)
+            {
+                reps = (value == LONG_MAX) ? BUSTER_WFB_MAX_REPS : 1;
+            }
+            else if (end == text || value < 1L)
+            {
+                reps = 1;
+            }
+            else if (value > (long)BUSTER_WFB_MAX_REPS)
+            {
+                reps = BUSTER_WFB_MAX_REPS;
+            }
+            else
+            {
+                reps = (int)value;
+            }
         }
         else if (strcmp(argv[i], "--repeat") == 0 && i + 1 < argc)
         {
