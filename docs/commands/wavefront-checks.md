@@ -331,9 +331,8 @@ build/wf_gates --fixture errors build/buster-cc clang build/buster-opt # or name
   error `buster-opt` lost when nothing but B1 read it. Each goes into eight functions (`wf_er_functions`): alone, held back until
   something names it, and in six that B1, K-Emit or the last step refuse. The error comes first, with `--opt-strict` too. A valid
   body in each shows that the function is still refused, for the reason that its row gives.
-- **`names`:** `names/names.txt` has units that need a name, a size or a member that only comes after the function (C17
-  6.2.1p7, #6172), and programs that a later or an inner declaration must not change. Block declarations through function
-  typedefs also run under strict, verified `-O2` in C90 and GNU90 (#7189).
+- **`names`** tests later and hidden declarations (`names/names.txt`, C17 6.2.1p7, #6172) and block declarations
+  through function typedefs with strict, verified `-O2` in C90 and GNU90 (#7189).
 - **`references`:** `references/references.txt` has a held-back function with an error in it, and 26 ways to name it or not to.
   `references/dead_code.txt` has 165 programs with code that can't run (#6319, #6454). They name functions that don't exist there, so they
   link only if the code left no reference, and end with a status that shows what did run: also what a `goto` or a `case` can get
