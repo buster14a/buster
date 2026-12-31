@@ -178,9 +178,6 @@ where it is called, and one count of arguments.
   B1 a comparison in it stays one, for the branch that tests it.
 - **Where nothing evaluates the call,** its arguments are read all the same, an ordinary function's too, and what the emitters refuse is
   refused: an undeclared name, a wrong operand, a lane that isn't constant.
-- **A bare name** cannot stand for a call to a value-returning `__atomic_*` keyword, `__builtin_inf`, `__builtin_inff`,
-  `__builtin_huge_val` or `__builtin_offsetof` ([#7185](https://github.com/buster14a/buster/issues/7185)). Even a call that takes
-  no arguments needs its parentheses. The same check applies to `__builtin_offsetof` in constant expressions.
 - **`__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`** compute the exact result in a representation that holds it,
   `__int128` in `-O0` for operands and results of up to 64 bits, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
   stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 128 bits.
