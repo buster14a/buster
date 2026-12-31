@@ -37,6 +37,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <math.h>
 #include <sched.h>
 #include <spawn.h>
@@ -4090,8 +4091,10 @@ static bool wfb_write_test_elf(const char* path, const WfbHotSet* set, const uin
 static bool wfb_self_test_placement_sets(const uint64_t a0[BUSTER_WFB_HOT_SYM_COUNT], const uint64_t a1[BUSTER_WFB_HOT_SYM_COUNT])
 {
     char room[] = "/tmp/wf-bench-places.XXXXXX";
-    bool ok = mkdtemp(room) != NULL;
+    const bool made = mkdtemp(room) != NULL;
+    bool ok = made;
     char paths[6][64];
+    uint32_t named = 0u; // the paths that are set, whether their files were written whole, in part or not at all
     const char* const names[6] = { "cc0", "cc1", "opt0", "opt1", "renamed0", "renamed1" };
     for (uint32_t i = 0u; ok && i < 6u; i += 1u)
     {
@@ -4104,6 +4107,7 @@ static bool wfb_self_test_placement_sets(const uint64_t a0[BUSTER_WFB_HOT_SYM_CO
             addrs[k] = strcmp(name, "wf_sink_walk_expr") == 0 || strcmp(name, "wf_eval_expr_base") == 0 || strcmp(name, "wf_lower_function_body_base") == 0 || strcmp(name, "wf_opt_ssa_finalize") == 0 ? 0u : addrs[k];
         }
         snprintf(paths[i], sizeof(paths[i]), "%s/%s", room, names[i]);
+        named = i + 1u;
         ok = wfb_write_test_elf(paths[i], i < 2u ? &wfb_hot_driver : &wfb_hot_optimizer, addrs);
     }
     static const struct
@@ -4136,11 +4140,14 @@ static bool wfb_self_test_placement_sets(const uint64_t a0[BUSTER_WFB_HOT_SYM_CO
         int status = 0;
         ok = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == cases[c].status && (set == &wfb_hot_optimizer) == cases[c].optimizer;
     }
-    for (uint32_t i = 0u; i < 6u; i += 1u)
+    for (uint32_t i = 0u; i < named; i += 1u)
     {
         (void)unlink(paths[i]);
     }
-    (void)rmdir(room);
+    if (made)
+    {
+        ok = rmdir(room) == 0 && ok;
+    }
     return ok;
 }
 

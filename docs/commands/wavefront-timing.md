@@ -158,10 +158,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     both the sample count (`8 * copies * rounds`) and the medians. A retry has its own count. Historical `wall.c`,
     `split.c` and `cold.c` scripts with a fixed 25 belong with their original records. Each hold first pins itself
     to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
-    Then each driver shows that it is the one of this sweep, since all are called `buster-cc` and the timed copies have names
-    of their own (#7174). `buster-cc` makes `-O0`'s code of a small unit under `-O2`, too, `buster-opt` optimizes it and
-    `--opt-list` says so, and `buster-cxx` reads C++. A driver that doesn't ends the hold, and already ends `--sweep build`
-    where the CPU runs the drivers. A new way to choose the compiler or its mode needs its question in `wfs_shows_mode`.
+    Then each driver shows that it is the one of this sweep (#7174). All are called `buster-cc` there, and the timed copies have
+    names of their own, `wf_bench-…`. So it is a copy with such a name that is asked, and first with the arguments of the
+    timing, on a small unit. A `buster-cc` makes `-O0`'s code of it, under `-O2` as well. A `buster-opt` optimizes it, and with
+    `--opt-list` it says so of the same object. A `buster-cxx` takes a good unit and refuses a broken one. A build that is
+    something else ends the hold before its first cell, and already ends `--sweep build` where the CPU runs the drivers. The
+    copies are removed, and the timed ones are new files. A new way to choose the compiler or its mode needs its question in
+    `wfs_asks`.
     Each timed cell also rechecks the selected corpus before taking any samples. SHA-256 of the files and
     descriptor uses the same implementation as `fetch-suite` on x86-64 with SHA, SSSE3 and SSE4.1, and
     the portable object-record implementation elsewhere. No digest is cached across cells.
