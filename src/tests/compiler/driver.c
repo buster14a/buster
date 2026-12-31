@@ -3297,6 +3297,50 @@ static bool wf_test_predef_reuse_same_ptr(void)
     return ok;
 }
 
+// Exercise the inline path and the spill at row 33. Each parent must retain its old row while its
+// replacement refers to the evaluated child. The same change a second time must reuse all the rows.
+static bool wf_test_reword_path(void)
+{
+    const uint32_t before = wf_ty_scalar(2u, false);
+    const uint32_t after = wf_ty_scalar(3u, false);
+    WfType original = wf_type_make(before, 0u);
+    bool ok = true;
+    for (uint32_t i = 1u; i <= 65u && ok; i += 1u)
+    {
+        original = wf_type_row_cold(&eng, (WfTypeRow){
+                                               .word = before,
+                                               .of_word = before,
+                                               .of_code = original.code,
+                                               .kind = WF_ROW_ALIGNED,
+                                               .number = 16u,
+                                           });
+        if (i == 32u || i == 33u || i == 65u)
+        {
+            WfType value = wf_type_reword_cold(&eng, original.code, after);
+            const uint32_t count = eng.type_row_count;
+            const WfType same = wf_type_reword_cold(&eng, original.code, after);
+            ok = !eng.failed && same.code == value.code && count == eng.type_row_count &&
+                 wf_type_row_of(&eng, original.code)->word == before;
+            for (uint32_t left = i; ok && left > 0u; left -= 1u)
+            {
+                ok = wf_type_kind(&eng, value) == WF_ROW_ALIGNED;
+                if (ok)
+                {
+                    const WfTypeRow row = *wf_type_row_of(&eng, value.code);
+                    ok = row.word == after && row.of_word == after && row.number == 16u;
+                    value = wf_type_make(row.of_word, row.of_code);
+                }
+            }
+            ok = ok && value.code == 0u && value.word == after;
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: rebuilding the evaluated type path\n");
+    }
+    return ok;
+}
+
 // Cross-mode warm-reset and persistent-batch isolation for C23 typeof / typeof_unqual (#6765).
 static bool wf_test_c23_typeof_isolation(void)
 {
@@ -3487,6 +3531,7 @@ static bool wf_test_c23_typeof_isolation(void)
                             (int)built, got, eng.fail_reason != NULL ? eng.fail_reason : "(none)");
                     ok = false;
                 }
+                ok = ok && wf_test_reword_path();
                 wf_engine_destroy(&eng);
             }
             else
