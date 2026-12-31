@@ -29945,10 +29945,12 @@ static inline __attribute__((always_inline)) uint64_t wf_addr_word(const uint8_t
 // `&p`, `&(p)`, `&((p))` stay marked; an inner `&p` (e.g. `&p[foo(&p)]`, `&(&p)[0]`) is an ampersand of
 // its own and marks `p` independently. Missing a mark leaves a variable in a register
 // and is wrong code; an extra one costs a frame slot.
-// `&__extension__ x` and `&__real__ x` address x too. What `&_Generic(...)` addresses, its type decides: any name may be it.
+// `&__extension__ x` and `&__real__ x` address x too. What `&_Generic(...)` addresses, its type decides, and what `&__builtin_choose_expr(...)` does, its constant: any name may
+// be it.
 BUSTER_WF_COLD_OZ
-static uint32_t wf_addr_name_cold(const WfTile* tile, uint32_t q, uint32_t body_end)
+static uint32_t wf_addr_name_cold(const WfEngine* eng, uint32_t q, uint32_t body_end)
 {
+    const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint32_t first = q;
     uint32_t name = 0u;
@@ -29958,7 +29960,7 @@ static uint32_t wf_addr_name_cold(const WfTile* tile, uint32_t q, uint32_t body_
         words += kinds[q] != WF_TOK_LPAREN ? 1u : 0u;
         q += 1u;
     }
-    if (q < body_end && kinds[q] == WF_TOK_KW_GENERIC)
+    if (q < body_end && (kinds[q] == WF_TOK_KW_GENERIC || (kinds[q + 1u] == WF_TOK_LPAREN && wf_is_named_builtin(eng, q, WF_BUILTIN_CHOOSE_EXPR))))
     {
         name = UINT32_MAX;
     }
@@ -30031,7 +30033,7 @@ static void wf_scan_addr_names_warm(WfEngine* eng, uint32_t s, uint32_t stop, ui
         for (uint32_t k = 0u; k < n && !all; k += 1u)
         {
             const uint32_t q = places[k] + 1u;
-            const uint32_t name = BUSTER_LIKELY(kinds[q] == WF_TOK_IDENT) ? datas[q] : wf_addr_name_cold(tile, q, body_end);
+            const uint32_t name = BUSTER_LIKELY(kinds[q] == WF_TOK_IDENT && kinds[q + 1u] != WF_TOK_LPAREN) ? datas[q] : wf_addr_name_cold(eng, q, body_end);
             if (BUSTER_UNLIKELY(count == 64u))
             {
                 count = wf_addr_names_once_cold(names);
