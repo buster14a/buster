@@ -1100,8 +1100,8 @@ wf_init_take_bytes_cold
 wf_pp_resolve_single_func_alias_cold
 wf_place_ask_prefix_cold
 wf_pp_if_any_live_cold
-wf_failure_put
 wf_failure_take_back
+wf_failure_put
 wf_place_is_through_cold
 wf_counted_before_cold
 wf_pp_single_is_plain
@@ -1449,9 +1449,9 @@ wf_array_literal_init_cold
 wf_pp_copy_spliced_cold
 wf_is_known_ident_builtin_cold
 wf_splice_join_tokens_cold
-wf_init_take_anon_cold
 wf_jump_labels_cold
 wf_note_linked_cold
+wf_init_take_anon_cold
 wf_lower_stmt_other_cold.jmp_rax
 wf_data_reloc_find_cold
 wf_lex_string_line_cold
@@ -1463,8 +1463,8 @@ wf_discard_cast_cold
 wf_declare_vla_cold
 wf_struct_cast_invalid_cold
 wf_literal_type_cold
-wf_named_builtin_find_cold
 wf_vla_total_cold
+wf_named_builtin_find_cold
 wf_pp_skip_call_commas
 wf_pp_line_digits_cold
 wf_asm_plain_undef_matches_cold
@@ -1493,8 +1493,8 @@ wf_note_const_leaf_cold
 wf_cleanup_goto_cold
 wf_pp_number_over_cold
 wf_inl_store_body
-wf_const_neg_i64_cold
 wf_vla_count_cold
+wf_const_neg_i64_cold
 wf_elf_map_begin_cold
 wf_builtin_type_cold
 wf_bind_block_proto_cold
@@ -1551,9 +1551,9 @@ wf_lex_tile_end_prefix_cold
 wf_pp_emit_or_spill_soa_cold
 wf_pp_spill_run_cold
 wf_eval_builtin_arg_cold
+wf_const_step
 wf_declare_param_cold
 wf_pp_string_kind
-wf_const_step
 wf_ce_string_type_cold
 wf_emit_floor_ceil_cold
 wf_tile_grow_cold
