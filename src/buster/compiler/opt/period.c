@@ -16,6 +16,8 @@
 // The copy lives only through code generation. A refusal, including a full table, leaves B1 alone.
 #pragma once
 
+#include <buster/compiler/opt/rewrite.c>
+
 #define BUSTER_WF_PERIOD_HOMES 8u
 #define BUSTER_WF_PERIOD_ROWS 128u
 #define BUSTER_WF_PERIOD_TESTS 16u
@@ -461,118 +463,27 @@ typedef struct WfPeriodBuild WfPeriodBuild;
 struct WfPeriodBuild
 {
     const WfPeriod* p;
-    WfOptFunc fn;
+    WfRewrite out;
     uint32_t bound;
     uint32_t total;
     uint32_t modulus;
     uint32_t anchor[BUSTER_WF_PERIOD_HOMES];
     uint32_t current[BUSTER_WF_PERIOD_HOMES];
-    bool full;
 };
-
-static uint32_t wf_period_emit(WfPeriodBuild* w, WfOptInst inst, WfOptInstAux aux)
-{
-    WfOptFunc* const fn = &w->fn;
-    uint32_t id = 0u;
-    if (fn->inst_count < fn->inst_cap)
-    {
-        id = fn->inst_count;
-        fn->insts[id] = inst;
-        fn->aux[id] = aux;
-        fn->inst_count += 1u;
-    }
-    else
-    {
-        w->full = true;
-    }
-    return id;
-}
-
-static uint32_t wf_period_op(WfPeriodBuild* w, uint8_t op, uint8_t ty, uint32_t a, uint32_t b, uint64_t imm)
-{
-    const WfOptInst inst = {
-        .op = op,
-        .ty = ty,
-        .flags = (wf_ir_op_traits[op] & WF_IR_TR_INT_WRAP) != 0u ? BUSTER_WF_IR_F_WRAP : 0u,
-        .op0 = a,
-        .op1 = b,
-        .op2 = BUSTER_WF_IR_VAL_NONE,
-    };
-    return wf_period_emit(w, inst, (WfOptInstAux){ .imm_u64 = imm });
-}
-
-static uint32_t wf_period_literal(WfPeriodBuild* w, uint8_t ty, uint64_t n)
-{
-    return wf_period_op(w, WF_IR_OP_ICONST, ty, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, n);
-}
 
 static uint32_t wf_period_calc(WfPeriodBuild* w, uint8_t op, uint32_t a, uint32_t b)
 {
-    return wf_period_op(w, op, WF_IR_TY_I64, a, b, 0u);
+    return wf_rewrite_op(&w->out, op, WF_IR_TY_I64, a, b, 0u);
 }
 
 static uint32_t wf_period_widen(WfPeriodBuild* w, uint8_t ty, uint32_t v)
 {
-    return ty == WF_IR_TY_I64 ? v : wf_period_op(w, WF_IR_OP_ZEXT, WF_IR_TY_I64, v, BUSTER_WF_IR_VAL_NONE, 0u);
+    return ty == WF_IR_TY_I64 ? v : wf_rewrite_op(&w->out, WF_IR_OP_ZEXT, WF_IR_TY_I64, v, BUSTER_WF_IR_VAL_NONE, 0u);
 }
 
 static uint32_t wf_period_cmp(WfPeriodBuild* w, uint32_t pred, uint32_t a, uint32_t b)
 {
-    return wf_period_op(w, WF_IR_OP_ICMP, WF_IR_TY_I1, a, b, pred);
-}
-
-static void wf_period_write(WfPeriodBuild* w, uint32_t home, uint32_t val)
-{
-    WfOptFunc* const fn = &w->fn;
-    if (fn->home_write_count < fn->home_write_cap)
-    {
-        fn->home_writes[fn->home_write_count] = (WfOptHomeWrite){ .home = home, .val = val };
-        fn->home_write_count += 1u;
-    }
-    else
-    {
-        w->full = true;
-    }
-}
-
-static void wf_period_begin(WfPeriodBuild* w)
-{
-    WfOptFunc* const fn = &w->fn;
-    if (fn->block_count < fn->block_cap)
-    {
-        fn->blocks[fn->block_count] = (WfOptBlock){
-            .inst_off = fn->inst_count,
-            .hw_off = fn->home_write_count,
-        };
-        fn->block_count += 1u;
-    }
-    else
-    {
-        w->full = true;
-    }
-}
-
-static void wf_period_branch(WfPeriodBuild* w, uint32_t test, uint32_t yes, uint32_t no)
-{
-    WfOptFunc* const fn = &w->fn;
-    WfOptBlock* const bb = &fn->blocks[fn->block_count - 1u];
-    if (yes == no)
-    {
-        wf_period_op(w, WF_IR_OP_BR, WF_IR_TY_VOID, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, yes);
-    }
-    else
-    {
-        const WfOptInst term = {
-            .op = WF_IR_OP_COND_BR,
-            .ty = WF_IR_TY_VOID,
-            .op0 = test,
-            .op1 = yes,
-            .op2 = no,
-        };
-        wf_period_emit(w, term, (WfOptInstAux){ 0 });
-    }
-    bb->inst_count = fn->inst_count - bb->inst_off;
-    bb->hw_count = fn->home_write_count - bb->hw_off;
+    return wf_rewrite_op(&w->out, WF_IR_OP_ICMP, WF_IR_TY_I1, a, b, pred);
 }
 
 // The count of taken turns from a to b. In particular x-- in the header is copied on every taken
@@ -584,7 +495,7 @@ static uint32_t wf_period_distance(WfPeriodBuild* w, uint32_t a, uint32_t b)
     const uint32_t lhs = p->down ? a : b;
     const uint32_t rhs = p->down ? b : a;
     const bool zero = wf_period_const(p->src, rhs) && p->src->aux[rhs].imm_u64 == 0u;
-    const uint32_t diff = zero ? lhs : wf_period_op(w, WF_IR_OP_SUB, ty, lhs, rhs, 0u);
+    const uint32_t diff = zero ? lhs : wf_rewrite_op(&w->out, WF_IR_OP_SUB, ty, lhs, rhs, 0u);
     return wf_period_widen(w, ty, diff);
 }
 
@@ -603,19 +514,19 @@ static void wf_period_step(WfPeriodBuild* w)
     }
     for (uint32_t h = 0u; h < nh; h += 1u)
     {
-        cur[h] = w->fn.inst_cap + h;
+        cur[h] = w->out.fn.inst_cap + h;
     }
     for (uint32_t b = 1u; b + 1u < src->block_count; b += 1u)
     {
         const WfOptBlock* const bb = &src->blocks[b];
         for (uint32_t i = bb->inst_off; i < wf_period_end(bb); i += 1u)
         {
-            map[i] = wf_period_emit(w, src->insts[i], src->aux[i]);
-            if (w->full)
+            map[i] = wf_rewrite_emit(&w->out, src->insts[i], src->aux[i]);
+            if (w->out.full)
             {
                 break;
             }
-            wf_hts_remap_inst(&w->fn, map[i], ni, nh, map, cur);
+            wf_hts_remap_inst(&w->out.fn, map[i], ni, nh, map, cur);
         }
         uint32_t next[BUSTER_WF_PERIOD_HOMES];
         for (uint32_t k = 0u; k < bb->hw_count; k += 1u)
@@ -632,9 +543,9 @@ static void wf_period_step(WfPeriodBuild* w)
     for (uint32_t h = 0u; h < nh; h += 1u)
     {
         w->current[h] = cur[h];
-        if (cur[h] != w->fn.inst_cap + h)
+        if (cur[h] != w->out.fn.inst_cap + h)
         {
-            wf_period_write(w, h, cur[h]);
+            wf_rewrite_write(&w->out, h, cur[h]);
         }
     }
 }
@@ -653,11 +564,11 @@ static uint32_t wf_period_dot(WfPeriodBuild* w, WfPeriodRow row, const uint32_t*
         uint32_t v = d[h];
         if (c != 1u && !sub)
         {
-            v = wf_period_calc(w, WF_IR_OP_MUL, v, wf_period_literal(w, WF_IR_TY_I64, c));
+            v = wf_period_calc(w, WF_IR_OP_MUL, v, wf_rewrite_literal(&w->out, WF_IR_TY_I64, c));
         }
         if (sum == BUSTER_WF_IR_VAL_NONE)
         {
-            sum = sub ? wf_period_op(w, WF_IR_OP_NEG, WF_IR_TY_I64, v, BUSTER_WF_IR_VAL_NONE, 0u) : v;
+            sum = sub ? wf_rewrite_op(&w->out, WF_IR_OP_NEG, WF_IR_TY_I64, v, BUSTER_WF_IR_VAL_NONE, 0u) : v;
         }
         else
         {
@@ -671,7 +582,7 @@ static uint32_t wf_period_dot(WfPeriodBuild* w, WfPeriodRow row, const uint32_t*
 static uint32_t wf_period_diff(WfPeriodBuild* w, uint32_t h, uint32_t now)
 {
     const uint8_t ty = w->p->src->home_tys[h];
-    const uint32_t v = wf_period_op(w, WF_IR_OP_SUB, ty, now, w->anchor[h], 0u);
+    const uint32_t v = wf_rewrite_op(&w->out, WF_IR_OP_SUB, ty, now, w->anchor[h], 0u);
     return wf_period_widen(w, ty, v);
 }
 
@@ -704,11 +615,11 @@ static uint32_t wf_period_match(WfPeriodBuild* w)
         uint32_t v = (homes & (homes - 1u)) == 0u ? d[__builtin_ctz(homes)] : wf_period_dot(w, t.row, d, t.bits);
         if (t.bits < 64u)
         {
-            v = wf_period_calc(w, WF_IR_OP_AND, v, wf_period_literal(w, WF_IR_TY_I64, wf_period_mask(t.bits)));
+            v = wf_period_calc(w, WF_IR_OP_AND, v, wf_rewrite_literal(&w->out, WF_IR_TY_I64, wf_period_mask(t.bits)));
         }
         any = any == BUSTER_WF_IR_VAL_NONE ? v : wf_period_calc(w, WF_IR_OP_OR, any, v);
     }
-    return wf_period_cmp(w, WF_IR_ICMP_EQ, any, wf_period_literal(w, WF_IR_TY_I64, 0u));
+    return wf_period_cmp(w, WF_IR_ICMP_EQ, any, wf_rewrite_literal(&w->out, WF_IR_TY_I64, 0u));
 }
 
 // q includes the observed period. Compute choose(q,2) by halving the even factor before multiplication:
@@ -727,13 +638,13 @@ static void wf_period_jump(WfPeriodBuild* w)
     }
     else if (p->fixed != 0u)
     {
-        period = wf_period_literal(w, WF_IR_TY_I64, p->fixed);
+        period = wf_rewrite_literal(&w->out, WF_IR_TY_I64, p->fixed);
         const uint32_t shift = (uint32_t)__builtin_ctz(p->fixed);
-        q = shift == 0u ? w->total : wf_period_calc(w, WF_IR_OP_LSHR, w->total, wf_period_literal(w, WF_IR_TY_I64, shift));
+        q = shift == 0u ? w->total : wf_period_calc(w, WF_IR_OP_LSHR, w->total, wf_rewrite_literal(&w->out, WF_IR_TY_I64, shift));
     }
     else
     {
-        period = wf_period_distance(w, w->anchor[iv], w->fn.inst_cap + iv);
+        period = wf_period_distance(w, w->anchor[iv], w->out.fn.inst_cap + iv);
         // A home operand reads its value in this block. Use the snapshot directly, including when
         // subtracting a zero start in the anchor block reduced to a bare counter home.
         const uint32_t remaining = wf_period_distance(w, w->anchor[iv], w->bound);
@@ -745,18 +656,18 @@ static void wf_period_jump(WfPeriodBuild* w)
             const uint32_t h = p->dividend;
             const uint8_t ty = src->home_tys[h];
             const uint32_t base = wf_period_widen(w, ty, w->anchor[h]);
-            const uint32_t max = wf_period_literal(w, WF_IR_TY_I64, wf_period_mask(wf_ir_type_bits(ty)));
+            const uint32_t max = wf_rewrite_literal(&w->out, WF_IR_TY_I64, wf_period_mask(wf_ir_type_bits(ty)));
             const uint32_t room = wf_period_calc(w, WF_IR_OP_SUB, max, base);
             const uint32_t max_delta = wf_period_calc(w, WF_IR_OP_UDIV, room, q);
-            const uint32_t delta = wf_period_diff(w, h, w->fn.inst_cap + h);
-            wf_period_branch(w, wf_period_cmp(w, WF_IR_ICMP_ULE, delta, max_delta), w->fn.block_count, 1u);
-            wf_period_begin(w);
+            const uint32_t delta = wf_period_diff(w, h, w->out.fn.inst_cap + h);
+            wf_rewrite_branch(&w->out, wf_period_cmp(w, WF_IR_ICMP_ULE, delta, max_delta), w->out.fn.block_count, 1u);
+            wf_rewrite_begin(&w->out);
         }
     }
     uint32_t factor = 0u;
     if (p->drift)
     {
-        const uint32_t one = wf_period_literal(w, WF_IR_TY_I64, 1u);
+        const uint32_t one = wf_rewrite_literal(&w->out, WF_IR_TY_I64, 1u);
         const uint32_t half = wf_period_calc(w, WF_IR_OP_LSHR, q, one);
         const uint32_t odd = wf_period_calc(w, WF_IR_OP_OR, wf_period_calc(w, WF_IR_OP_SUB, q, one), one);
         factor = wf_period_calc(w, WF_IR_OP_MUL, half, odd);
@@ -770,7 +681,7 @@ static void wf_period_jump(WfPeriodBuild* w)
     {
         if ((p->equal & (1u << h)) == 0u)
         {
-            d[h] = wf_period_diff(w, h, w->fn.inst_cap + h);
+            d[h] = wf_period_diff(w, h, w->out.fn.inst_cap + h);
         }
     }
     for (uint32_t h = 0u; h < src->home_count; h += 1u)
@@ -786,12 +697,12 @@ static void wf_period_jump(WfPeriodBuild* w)
             }
             if (ty != WF_IR_TY_I64)
             {
-                v = wf_period_op(w, WF_IR_OP_TRUNC, ty, v, BUSTER_WF_IR_VAL_NONE, 0u);
+                v = wf_rewrite_op(&w->out, WF_IR_OP_TRUNC, ty, v, BUSTER_WF_IR_VAL_NONE, 0u);
             }
-            wf_period_write(w, h, wf_period_op(w, WF_IR_OP_ADD, ty, w->anchor[h], v, 0u));
+            wf_rewrite_write(&w->out, h, wf_rewrite_op(&w->out, WF_IR_OP_ADD, ty, w->anchor[h], v, 0u));
         }
     }
-    wf_period_branch(w, 0u, 1u, 1u);
+    wf_rewrite_branch(&w->out, 0u, 1u, 1u);
 }
 
 // A pre-test on the original relation protects empty and negative ranges. The subtraction is modular,
@@ -804,12 +715,12 @@ static void wf_period_guard(WfPeriodBuild* w, uint32_t enter)
     uint32_t bound = p->bound;
     if (bound >= wf_period_end(p->src->blocks))
     {
-        bound = wf_period_literal(w, ty, p->src->aux[bound].imm_u64);
+        bound = wf_rewrite_literal(&w->out, ty, p->src->aux[bound].imm_u64);
     }
     if (p->modulus != BUSTER_WF_IR_VAL_NONE)
     {
         const uint8_t mt = p->src->home_tys[p->dividend];
-        const uint32_t m = p->modulus < wf_period_end(p->src->blocks) ? p->modulus : wf_period_literal(w, mt, p->src->aux[p->modulus].imm_u64);
+        const uint32_t m = p->modulus < wf_period_end(p->src->blocks) ? p->modulus : wf_rewrite_literal(&w->out, mt, p->src->aux[p->modulus].imm_u64);
         w->modulus = wf_period_widen(w, mt, m);
     }
     w->bound = bound;
@@ -818,7 +729,7 @@ static void wf_period_guard(WfPeriodBuild* w, uint32_t enter)
     if (p->direct)
     {
         // 0 < m <= total/2, without doubling an arbitrary divisor. A skipped loop may have m == 0.
-        const uint32_t one = wf_period_literal(w, WF_IR_TY_I64, 1u);
+        const uint32_t one = wf_rewrite_literal(&w->out, WF_IR_TY_I64, 1u);
         const uint32_t last = wf_period_calc(w, WF_IR_OP_SUB, w->modulus, one);
         const uint32_t half = wf_period_calc(w, WF_IR_OP_LSHR, w->total, one);
         test = wf_period_cmp(w, WF_IR_ICMP_ULT, last, half);
@@ -826,15 +737,15 @@ static void wf_period_guard(WfPeriodBuild* w, uint32_t enter)
     else
     {
         const uint32_t need = p->fixed == 0u ? 128u : 2u * p->fixed;
-        test = wf_period_cmp(w, WF_IR_ICMP_UGE, w->total, wf_period_literal(w, WF_IR_TY_I64, need));
+        test = wf_period_cmp(w, WF_IR_ICMP_UGE, w->total, wf_rewrite_literal(&w->out, WF_IR_TY_I64, need));
     }
     const bool from_zero = p->pred == WF_IR_ICMP_ULT && wf_period_const(p->src, start) && p->src->aux[start].imm_u64 == 0u;
     if (p->pred != WF_IR_ICMP_NE && !from_zero)
     {
         const uint32_t positive = wf_period_cmp(w, p->pred, start, bound);
-        test = wf_period_op(w, WF_IR_OP_AND, WF_IR_TY_I1, positive, test, 0u);
+        test = wf_rewrite_op(&w->out, WF_IR_OP_AND, WF_IR_TY_I1, positive, test, 0u);
     }
-    wf_period_branch(w, test, enter, 1u);
+    wf_rewrite_branch(&w->out, test, enter, 1u);
 }
 
 // A known period needs no saved homes or search. Otherwise take one snapshot at elapsed times 0,1,3,7,...
@@ -853,24 +764,24 @@ static void wf_period_build(WfPeriodBuild* w)
     const uint32_t retry = advance + 1u;
     const uint32_t jump = search ? retry + 1u : step + 1u;
     const uint32_t start = p->initial[p->iv];
-    const uint32_t iv = w->fn.inst_cap + p->iv;
-    w->fn.aux[wf_period_end(src->blocks)].imm_u64 = guard;
-    wf_period_begin(w);
+    const uint32_t iv = w->out.fn.inst_cap + p->iv;
+    w->out.fn.aux[wf_period_end(src->blocks)].imm_u64 = guard;
+    wf_rewrite_begin(&w->out);
     wf_period_guard(w, anchor);
     uint32_t limit = 0u;
     if (search)
     {
-        wf_period_begin(w);
+        wf_rewrite_begin(&w->out);
         for (uint32_t h = 0u; h < src->home_count; h += 1u)
         {
             const uint32_t saved = h + src->home_count;
-            w->anchor[h] = w->fn.inst_cap + saved;
-            wf_period_write(w, saved, w->fn.inst_cap + h);
+            w->anchor[h] = w->out.fn.inst_cap + saved;
+            wf_rewrite_write(&w->out, saved, w->out.fn.inst_cap + h);
         }
         const uint32_t elapsed = wf_period_distance(w, start, iv);
         const uint32_t twice = wf_period_calc(w, WF_IR_OP_ADD, elapsed, elapsed);
-        limit = wf_period_calc(w, WF_IR_OP_ADD, twice, wf_period_literal(w, WF_IR_TY_I64, 1u));
-        wf_period_branch(w, 0u, step, step);
+        limit = wf_period_calc(w, WF_IR_OP_ADD, twice, wf_rewrite_literal(&w->out, WF_IR_TY_I64, 1u));
+        wf_rewrite_branch(&w->out, 0u, step, step);
     }
     else
     {
@@ -880,7 +791,7 @@ static void wf_period_build(WfPeriodBuild* w)
         }
     }
 
-    wf_period_begin(w);
+    wf_rewrite_begin(&w->out);
     wf_period_step(w);
     if (search)
     {
@@ -888,40 +799,40 @@ static void wf_period_build(WfPeriodBuild* w)
         {
             // A decrease invalidates this interval. Leave the observed turn committed, never run it twice.
             const uint32_t h = p->dividend;
-            const uint32_t ordered = wf_period_cmp(w, WF_IR_ICMP_UGE, w->current[h], w->fn.inst_cap + h);
-            wf_period_branch(w, ordered, step + 1u, 1u);
-            wf_period_begin(w);
+            const uint32_t ordered = wf_period_cmp(w, WF_IR_ICMP_UGE, w->current[h], w->out.fn.inst_cap + h);
+            wf_rewrite_branch(&w->out, ordered, step + 1u, 1u);
+            wf_rewrite_begin(&w->out);
             for (uint32_t j = 0u; j < src->home_count; j += 1u)
             {
-                w->current[j] = w->fn.inst_cap + j;
+                w->current[j] = w->out.fn.inst_cap + j;
             }
         }
-        wf_period_branch(w, wf_period_match(w), jump, advance);
-        wf_period_begin(w);
+        wf_rewrite_branch(&w->out, wf_period_match(w), jump, advance);
+        wf_rewrite_begin(&w->out);
         const uint32_t now = wf_period_distance(w, start, iv);
-        wf_period_branch(w, wf_period_cmp(w, WF_IR_ICMP_ULT, now, limit), step, retry);
-        wf_period_begin(w);
-        const uint32_t shift = wf_period_literal(w, WF_IR_TY_I64, BUSTER_WF_PERIOD_BUDGET_SHIFT);
+        wf_rewrite_branch(&w->out, wf_period_cmp(w, WF_IR_ICMP_ULT, now, limit), step, retry);
+        wf_rewrite_begin(&w->out);
+        const uint32_t shift = wf_rewrite_literal(&w->out, WF_IR_TY_I64, BUSTER_WF_PERIOD_BUDGET_SHIFT);
         const uint32_t budget = wf_period_calc(w, WF_IR_OP_LSHR, w->total, shift);
-        wf_period_branch(w, wf_period_cmp(w, WF_IR_ICMP_ULT, now, budget), anchor, 1u);
+        wf_rewrite_branch(&w->out, wf_period_cmp(w, WF_IR_ICMP_ULT, now, budget), anchor, 1u);
     }
     else if (p->fixed == 1u)
     {
-        wf_period_branch(w, 0u, jump, jump);
+        wf_rewrite_branch(&w->out, 0u, jump, jump);
     }
     else
     {
         const uint32_t now = wf_period_distance(w, start, w->current[p->iv]);
-        const uint32_t end = p->direct ? w->modulus : wf_period_literal(w, WF_IR_TY_I64, p->fixed);
-        wf_period_branch(w, wf_period_cmp(w, WF_IR_ICMP_EQ, now, end), jump, step);
+        const uint32_t end = p->direct ? w->modulus : wf_rewrite_literal(&w->out, WF_IR_TY_I64, p->fixed);
+        wf_rewrite_branch(&w->out, wf_period_cmp(w, WF_IR_ICMP_EQ, now, end), jump, step);
     }
-    wf_period_begin(w);
+    wf_rewrite_begin(&w->out);
     wf_period_jump(w);
 }
 
 static bool wf_period_copy(WfOptIrArena* arena, WfPeriodBuild* w)
 {
-    WfOptFunc* const fn = &w->fn;
+    WfOptFunc* const fn = &w->out.fn;
     const WfOptFunc* const src = w->p->src;
     *fn = *src;
     fn->block_cap = src->block_count + BUSTER_WF_PERIOD_BLOCKS;
@@ -952,7 +863,7 @@ static bool wf_period_copy(WfOptIrArena* arena, WfPeriodBuild* w)
 
 static bool wf_period_finish(WfOptIrArena* arena, WfPeriodBuild* w)
 {
-    WfOptFunc* const fn = &w->fn;
+    WfOptFunc* const fn = &w->out.fn;
     const WfOptFunc* const src = w->p->src;
     uint32_t identity[BUSTER_WF_PERIOD_ROWS + BUSTER_WF_PERIOD_EXTRA];
     uint32_t homes[BUSTER_WF_PERIOD_HOMES * 2u];
@@ -993,7 +904,7 @@ static BUSTER_WF_COLD WfOptFunc* wf_period_try(WfOptIrArena* arena, WfOptFunc* f
         if (wf_period_shape(&p) && wf_period_prove(arena, &p) && wf_period_copy(arena, &w))
         {
             wf_period_build(&w);
-            if (!w.full && wf_period_finish(arena, &w))
+            if (!w.out.full && wf_period_finish(arena, &w))
             {
                 saved = wf_opt_ir_arena_alloc(arena, sizeof(*saved), 64u);
                 if (saved != NULL)
@@ -1005,7 +916,7 @@ static BUSTER_WF_COLD WfOptFunc* wf_period_try(WfOptIrArena* arena, WfOptFunc* f
                                 fn->home_count, p.count, p.fixed, (uint32_t)p.drift, (uint32_t)(p.modulus != BUSTER_WF_IR_VAL_NONE), (uint32_t)p.direct);
                     }
                     *saved = *fn;
-                    *fn = w.fn;
+                    *fn = w.out.fn;
                 }
             }
         }

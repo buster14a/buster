@@ -382,6 +382,7 @@ static void wf_opt_seed_predefs_cold(WfEngine* eng)
     if (opt != NULL && opt->cfg.opt_active)
     {
         const WfOptCfg* const cfg = &opt->cfg;
+        wf_pp_define_cstr_line_cold(eng, "__SPMD_C__ 1");
         if (cfg->opt_level != WF_OPT_O0)
         {
             const uint32_t noinl_id = wf_pp_intern_raw(eng, (const uint8_t*)"__NO_INLINE__", 13u);
@@ -548,7 +549,7 @@ static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code)
 // ---------------------------------------------------------------------------
 
 BUSTER_WF_COLD
-static bool wf_opt_check_fallback_compat(const WfOptCfg* cfg, const char** out_reason)
+static bool wf_opt_check_lowering_compat(const WfOptCfg* cfg, bool serial, const char** out_reason)
 {
     bool ok = true;
     const char* reason = NULL;
@@ -572,7 +573,7 @@ static bool wf_opt_check_fallback_compat(const WfOptCfg* cfg, const char** out_r
         ok = false;
         reason = "-ffast-math is incompatible with -O0 fallback emission";
     }
-    else if (cfg->fp_contract == WF_OPT_FP_CONTRACT_FAST)
+    else if (serial && cfg->fp_contract == WF_OPT_FP_CONTRACT_FAST)
     {
         ok = false;
         reason = "-ffp-contract=fast is incompatible with -O0 fallback emission";
@@ -1178,6 +1179,7 @@ static void wf_opt_begin_unit_cold(WfEngine* eng)
                 (void)madvise(s->tok_data, (size_t)s->tok_cap * 5u, MADV_HUGEPAGE);
                 s->tok_huge = true;
             }
+            s->foreach_id = wf_pp_intern_raw(eng, (const uint8_t*)"_Foreach", 8u);
         }
     }
 }
@@ -1278,7 +1280,8 @@ static bool wf_opt_is_named(const WfEngine* eng, WfOptUnitStore* s, uint32_t id)
 static void wf_opt_note_attributes(WfEngine* eng, uint32_t id, uint32_t link)
 {
     WfOptCtx* const opt = eng->opt;
-    const uint32_t kept = link & (BUSTER_WF_LINK_NOINLINE | BUSTER_WF_LINK_COLD | BUSTER_WF_LINK_RETURNS_TWICE | BUSTER_WF_LINK_TARGET);
+    const uint32_t kept = link & (BUSTER_WF_LINK_NOINLINE | BUSTER_WF_LINK_COLD | BUSTER_WF_LINK_RETURNS_TWICE | BUSTER_WF_LINK_TARGET |
+                                   BUSTER_WF_LINK_SIDE_EFFECT_FREE);
     if (opt != NULL && opt->capture_active && kept != 0u)
     {
         wf_opt_touch_ident(opt, id);
@@ -1617,6 +1620,7 @@ static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
 // What a stored body holds that has to be looked at when it is stored.
 #define BUSTER_WF_OPT_BODY_PRAGMA UINT32_C(1)
 #define BUSTER_WF_OPT_BODY_ATTRIBUTE UINT32_C(2)
+#define BUSTER_WF_OPT_BODY_SPMD UINT32_C(8)
 #define BUSTER_WF_OPT_BODY_ASM UINT32_C(4)
 
 // Copies the N tokens of a body at KINDS and DATAS into the store at TOFF and DOFF, where BUSTER_WF_TILE_PAD more may be read and written.
@@ -1632,6 +1636,8 @@ static uint32_t wf_opt_store_tokens(WfOptUnitStore* s, uint32_t toff, uint32_t d
     __m512i top = _mm512_setzero_si512();
     __mmask64 pragmas = 0u;
     __mmask64 attributes = 0u;
+    __mmask16 loops = 0u;
+    const __m512i foreach_id = _mm512_set1_epi32((int)s->foreach_id);
     __mmask64 asms = 0u;
     for (uint32_t i = 0u; i < n; i += 64u)
     {
@@ -1647,10 +1653,12 @@ static uint32_t wf_opt_store_tokens(WfOptUnitStore* s, uint32_t toff, uint32_t d
             const __m512i data = _mm512_loadu_si512((const void*)(datas + i + j));
             _mm512_storeu_si512((void*)(to_datas + i + j), data);
             top = _mm512_mask_max_epu32(top, (__mmask16)(idents >> j), top, data);
+            loops |= _mm512_mask_cmpeq_epi32_mask((__mmask16)(idents >> j), data, foreach_id);
         }
     }
     s->name_top = _mm512_reduce_max_epu32(top);
     return (pragmas != 0u ? BUSTER_WF_OPT_BODY_PRAGMA : 0u) | (attributes != 0u ? BUSTER_WF_OPT_BODY_ATTRIBUTE : 0u) |
+           (loops != 0u ? BUSTER_WF_OPT_BODY_SPMD : 0u) |
            (asms != 0u ? BUSTER_WF_OPT_BODY_ASM : 0u);
 }
 
@@ -1793,6 +1801,8 @@ static bool wf_opt_body_names_weak_cold(const WfEngine* eng, const uint8_t* kind
     }
     return found;
 }
+
+#include <buster/compiler/opt/spmd.c>
 
 // Whether a body may contain a block-scope declaration with linkage and an asm label (excluding register locals like
 // `register long r10 __asm__("r10")` and inline asm statements) (#6659).
@@ -1992,7 +2002,7 @@ static bool wf_opt_capture_fn_cold(
                 .param_off = poff,
                 .nparams = stored_nparams,
                 .wf_ret_ty = wf_ret_ty,
-                .wf_fn_flags = wf_fn_flags,
+                .wf_fn_flags = wf_fn_flags | (eng->diag_decl_extension ? BUSTER_WF_FN_EXTENSION_BIT : 0u),
                 .name_mark = s->name_count,
                 .fallback_ref_off = 0u,
                 .fallback_ref_count = 0u,
@@ -2001,11 +2011,16 @@ static bool wf_opt_capture_fn_cold(
                 .pragma_visibility = body_vis,
                 .fp_contract = fp_contract,
                 .fenv_access = fenv_access,
+                .spmd_calls = 0u,
                 .pad0 = { 0u, 0u },
                 .kr_promoted_mask = kr_promoted_mask,
                 .ov_limit = wf_ov_capture_limit(eng),
             };
 
+            if ((holds & BUSTER_WF_OPT_BODY_SPMD) != 0u)
+            {
+                wf_spmd_capture(eng, &s->fns[fn_idx], body_start);
+            }
             opt->stats.captured_fns += 1u;
             if (is_deferred_inline)
             {
@@ -2108,6 +2123,10 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     WfTile* const tile = eng->tile;
     const WfLinkedReading reading = wf_linked_begin(eng, fn->name_id);
     uint32_t fn_flags = fn->wf_fn_flags;
+    const bool saved_fn_ext = eng->diag_fn_extension;
+    const bool saved_decl_ext = eng->diag_decl_extension;
+    eng->diag_fn_extension = (fn->wf_fn_flags & BUSTER_WF_FN_EXTENSION_BIT) != 0u;
+    eng->diag_decl_extension = false;
     if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
     {
         const uint32_t plen = fn->nparams;
@@ -2214,6 +2233,8 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     eng->pragma_visibility = saved_vis;
     eng->fn_is_variadic = false;
     eng->decl_is_weak = false;
+    eng->diag_fn_extension = saved_fn_ext;
+    eng->diag_decl_extension = saved_decl_ext;
     tile->dyn_line_count = 0u;
     wf_linked_end(eng, &reading, true);
 }
@@ -2225,18 +2246,40 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
     (void)wf_opt_names_for(eng, fn->fn_index);
     const bool strict = opt->cfg.opt_strict && ((fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u);
     const char* incompat_reason = NULL;
-    const bool compat = wf_opt_check_fallback_compat(&opt->cfg, &incompat_reason);
+    const bool compat = wf_opt_check_lowering_compat(&opt->cfg, true, &incompat_reason);
     // Finishing the function binds its name without it. Later callers are still to take its body.
     const WfBind always = eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT;
     bool optimized = false;
 #if BUSTER_WF_OPT_CODEGEN
     const char* why = NULL;
-    optimized = compat && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u && wf_opt_codegen_try(&wf_opt_cg, eng, fn, own_kind, own_data, &why);
-    if (!optimized && why != NULL)
+    // K-Gang can contract across expressions in fast mode. It must still
+    // honor every other flag check, and may never use serial code in that mode.
+    const bool vector = fn->spmd != NULL && (compat || wf_opt_check_lowering_compat(&opt->cfg, false, NULL));
+    optimized = ((compat && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u) || vector) &&
+                wf_opt_codegen_try(&wf_opt_cg, eng, fn, own_kind, own_data, &why);
+    if (!optimized && fn->spmd != NULL && !eng->failed)
+    {
+        for (const WfSpmdLoop* loop = fn->spmd; loop != NULL && !eng->failed; loop = loop->next)
+        {
+            if (!compat)
+            {
+                wf_spmd_error(eng, loop, 0u, incompat_reason);
+            }
+            else if (loop->strict || loop->width != 0u || opt->cfg.opt_strict || !loop->checked)
+            {
+                wf_spmd_error(eng, loop, loop->strict ? loop->access : 0u, why != NULL ? why : "cannot lower the region");
+            }
+            else if (opt->cfg.opt_report || opt->cfg.spmd_report)
+            {
+                fprintf(stderr, "buster-opt: _Foreach at line %u: 1 lane (serial): %s\n", loop->line, why != NULL ? why : "no vector path");
+            }
+        }
+    }
+    if (!optimized && why != NULL && !eng->failed)
     {
         const char* const name = (const char*)wf_ident_ptr(eng, fn->name_id);
         const int length = (int)(eng->ident_str_len[fn->name_id] < 64u ? eng->ident_str_len[fn->name_id] : 64u);
-        if (opt->cfg.opt_report)
+        if (opt->cfg.opt_report && fn->spmd == NULL)
         {
             fprintf(stderr, "buster-opt: '%.*s' takes -O0's code: %s\n", length, name, why);
         }
@@ -2249,6 +2292,13 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
 
     if (optimized)
     {
+        if (opt->cfg.opt_report || opt->cfg.spmd_report)
+        {
+            for (const WfSpmdLoop* loop = fn->spmd; loop != NULL; loop = loop->next)
+            {
+                fprintf(stderr, "buster-opt: _Foreach at line %u: %u lanes\n", loop->line, loop->lanes);
+            }
+        }
         fn->flags |= BUSTER_WF_OPT_FN_EMITTED;
     }
     else if (eng->failed)
@@ -2340,14 +2390,14 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
             for (uint32_t fi = 0u; fi < s->fn_count && !eng->failed; fi += 1u)
             {
                 WfOptFnDesc* const fn = &s->fns[fi];
-                if ((fn->flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) == 0u)
+                if ((fn->flags & BUSTER_WF_OPT_FN_DEFERRED_INLINE) == 0u || fn->spmd != NULL)
                 {
                     // In unity units, unreferenced plain static non-used functions stay deferred (matching -O0). In others, those that go
                     // into their callers do.
                     const bool unreferenced = ((fn->flags & BUSTER_WF_OPT_FN_STATIC) != 0u) &&
                                               ((fn->flags & BUSTER_WF_OPT_FN_KEEP) == 0u) &&
                                               eng->ident_sym_idx[fn->name_id] == 0u;
-                    bool waits = unreferenced && eng->lazy_static_fns;
+                    bool waits = unreferenced && eng->lazy_static_fns && fn->spmd == NULL;
 #if BUSTER_WF_OPT_CODEGEN
                     waits = waits || (unreferenced && wf_opt_codegen_waits(&wf_opt_cg, eng, fn, saved_kind, saved_data));
 #endif

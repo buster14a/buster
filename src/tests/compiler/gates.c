@@ -68,6 +68,9 @@ struct WfGateCfg
     // with this tree's (#6269), or this revision's of the other host version, which the versions gate compares. Empty without them.
     char parent_cc_bin[PATH_MAX];
     char parent_opt_bin[PATH_MAX];
+    // Only objcheck may use same-code's candidate drivers in place of the ones the build gate makes (#7198).
+    char candidate_cc_bin[PATH_MAX];
+    char candidate_opt_bin[PATH_MAX];
     // For the number gate (#6274): its test as the host computes and in integer code, and buster-cc and buster-opt
     // with every constant computed in integer code, as objects and linked.
     char wf_number_test_bin[2][PATH_MAX];
@@ -1663,11 +1666,13 @@ static bool wf_build_wanted(const WfGateCfg* cfg, uint32_t i, bool* alone)
 {
     bool others = false;
     bool used = false;
+    // Only objcheck can take prebuilt buster-cc and buster-opt. Other gates still need their own builds.
+    const bool supplied = cfg->candidate_cc_bin[0] != '\0' && (i == 1u || i == 6u);
     for (uint32_t g = 2u; g < BUSTER_WF_GATE_NAMES; g += 1u)
     {
         const bool selected = wf_gate_selected(cfg, wf_gate_names[g]);
         others = others || selected;
-        used = used || (selected && wf_list_holds(wf_build_users[i], wf_gate_names[g]));
+        used = used || (selected && (!supplied || strcmp(wf_gate_names[g], "objcheck") != 0) && wf_list_holds(wf_build_users[i], wf_gate_names[g]));
     }
     if (alone != NULL)
     {
@@ -2959,6 +2964,7 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
 
 #include "gates_fixtures.c"
 #include "gates_opt.c"
+#include "gates_spmd.c"
 
 // Old-style definitions' promoted float parameters on the optimizing driver's paths (#5882), folded NaNs (#6266), folded complex values and floating
 // literals (#6274), the arithmetic of constants (#6202), the values of assignments and unary operators (#5853), and the alignments that declarations
@@ -3792,6 +3798,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool opt_ok = wf_gate_self_opt(cfg);
     const bool opt_values_ok = wf_gate_self_opt_values(cfg);
     const bool opt_exec_ok = wf_gate_self_opt_exec(cfg);
+    const bool spmd_ok = wf_gate_spmd(cfg);
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(steps); i += 1u)
     {
@@ -3851,7 +3858,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime and --replay-mops PASS; 16,500 ternary overflow diagnosed) PASS\n");
         }
     }
-    return ok && limit_ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok;
+    return ok && limit_ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok && spmd_ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -7317,6 +7324,18 @@ static void wf_gate_print(const WfGateCfg* cfg, const char* name)
     }
 }
 
+// Resolve a supplied driver before a worker changes to a corpus's build directory.
+static bool wf_driver_path(const char* option, const char* path, char bin[PATH_MAX])
+{
+    struct stat status;
+    const bool ok = realpath(path, bin) != NULL && stat(bin, &status) == 0 && S_ISREG(status.st_mode) && access(bin, X_OK) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "fatal: %s: no such program: %s\n", option, path);
+    }
+    return ok;
+}
+
 static int wf_gates_main(int argc, char** argv)
 {
     int result;
@@ -7431,11 +7450,14 @@ static int wf_gates_main(int argc, char** argv)
         else if ((strcmp(argv[i], "--parent-cc") == 0 || strcmp(argv[i], "--parent-opt") == 0) && i + 1 < argc)
         {
             char* const parent = strcmp(argv[i], "--parent-cc") == 0 ? cfg.parent_cc_bin : cfg.parent_opt_bin;
-            if (realpath(argv[++i], parent) == NULL || access(parent, X_OK) != 0)
-            {
-                fprintf(stderr, "fatal: %s: no such program: %s\n", argv[i - 1], argv[i]);
-                usage = true;
-            }
+            usage = !wf_driver_path(argv[i], argv[i + 1], parent);
+            i += 1;
+        }
+        else if ((strcmp(argv[i], "--candidate-cc") == 0 || strcmp(argv[i], "--candidate-opt") == 0) && i + 1 < argc)
+        {
+            char* const candidate = strcmp(argv[i], "--candidate-cc") == 0 ? cfg.candidate_cc_bin : cfg.candidate_opt_bin;
+            usage = !wf_driver_path(argv[i], argv[i + 1], candidate);
+            i += 1;
         }
         else if (strcmp(argv[i], "--require-qemu") == 0)
         {
@@ -7476,6 +7498,16 @@ static int wf_gates_main(int argc, char** argv)
     if (!usage && (cfg.parent_cc_bin[0] != '\0') != (cfg.parent_opt_bin[0] != '\0'))
     {
         fprintf(stderr, "fatal: --parent-cc and --parent-opt go together\n");
+        usage = true;
+    }
+    if (!usage && (cfg.candidate_cc_bin[0] != '\0') != (cfg.candidate_opt_bin[0] != '\0'))
+    {
+        fprintf(stderr, "fatal: --candidate-cc and --candidate-opt go together\n");
+        usage = true;
+    }
+    if (!usage && cfg.candidate_cc_bin[0] != '\0' && (!wf_gate_selected(&cfg, "objcheck") || cfg.parent_cc_bin[0] == '\0'))
+    {
+        fprintf(stderr, "fatal: --candidate-cc and --candidate-opt need the objcheck gate with --parent-cc and --parent-opt\n");
         usage = true;
     }
     if (!usage && cfg.parent_cc_bin[0] != '\0' && !wf_gate_selected(&cfg, "objcheck") && !wf_gate_selected(&cfg, "versions"))
@@ -7529,7 +7561,8 @@ static int wf_gates_main(int argc, char** argv)
     {
         fprintf(stderr, "usage: wf_gates [--only GATE[,GATE...]] [--except GATE[,GATE...]] [--inputs DIR] [--corpus DIR] [--ctest DIR] [--lua DIR] "
                         "[--lua-scripts DIR] [--libraries DIR] [--rad DIR] [--rad-system-headers] [--clang PATH] [--arch NAME | --host-flags FLAGS] [--other-arch NAME] "
-                        "[--linker built|clang|PATH] [--parent-cc PATH --parent-opt PATH] [--require-qemu] [--repo DIR] [--tmp DIR] [--keep-tmp]\n"
+                        "[--linker built|clang|PATH] [--parent-cc PATH --parent-opt PATH [--candidate-cc PATH --candidate-opt PATH]] "
+                        "[--require-qemu] [--repo DIR] [--tmp DIR] [--keep-tmp]\n"
                         "       wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]\n");
         result = 2;
     }

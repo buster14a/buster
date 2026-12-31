@@ -51,7 +51,7 @@ The first failure is an object's verdict. In the order they are checked:
   or expressions never fall back; they fail `unwind-row`.
 
 **The gate.** `wf_gates --only objcheck` compiles [the eight corpora](#the-corpora), Lua's `luac.c` and the value fixtures
-with `buster-cc` and with `buster-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,816 objects a path. The
+with `buster-cc` and `buster-opt -O2`, and Lua and c-testsuite with clang `-O0`. The
 inventory is exact (`wf_oc_reconcile`): the corpora's units, and every C file of `src/samples/compiler/values` but the
 harnesses and `unity.c`'s three parts, each fixture that the `values` suite lists among them.
 The gate also checks that a missing or doubled unit is rejected. What doesn't pass must be `src/samples/compiler/objcheck/expected.tsv`'s lines, each with its
@@ -59,16 +59,21 @@ rule, function and reason: another failure fails the gate, and so does a line th
 4-CPU
 container, 5 s of them in the checker ([record](https://github.com/buster14a/buster-performance/tree/29d2c0bbff/docs/measurements/wavefront-objcheck-5837-2026-12-22)).
 
-**Two revisions.** `--parent-cc PATH --parent-opt PATH` name another revision's `buster-cc` and `buster-opt`, for a
-change that must leave every object alone (#6269). They compile the same units with the same options, and each unit must
-have one object from either side with the same bytes, at `-O0` and at `-O2`. The gate also checks that it finds a changed
-bit in each corpus, a missing object and one too many. It adds 4 s. It says what it compared: each corpus with its hash,
-this tree's commit and tree, the other revision's, and the hash of each driver, which `same-code` prints too.
-[`same-code`](same-code.md) leaves the drivers of a base behind:
+**Two revisions.** `--parent-cc PATH --parent-opt PATH` name another revision's `buster-cc` and `buster-opt` (#6269).
+Both pairs compile the same units with the same options. Each unit must have one byte-identical object per side at each
+level (`-O0` and `-O2`). The gate checks that it finds a changed bit in each corpus, a missing object and an extra one.
+It reports both commits and trees and each driver's and corpus's hash. A later failure in the object checks, seeded
+faults or record comparison voids the report.
+
+By default the gate builds the candidate's drivers from this tree. For a [receipt](receipt.md), give it
+`--candidate-cc PATH --candidate-opt PATH` as well, so it compiles with and records the exact drivers that
+[`same-code`](same-code.md) left for both revisions. Other gates keep using their own builds.
 
 ```sh
 build/same-code revisions build/same
-build/wf_gates --only build,objcheck --parent-cc build/same/base.out/buster-cc --parent-opt build/same/base.out/buster-opt
+build/wf_gates --only build,objcheck \
+    --parent-cc build/same/base.out/buster-cc --parent-opt build/same/base.out/buster-opt \
+    --candidate-cc build/same/head.out/buster-cc --candidate-opt build/same/head.out/buster-opt
 ```
 
 **The clock is fixed.** RAD's linker prints when it was compiled, so two of its objects would differ by the second. This gate,
@@ -460,16 +465,19 @@ was not parsed, and the assignment stored an uninitialized register (`main`'s co
 registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_decl_item_cold` reads nested
 declarators level by level, without recursion (#6041).
 
-Not yet diagnosed: `sizeof(void)`, the address of a vector's element, and what is in an `inline` function that nothing calls
-([#6501](https://github.com/buster14a/buster/issues/6501)). What clang and gcc only warn about, such as `p == 1`, has no message
-([#6493](https://github.com/buster14a/buster/issues/6493)).
+Missing diagnostics include taking a vector element's address, errors in unused `inline` bodies (#6501)
+and comparisons such as `p == 1` (#6493).
 
-- **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' suite runs
-  after the pairs (`wf_gates`' `self` gate; `--fixture errors` has `buster-opt` say the same): each unit with a message
-  (one per rule above) must be refused by clang and by `buster-cc` with that message and no object; each unit without,
-  a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
-  named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
-  values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
+<a id="pedantic"></a>
+For `sizeof` on `void` or a void expression, `-pedantic` warns and writes the object and depfile.
+`-pedantic-errors` rejects the unit and removes stale outputs. System headers and `__extension__`
+suppress both. Warnings follow source order within each file, main first. A full buffer or failed
+allocation stops compilation.
+
+After the diagnostic pairs, `self` runs `wf_gates --fixture required BUSTER_WF_CC [CLANG]`.
+Clang and `buster-cc` must reject invalid units with the expected message and no object, and accept
+valid controls including nested declarators, distinct promoted cases and skipped directives.
+The `errors` fixture checks `buster-opt` too.
 
 ## Multiple errors in a C unit (#6533)
 

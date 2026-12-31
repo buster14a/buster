@@ -1668,11 +1668,16 @@ static void wf_read_typeless_proto_cold(WfEngine* eng, uint32_t waits, const uin
     }
 }
 
-// Whether a parameter in the list of COUNT tokens, 32 at most, begins with a name that is no typedef's: `int f(sise_t n);`. For `T (x)` this says yes, too, and
+// Whether a parameter in the list of COUNT tokens, 32 at most, may lack a type: `int f(sise_t n);`. For `T (x)` this says yes, too, and
 // the list is read for nothing. A `void n` is only found where the function is used.
 static inline __attribute__((always_inline)) bool wf_proto_lacks_type(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
 {
-    bool lacks = false;
+    // In `int (__attribute__(()) T)`, wf_paren_opens_param_list_cold looks past the attributes to decide whether T names
+    // a parameter or a type. Let it decide before a later typedef can change the answer (#7204).
+    const __m256i k = _mm256_loadu_si256((const __m256i*)(const void*)kinds);
+    const uint32_t opens = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_LPAREN));
+    const uint32_t attributes = _mm256_mask_cmpeq_epi8_mask(opens << 1, k, _mm256_set1_epi8((char)WF_TOK_KW_ATTRIBUTE));
+    bool lacks = _bzhi_u32(attributes, count) != 0u;
     for (uint32_t rest = wf_proto_first_names(kinds, count); rest != 0u; rest &= rest - 1u)
     {
         lacks |= wf_bind_sym_kind(eng->binds[datas[__builtin_ctz(rest)]]) != WF_SYM_TYPEDEF;

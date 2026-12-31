@@ -287,13 +287,13 @@ static bool test_binary_version(void)
     if (bin != NULL && again != NULL && text != NULL && wf_opt_mod_init(&mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&vs, UINT64_C(4) << 20))
     {
         char why[256] = "";
-        const char* const old[4] = { ir_dump_version_1, ir_dump_version_2, ir_dump_version_3, ir_dump_version_4 };
+        const char* const old[5] = { ir_dump_version_1, ir_dump_version_2, ir_dump_version_3, ir_dump_version_4, ir_dump_version_5 };
         ok = true;
-        for (uint32_t v = 0u; v < 4u; v += 1u)
+        for (uint32_t v = 0u; v < 5u; v += 1u)
         {
             char version[16];
             snprintf(version, sizeof(version), "version %u of", v + 1u);
-            const bool refused = !wf_opt_load_bin(bin, ir_dump_bytes(old[v], bin), &mod, why, sizeof(why)) && strstr(why, version) != NULL && strstr(why, "only version 5 ") != NULL &&
+            const bool refused = !wf_opt_load_bin(bin, ir_dump_bytes(old[v], bin), &mod, why, sizeof(why)) && strstr(why, version) != NULL && strstr(why, "only version 6 ") != NULL &&
                                  strstr(why, "wf_opt_b1_test --dump-bin") != NULL;
             if (!refused)
             {
@@ -303,6 +303,8 @@ static bool test_binary_version(void)
         }
 
         size_t len = ir_dump_bytes(ir_dump_version_5, bin);
+        // None of these functions has FENV_ACCESS. Only the version byte outside the checksum changed.
+        bin[8] = 6u;
         size_t text_len = 0u;
         size_t again_len = 0u;
         WfInterpVal ten;
@@ -327,7 +329,7 @@ static bool test_binary_version(void)
                           wf_opt_interp_run(&mod, "dispatch", NULL, 0u, 1000u, &jump) && jump.ret_u64 == 42u;
         if (!same)
         {
-            fprintf(stderr, "FAIL [binary_version]: the stored dump of version 5 has other functions now (%s):\n%s\n", why, text);
+            fprintf(stderr, "FAIL [binary_version]: the stored dump of version 6 has other functions now (%s):\n%s\n", why, text);
         }
         wf_opt_interp_result_destroy(&result);
         wf_opt_interp_result_destroy(&answer);
@@ -336,19 +338,19 @@ static bool test_binary_version(void)
         // Each refusal has its own reason: the version is read before the checksum, which a dump that is cut short lacks too.
         bin[len - 1u] ^= 1u;
         const bool sum_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "checksum") != NULL;
-        bin[8] = 6u;
-        const bool later_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "version 6 of") != NULL;
+        bin[8] = 7u;
+        const bool later_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "version 7 of") != NULL;
         const bool short_seen = !wf_opt_load_bin(bin, 40u, &mod, why, sizeof(why)) && strstr(why, "no dump") != NULL;
         bin[0] ^= 1u;
         const bool other_seen = !wf_opt_load_bin(bin, len, &mod, why, sizeof(why)) && strstr(why, "no dump") != NULL;
         if (!sum_seen || !later_seen || !short_seen || !other_seen)
         {
-            fprintf(stderr, "FAIL [binary_version]: refused for another reason: checksum %d, version 6 %d, cut short %d, another file %d\n", sum_seen, later_seen, short_seen, other_seen);
+            fprintf(stderr, "FAIL [binary_version]: refused for another reason: checksum %d, version 7 %d, cut short %d, another file %d\n", sum_seen, later_seen, short_seen, other_seen);
         }
         ok = ok && same && sum_seen && later_seen && short_seen && other_seen;
         if (ok)
         {
-            printf("  [binary_version] PASS (version 5 loads, prints and runs a static label jump, versions 1 to 4 are refused with what to do)\n");
+            printf("  [binary_version] PASS (version 6 loads, prints and runs a static label jump, versions 1 to 5 are refused with what to do)\n");
         }
         wf_opt_ir_arena_destroy(&vs);
         wf_opt_mod_destroy(&mod);
@@ -4595,6 +4597,27 @@ static bool test_vector_operations(void)
         char ir[512];
         snprintf(ir, sizeof(ir), "fn @f(i64) -> void [auto, x86-64-v3] {\nbb0:\n  %%0:i64 = param 0\n  %%1:v128 = vec.un from.int %%0 imm 0\n  %%2:v128 = vec.un pshufd %%1 imm 0\n%s  ret\n}\n", refused[i].rows);
         ok = wf_test_expect_verify_err(refused[i].name, ir, refused[i].err) && ok;
+    }
+    // With FENV_ACCESS the same rows must have come from B1. Test the result types that don't say FP too.
+    static const char* const fp[] = {
+        "f32 = fadd%s %%0, %%0",
+        "f32 = x86.un%s sqrt %%0",
+        "i64 = x86.un%s cvtss2si %%0",
+        "v512 = vec.bin%s addps %%1, %%1 imm 0",
+        "v512 = vec.ter%s madd.f32 %%1, %%1, %%1 imm 0",
+        "v512 = vec.un%s cvt.f32.i32 %%1 imm 0",
+        "k16 = vec.cmp%s cmp.f32 %%1, %%1, %%2 imm 1",
+    };
+    for (uint32_t i = 0u; i < sizeof(fp) / sizeof(fp[0]); i += 1u)
+    {
+        for (uint32_t mark = 0u; mark < 2u; mark += 1u)
+        {
+            char row[128];
+            char ir[512];
+            snprintf(row, sizeof(row), fp[i], mark ? ".fenv" : "");
+            snprintf(ir, sizeof(ir), "fn @f(f32) -> void [auto, fenv, x86-64-v4] {\nbb0:\n  %%0:f32 = param 0\n  %%1:v512 = fconst 0x0 0x0\n  %%2:k16 = iconst 0xffff\n  %%3:%s\n  ret\n}\n", row);
+            ok = (mark ? wf_test_parse_verify_and_run(ir, NULL, NULL, 0u, NULL, true) : wf_test_expect_verify_err("fenv", ir, WF_VERIFY_ERR_FLAGS)) && ok;
+        }
     }
     // The same for masks. %3 has 16 lanes of 32 bits.
     static const struct

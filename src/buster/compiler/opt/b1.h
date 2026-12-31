@@ -227,6 +227,7 @@ struct WfB1SinkCtx
     WfB1Val vstk[BUSTER_WF_EXPR_STACK_CAP];
     uint16_t vstk_sb[128];
     uint16_t vstk_vsp[128];
+    uint32_t expression[128]; // full expression of a floating operation, for contraction
     uint32_t cast_wty[BUSTER_WF_SINK_MAX_CAST];
     uint32_t cast_code[BUSTER_WF_SINK_MAX_CAST]; // the type's code, or for a cast to void the operand's first token
     uint32_t cast_top;

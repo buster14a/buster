@@ -11,6 +11,9 @@
 //    -march=x86-64/x86-64-v2/v3/v4/znver5/native (for 16-byte __sync_* and __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16),
 //    -x c, the depfile options -MD, -MMD, -MF, -MT, -MQ and -MP (wf_cli_write_depfile), and the batch manifest
 //    @FILE, --manifest FILE, --manifest-report FILE (compiler/cli_manifest.c);
+//  - scoped pedantic diagnostics (#6493): -pedantic (warn while keeping outputs) and -pedantic-errors (error and
+//    remove stale outputs), currently wired only for sizeof(void) and sizeof on expressions of void type; other
+//    GNU extensions are not wired yet;
 //  - ignored, because this compiler's object does not depend on them: wf_cli_ignored_exact and
 //    wf_cli_ignored_prefix (-O0..3/s/z/g, -g*, -W*, -mtune=, and the -f flags listed there);
 //  - rejected with a diagnostic naming the option: every other one, -E, -S, -M, -m32 and -funsigned-char among them.
@@ -78,6 +81,7 @@ struct WfCli
     bool dep_write;
     bool dep_user_only;
     bool dep_phony;
+    uint8_t diag_pedantic;
     uint8_t dir_kinds[BUSTER_WF_MAX_INC_DIRS];
     bool dep_target_quoted[BUSTER_WF_CLI_MAX_TARGETS];
     const char* dep_targets[BUSTER_WF_CLI_MAX_TARGETS];
@@ -96,8 +100,6 @@ static const char* const wf_cli_ignored_exact[] = {
     "-c",
     "-pipe",
     "-w",
-    "-pedantic",
-    "-pedantic-errors",
     "-Qunused-arguments",
     "-O",
     "-O0",
@@ -694,6 +696,17 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     {
         cli->nostdinc = true;
     }
+    else if (wf_cli_is(a, "-pedantic"))
+    {
+        if (cli->diag_pedantic == WF_DIAG_PEDANTIC_NONE)
+        {
+            cli->diag_pedantic = WF_DIAG_PEDANTIC_WARN;
+        }
+    }
+    else if (wf_cli_is(a, "-pedantic-errors"))
+    {
+        cli->diag_pedantic = WF_DIAG_PEDANTIC_ERROR;
+    }
     else if (wf_cli_is(a, "-ffreestanding") || wf_cli_is(a, "-fhosted"))
     {
         cli->freestanding = a[2] == 'f';
@@ -909,6 +922,7 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
         eng->cli_includes[i] = cli->includes[i];
     }
     eng->cli_include_count = cli->include_count;
+    eng->diag_pedantic = cli->diag_pedantic;
 }
 
 // A buffered writer for one depfile (#5826): formats into buf and opens the depfile in place on first flush (so a

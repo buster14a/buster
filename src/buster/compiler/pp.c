@@ -678,17 +678,151 @@ static inline bool wf_dep_dir_is_sys(const WfEngine* eng, uint32_t dir_idx)
 }
 
 // Whether the current include frame or any enclosing include frame was found in a system directory
-// (-isystem, built-in system dirs, or -idirafter; matching clang's FileCharacteristic, #6618).
+// For ordinary preprocessing follow the include directories on the current stack (#6618, #6493).
 BUSTER_WF_PRESERVE_END_COLD
 static bool wf_pp_in_system_header_cold(const WfEngine* eng)
 {
     bool sys = false;
+    const WfDiagSrcMap* const sm = eng->diag_src;
+    if (sm != NULL && eng->inc_depth > 0u && eng->inc_depth < BUSTER_WF_MAX_INC_DEPTH)
+    {
+        const int32_t ps = sm->frame_span[eng->inc_depth];
+        if (ps >= 0 && (uint32_t)ps < sm->count)
+        {
+            sys = sm->spans[ps].is_sys;
+        }
+    }
     for (uint32_t d = eng->inc_depth; !sys && d >= 1u; d -= 1u)
     {
         sys = wf_dep_dir_is_sys(eng, eng->inc_stack[d].dir_idx);
     }
     return sys;
 }
+
+BUSTER_WF_COLD
+static bool wf_diag_path_eq_bytes(const WfEngine* eng, uint32_t a_off, uint32_t a_len, const char* b, uint32_t b_len)
+{
+    return a_len == b_len && (a_len == 0u || memcmp(eng->src_arena + a_off, b, a_len) == 0);
+}
+
+// Freezes an immutable per-occurrence header source span under -pedantic/-pedantic-errors (#6493).
+// When one physical file is entered again in the same unit with a conflicting classification or path, or as a
+// repeated active (non-skipped) user inclusion, copies its bytes into a disjoint src_arena slice so late reads
+// and warning deduplication keep distinct occurrences separate while repeated system headers and empty files reuse.
+BUSTER_WF_COLD
+static int32_t wf_diag_register_hdr_span_cold(
+    WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t* io_start, uint32_t* io_end,
+    uint32_t path_off, uint32_t path_len, uint32_t dir_idx, bool force_sys, bool* out_copied)
+{
+    int32_t res = -1;
+    if (out_copied != NULL)
+    {
+        *out_copied = false;
+    }
+    WfDiagSrcMap* const sm = wf_diag_src_ensure_cold(eng);
+    if (sm != NULL)
+    {
+        const int32_t parent_span = eng->inc_depth > 0u && eng->inc_depth < BUSTER_WF_MAX_INC_DEPTH
+                                        ? sm->frame_span[eng->inc_depth]
+                                        : -1;
+        const bool local_sys = force_sys || wf_dep_dir_is_sys(eng, dir_idx);
+        const bool parent_sys = (parent_span >= 0 && (uint32_t)parent_span < sm->count && sm->spans[parent_span].is_sys) ||
+                                wf_pp_in_system_header_cold(eng);
+        const bool is_sys = local_sys || parent_sys;
+        uint32_t start = *io_start;
+        uint32_t end = *io_end;
+        const uint32_t len = end > start ? end - start : 0u;
+        const char* const pbytes = (const char*)(eng->src_arena + path_off);
+        int32_t exact_idx = -1;
+        int32_t reuse_idx = -1;
+        bool range_conflict = false;
+        for (uint32_t i = 0u; i < sm->count; i += 1u)
+        {
+            const WfDiagSrcSpan* const sp = &sm->spans[i];
+            const bool same_path = sp->path_off == path_off && sp->path_len == path_len
+                                       ? true
+                                       : wf_diag_path_eq_bytes(eng, sp->path_off, sp->path_len, pbytes, path_len);
+            if (sp->src_start == start && sp->src_end == end)
+            {
+                if ((is_sys || len == 0u) && sp->is_sys == is_sys && same_path)
+                {
+                    exact_idx = (int32_t)i;
+                }
+                else if (len != 0u)
+                {
+                    range_conflict = true;
+                }
+            }
+            else if (len != 0u && start < sp->src_end && sp->src_start < end)
+            {
+                range_conflict = true;
+            }
+            if (is_sys && reuse_idx < 0 && (dev | ino) != 0u && sp->dev == dev && sp->ino == ino &&
+                sp->is_sys && (sp->src_end - sp->src_start) == len && same_path)
+            {
+                reuse_idx = (int32_t)i;
+            }
+        }
+        if (exact_idx >= 0)
+        {
+            res = exact_idx;
+        }
+        else if (reuse_idx >= 0)
+        {
+            const WfDiagSrcSpan* const sp = &sm->spans[reuse_idx];
+            *io_start = sp->src_start;
+            *io_end = sp->src_end;
+            if (out_copied != NULL)
+            {
+                *out_copied = sp->src_start != start;
+            }
+            res = reuse_idx;
+        }
+        else
+        {
+            if (range_conflict)
+            {
+                sm->has_mixed = true;
+                const uint32_t copy_start = wf_src_arena_alloc_cold(eng, len + BUSTER_WF_SRC_PAD);
+                if (!eng->failed)
+                {
+                    if (len != 0u)
+                    {
+                        memcpy(eng->src_arena + copy_start, eng->src_arena + start, len);
+                    }
+                    memset(eng->src_arena + copy_start + len, 0, BUSTER_WF_SRC_PAD);
+                    start = copy_start;
+                    end = copy_start + len;
+                    *io_start = start;
+                    *io_end = end;
+                    if (out_copied != NULL)
+                    {
+                        *out_copied = true;
+                    }
+                }
+            }
+            if (!eng->failed)
+            {
+                const WfDiagSrcSpan ns = {
+                    .dev = dev,
+                    .ino = ino,
+                    .src_start = start,
+                    .src_end = end,
+                    .path_off = path_off,
+                    .path_len = path_len,
+                    .parent_span = parent_span,
+                    .is_sys = is_sys,
+                    .local_sys = local_sys,
+                    .pad = { 0u, 0u },
+                };
+                res = wf_diag_src_add_cold(eng, &ns);
+            }
+        }
+    }
+    return res;
+}
+
+// Relative system classification of a header inside a flat variant recording when dep_track is off (#6493).
 
 // The hdr_cache entry of the header at include frame d, -1 for the main file: a compositional replay's continuation
 // frame has none of its own and names its header in inc_cont (#5368).
@@ -1812,7 +1946,7 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
 // Whether headers are recorded and replayed: identifiers keep their numbers from unit to unit then.
 static inline bool wf_hdr_replay_on(const WfEngine* eng)
 {
-    return eng->batch_mode && eng->batch_ident_persist;
+    return eng->batch_mode && eng->batch_ident_persist && eng->diag_pedantic == 0u;
 }
 
 BUSTER_WF_COLD
@@ -9799,6 +9933,40 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         {
             uint32_t sbuf_i = 0u;
             bool found_clang_inc = false;
+#if BUSTER_WF_OPT
+            // Install include/spmd.h beside bin/. Keep -I and -isystem ahead of it and respect -nostdinc.
+            if (eng->opt != NULL && eng->inc_dir_count < BUSTER_WF_MAX_INC_DIRS - after_count)
+            {
+                static char include[4096];
+                static bool searched;
+                if (!searched)
+                {
+                    searched = true;
+                    long n = wf_sys_readlinkat(AT_FDCWD, "/proc/self/exe", include, sizeof(include) - 16u);
+                    while (n > 0 && include[n - 1] != '/')
+                    {
+                        n -= 1;
+                    }
+                    if (n > 0)
+                    {
+                        if ((size_t)n + sizeof("../include/spmd.h") <= sizeof(include))
+                        {
+                            memcpy(include + n, "../include/spmd.h", sizeof("../include/spmd.h"));
+                            n = access(include, R_OK) == 0 ? n : 0;
+                        }
+                        else
+                        {
+                            n = 0;
+                        }
+                    }
+                    include[n > 0 ? n + sizeof("../include") - 1u : 0u] = '\0';
+                }
+                if (include[0] != '\0')
+                {
+                    eng->inc_dirs[eng->inc_dir_count++] = include;
+                }
+            }
+#endif
 #if BUSTER_WF_CXX
             const char* library_dirs[3];
             const uint32_t library_count = eng->cxx.no_library_dirs ? 0u : cxx_library_dirs(library_dirs);
@@ -12370,12 +12538,37 @@ static bool wf_pp_load_header_cold(WfEngine* eng, int fd, WfHdrOpened* opened, c
     return !eng->failed;
 }
 
+// Deferred diagnostics need the actual spelling and system status of each include, even if a cached file
+// has several names. Preserve each occurrence before reading any of its tokens.
+BUSTER_WF_COLD
+static uint64_t wf_diag_enter_header(WfEngine* eng)
+{
+    WfIncFrame* const f = &eng->inc_stack[eng->inc_depth];
+    const WfHdrCacheEntry* const ce = f->hdr_idx >= 0 ? &eng->hdr_cache[f->hdr_idx] : NULL;
+    eng->inc_depth -= 1u;
+    const int32_t span = wf_diag_register_hdr_span_cold(eng, ce != NULL ? ce->dev : 0u, ce != NULL ? ce->ino : 0u,
+                                                       &f->src_start, &f->src_end, f->file_path_off, f->file_path_len,
+                                                       f->dir_idx, false, NULL);
+    eng->inc_depth += 1u;
+    if (eng->diag_src != NULL)
+    {
+        eng->diag_src->frame_span[eng->inc_depth] = span;
+    }
+    eng->cur_src_start = f->src_start;
+    eng->cur_src_end = f->src_end;
+    f->saved_pos = f->src_start;
+    f->line_off = f->src_start;
+    return f->src_start;
+}
+
+
 BUSTER_WF_WARM_FE
 static uint64_t wf_pp_push_fd_cold(
     WfEngine* eng, int fd, WfHdrOpened* opened, const char* full_path, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay,
     int32_t* out_hdr_idx)
 {
     uint64_t result = resume_pos;
+    const uint32_t parent_depth = eng->inc_depth;
     int32_t pushed_idx = -1;
     if (BUSTER_UNLIKELY(eng->inc_depth + 1u >= BUSTER_WF_MAX_INC_DEPTH))
     {
@@ -12536,6 +12729,19 @@ static uint64_t wf_pp_push_fd_cold(
                 result = (uint64_t)start;
             }
         }
+    }
+    if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u && eng->inc_depth > parent_depth && !eng->failed))
+    {
+        WfIncFrame* const f = &eng->inc_stack[eng->inc_depth];
+        const uint32_t len = (uint32_t)strlen(full_path);
+        if (!wf_diag_path_eq_bytes(eng, f->file_path_off, f->file_path_len, full_path, len))
+        {
+            f->file_path_off = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)full_path, len, 0u);
+            f->file_path_len = len;
+            f->virt_file_off = f->file_path_off;
+            f->virt_file_len = len;
+        }
+        result = wf_diag_enter_header(eng);
     }
     if (out_hdr_idx != NULL)
     {
@@ -13394,7 +13600,9 @@ static uint64_t wf_pp_handle_include_impl_cold(
 {
     uint64_t result = next;
     bool done = false;
-    const bool replays = !is_next || eng->batch_mode;
+    const uint32_t entry_depth = eng->inc_depth;
+    bool opened_file = false;
+    const bool replays = (!is_next || eng->batch_mode) && eng->diag_pedantic == 0u;
     if (BUSTER_UNLIKELY(eng->hdr_rec_active && is_next && eng->hdr_rec != NULL))
     {
         eng->hdr_rec->used_inc_next = true;
@@ -13828,6 +14036,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     {
                         eng->dm->env = 0u; // the process sees the header for the first time: it has no number yet
                     }
+                    opened_file = true;
                     const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, &opened, resolved, dir_idx, next, replays, &pushed_hdr_idx);
                     if (eng->hdr_rec_active && eng->inc_depth > prev_depth && eng->cur_src_start < BUSTER_WF_VFS_BASE(eng))
                     {
@@ -13949,6 +14158,10 @@ static uint64_t wf_pp_handle_include_impl_cold(
                 }
             }
         }
+    }
+    if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u && !opened_file && eng->inc_depth > entry_depth && !eng->failed))
+    {
+        result = wf_diag_enter_header(eng);
     }
     return result;
 }

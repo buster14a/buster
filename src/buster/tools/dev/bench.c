@@ -570,7 +570,7 @@ static bool wfb_core_cycles_delta(const uint64_t before[4], const uint64_t after
     return ok;
 }
 
-static bool wfb_spawn_wait4_ex(char* const* argv, const WfbCoreCycles* cc, WfbRun* out)
+static bool wfb_spawn_wait4_env(char* const* argv, char* const* envp, const WfbCoreCycles* cc, WfbRun* out)
 {
     bool result = false;
     bool done = false;
@@ -591,7 +591,7 @@ static bool wfb_spawn_wait4_ex(char* const* argv, const WfbCoreCycles* cc, WfbRu
     {
         const uint64_t t0 = wfb_now_ns();
         pid_t pid = 0;
-        const int rc = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
+        const int rc = posix_spawnp(&pid, argv[0], &fa, NULL, argv, envp != NULL ? envp : environ);
         if (rc != 0)
         {
             posix_spawn_file_actions_destroy(&fa);
@@ -657,7 +657,7 @@ static bool wfb_spawn_wait4_ex(char* const* argv, const WfbCoreCycles* cc, WfbRu
 
 static bool wfb_spawn_wait4(char* const* argv, WfbRun* out)
 {
-    return wfb_spawn_wait4_ex(argv, NULL, out);
+    return wfb_spawn_wait4_env(argv, NULL, NULL, out);
 }
 
 static bool wfb_run_perf_stat(char* const* cmd, const char* events, int reps, WfbPerfPass* out, char** raw_out)
@@ -1147,6 +1147,7 @@ struct WfbPairConfig
     double sib_max;
     WfbOutState out_state;
     bool core_cycles;
+    bool equalize_stack;
 };
 
 // The unit at `position` of a --pair round: units run in the order given, each `repeat` times in a row
@@ -2701,6 +2702,223 @@ static int wfb_pair_split(char** groups, int ngroups_args, const char** labels, 
     return count;
 }
 
+#define BUSTER_WFB_STACK_PAD_PREFIX "BUSTER_SWEEP_PAD_"
+#define BUSTER_WFB_STACK_PAD_CHUNK 65536u
+#define BUSTER_WFB_STACK_PAD_MAX_EXTRA 1024u
+
+// Per-unit environments equalizing the initial Linux stack footprint (argc + envc pointers, and exec_path + argv + envp
+// string bytes) when paired mixed-comparison arms have different command lines or path lengths (#445, #7190). Preserves
+// every entry of base_envp verbatim, chooses non-colliding pad indices, and splits large deltas below Linux's per-string
+// execve limit (MAX_ARG_STRLEN = 131072). When all units already match, every unit keeps base_envp directly.
+typedef struct WfbPairEnv WfbPairEnv;
+struct WfbPairEnv
+{
+    char** envps[BUSTER_WFB_MAX_UNITS];
+    char** pads[BUSTER_WFB_MAX_UNITS];
+    uint32_t pad_counts[BUSTER_WFB_MAX_UNITS];
+    uint32_t unit_count;
+    bool padded;
+};
+
+static void wfb_pair_stack_footprint(const char* exec_path, char* const* argv, char* const* envp, size_t* out_ptrs, size_t* out_bytes)
+{
+    size_t ptrs = 0u;
+    size_t bytes = strlen(exec_path) + 1u;
+    for (size_t i = 0u; argv[i] != NULL; i += 1u)
+    {
+        ptrs += 1u;
+        bytes += strlen(argv[i]) + 1u;
+    }
+    if (envp != NULL)
+    {
+        for (size_t i = 0u; envp[i] != NULL; i += 1u)
+        {
+            ptrs += 1u;
+            bytes += strlen(envp[i]) + 1u;
+        }
+    }
+    *out_ptrs = ptrs;
+    *out_bytes = bytes;
+}
+
+static void wfb_pair_env_cleanup(WfbPairEnv* pe)
+{
+    if (pe->padded)
+    {
+        for (uint32_t u = 0u; u < pe->unit_count; u += 1u)
+        {
+            if (pe->pads[u] != NULL)
+            {
+                for (uint32_t j = 0u; j < pe->pad_counts[u]; j += 1u)
+                {
+                    free(pe->pads[u][j]);
+                }
+                free(pe->pads[u]);
+            }
+            free(pe->envps[u]);
+            pe->pads[u] = NULL;
+            pe->envps[u] = NULL;
+            pe->pad_counts[u] = 0u;
+        }
+        pe->padded = false;
+    }
+}
+
+static bool wfb_pair_env_setup(WfbPairEnv* pe, char** const* unit_argv, uint32_t unit_count, char* const* base_envp)
+{
+    bool ok = true;
+    memset(pe, 0, sizeof(*pe));
+    pe->unit_count = unit_count;
+    size_t argcs[BUSTER_WFB_MAX_UNITS];
+    size_t arg_bytes[BUSTER_WFB_MAX_UNITS];
+    memset(argcs, 0, sizeof(argcs));
+    memset(arg_bytes, 0, sizeof(arg_bytes));
+    size_t max_argc = 0u;
+    bool differs = false;
+    for (uint32_t u = 0u; u < unit_count; u += 1u)
+    {
+        char resolved[4096];
+        const char* const exec_path = wfb_resolve_command(unit_argv[u][0], resolved, sizeof(resolved)) ? resolved : unit_argv[u][0];
+        wfb_pair_stack_footprint(exec_path, unit_argv[u], NULL, &argcs[u], &arg_bytes[u]);
+        max_argc = argcs[u] > max_argc ? argcs[u] : max_argc;
+        differs = differs || (u > 0u && (argcs[u] != argcs[0] || arg_bytes[u] != arg_bytes[0]));
+    }
+    if (!differs)
+    {
+        for (uint32_t u = 0u; u < unit_count; u += 1u)
+        {
+            pe->envps[u] = (char**)base_envp;
+        }
+    }
+    else
+    {
+        const size_t prefix_name_len = strlen(BUSTER_WFB_STACK_PAD_PREFIX);
+        size_t base_count = 0u;
+        uint64_t next_idx = 0u;
+        if (base_envp != NULL)
+        {
+            for (size_t i = 0u; base_envp[i] != NULL; i += 1u)
+            {
+                base_count += 1u;
+                if (strncmp(base_envp[i], BUSTER_WFB_STACK_PAD_PREFIX, prefix_name_len) == 0)
+                {
+                    const char* const num = base_envp[i] + prefix_name_len;
+                    char* end = NULL;
+                    const unsigned long long parsed = strtoull(num, &end, 10);
+                    if (end > num && *end == '=' && parsed < UINT64_MAX && (uint64_t)parsed + 1u > next_idx)
+                    {
+                        next_idx = (uint64_t)parsed + 1u;
+                    }
+                }
+            }
+        }
+        size_t min_total[BUSTER_WFB_MAX_UNITS];
+        memset(min_total, 0, sizeof(min_total));
+        size_t target_total = 0u;
+        uint32_t extra = 0u;
+        bool fits = false;
+        while (ok && !fits)
+        {
+            target_total = 0u;
+            for (uint32_t u = 0u; ok && u < unit_count; u += 1u)
+            {
+                const size_t argc_gap = max_argc - argcs[u];
+                if (argc_gap > 65536u || extra > BUSTER_WFB_STACK_PAD_MAX_EXTRA)
+                {
+                    ok = false;
+                }
+                else
+                {
+                    const uint32_t pad_n = (uint32_t)argc_gap + 1u + extra;
+                    if (next_idx > UINT64_MAX - (uint64_t)pad_n)
+                    {
+                        ok = false;
+                    }
+                    else
+                    {
+                        pe->pad_counts[u] = pad_n;
+                        size_t pad_min = 0u;
+                        for (uint32_t j = 0u; j < pad_n; j += 1u)
+                        {
+                            pad_min += (size_t)snprintf(NULL, 0, "%s%llu=", BUSTER_WFB_STACK_PAD_PREFIX, (unsigned long long)(next_idx + (uint64_t)j)) + 1u;
+                        }
+                        min_total[u] = arg_bytes[u] + pad_min;
+                        target_total = min_total[u] > target_total ? min_total[u] : target_total;
+                    }
+                }
+            }
+            fits = ok;
+            for (uint32_t u = 0u; fits && u < unit_count; u += 1u)
+            {
+                const size_t need = target_total - min_total[u];
+                const size_t cap = (size_t)pe->pad_counts[u] * (size_t)BUSTER_WFB_STACK_PAD_CHUNK;
+                if (need > cap)
+                {
+                    fits = false;
+                }
+            }
+            if (ok && !fits)
+            {
+                extra += 1u;
+            }
+        }
+        pe->padded = ok;
+        for (uint32_t u = 0u; ok && u < unit_count; u += 1u)
+        {
+            const uint32_t pad_n = pe->pad_counts[u];
+            pe->envps[u] = (char**)calloc(base_count + pad_n + 1u, sizeof(char*));
+            pe->pads[u] = (char**)calloc(pad_n, sizeof(char*));
+            if (pe->envps[u] == NULL || pe->pads[u] == NULL)
+            {
+                ok = false;
+            }
+            else
+            {
+                size_t out_i = 0u;
+                if (base_envp != NULL)
+                {
+                    for (size_t i = 0u; base_envp[i] != NULL; i += 1u)
+                    {
+                        pe->envps[u][out_i] = base_envp[i];
+                        out_i += 1u;
+                    }
+                }
+                size_t rem = target_total - min_total[u];
+                for (uint32_t j = 0u; ok && j < pad_n; j += 1u)
+                {
+                    const size_t fill = rem > BUSTER_WFB_STACK_PAD_CHUNK ? BUSTER_WFB_STACK_PAD_CHUNK : rem;
+                    rem -= fill;
+                    const unsigned long long var_idx = (unsigned long long)(next_idx + (uint64_t)j);
+                    const int head_len = snprintf(NULL, 0, "%s%llu=", BUSTER_WFB_STACK_PAD_PREFIX, var_idx);
+                    char* const entry = head_len > 0 ? (char*)malloc((size_t)head_len + fill + 1u) : NULL;
+                    if (entry == NULL)
+                    {
+                        ok = false;
+                    }
+                    else
+                    {
+                        snprintf(entry, (size_t)head_len + 1u, "%s%llu=", BUSTER_WFB_STACK_PAD_PREFIX, var_idx);
+                        if (fill > 0u)
+                        {
+                            memset(entry + head_len, 'x', fill);
+                        }
+                        entry[(size_t)head_len + fill] = '\0';
+                        pe->pads[u][j] = entry;
+                        pe->envps[u][out_i] = entry;
+                        out_i += 1u;
+                    }
+                }
+                pe->envps[u][out_i] = NULL;
+            }
+        }
+        if (!ok)
+        {
+            wfb_pair_env_cleanup(pe);
+        }
+    }
+    return ok;
+}
+
 // Only the sweep's first pass can end before the requested number of rounds (tools/dev/bench_sweep.c).
 static bool wfs_pair_clear(const WfbPairConfig* config, const char* const* labels, int arms, const WfbPairSample* samples, int rounds);
 
@@ -2792,6 +3010,28 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                 unit_argv[unit] = eff_argv[unit];
             }
         }
+        WfbPairEnv pair_env;
+        memset(&pair_env, 0, sizeof(pair_env));
+        if (!done)
+        {
+            if (config->equalize_stack)
+            {
+                if (!wfb_pair_env_setup(&pair_env, unit_argv, unit_count, environ))
+                {
+                    fprintf(stderr, "wf_bench: --pair: out of memory preparing environments\n");
+                    result = 1;
+                    done = true;
+                }
+            }
+            else
+            {
+                pair_env.unit_count = unit_count;
+                for (uint32_t unit = 0u; unit < unit_count; unit += 1u)
+                {
+                    pair_env.envps[unit] = environ;
+                }
+            }
+        }
         FILE* raw = config->raw;
         bool own_raw = false;
         if (!done && raw == NULL)
@@ -2821,7 +3061,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
         {
             const uint32_t arm_idx = unit % (uint32_t)nv;
             WfbRun first;
-            if (!wfb_pair_out_before(&pair_out, arm_idx) || !wfb_spawn_wait4_ex(unit_argv[unit], cc.active ? &cc : NULL, &first) ||
+            if (!wfb_pair_out_before(&pair_out, arm_idx) || !wfb_spawn_wait4_env(unit_argv[unit], pair_env.envps[unit], cc.active ? &cc : NULL, &first) ||
                 !wfb_pair_out_after(&pair_out, arm_idx))
             {
                 result = 1;
@@ -2854,7 +3094,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                     const uint32_t v = wfb_pair_order(slot, (uint32_t)config->repeat);
                     const uint32_t arm_idx = v % (uint32_t)nv;
                     WfbRun cur;
-                    if (!wfb_pair_out_before(&pair_out, arm_idx) || !wfb_spawn_wait4_ex(unit_argv[v], cc.active ? &cc : NULL, &cur) ||
+                    if (!wfb_pair_out_before(&pair_out, arm_idx) || !wfb_spawn_wait4_env(unit_argv[v], pair_env.envps[v], cc.active ? &cc : NULL, &cur) ||
                         !wfb_pair_out_after(&pair_out, arm_idx))
                     {
                         result = 1;
@@ -2911,6 +3151,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
             result = 1;
         }
         wfb_core_cycles_close(&cc);
+        wfb_pair_env_cleanup(&pair_env);
         wfb_pair_out_cleanup(&pair_out);
         if (copies_made)
         {
@@ -3133,6 +3374,294 @@ static int wfb_self_test_pair_arms(void)
         printf("wf_bench --self-test: --pair arm limit 2/2 PASS (%d arms split, one more is counted; %d arms return 2 and run nothing)\n", BUSTER_WFB_MAX_VARIANTS, BUSTER_WFB_MAX_VARIANTS + 1);
     }
     return (ok && refusal_ok) ? 0 : 1;
+}
+
+// Verifies stack-footprint equalization (wfb_pair_env_setup) for equal commands, differing argc/path lengths with
+// existing BUSTER_SWEEP_PAD_* preserved, differing arg lengths, large deltas chunked below MAX_ARG_STRLEN, mixed
+// --equalize-stack execution, and standalone --pair preserving the environment verbatim even with unlike arguments.
+static int wfb_self_test_pair_env(void)
+{
+    bool ok = true;
+    char* const base_env[] = {
+        (char*)"PATH=/usr/bin:/bin",
+        (char*)"BUSTER_SWEEP_PAD_0=keep",
+        (char*)"KEEP=yes",
+        NULL,
+    };
+    // 1. Equal commands and paths: no padding allocated, base_env kept directly.
+    char* eq0[] = { (char*)"/bin/sh", (char*)"-c", (char*)"true", (char*)"-O0", NULL };
+    char* eq1[] = { (char*)"/bin/sh", (char*)"-c", (char*)"true", (char*)"-O0", NULL };
+    char** eq_units[2] = { eq0, eq1 };
+    WfbPairEnv pe;
+    ok = ok && wfb_pair_env_setup(&pe, eq_units, 2u, base_env) && !pe.padded && pe.envps[0] == base_env && pe.envps[1] == base_env;
+    wfb_pair_env_cleanup(&pe);
+
+    // 2. Differing argc and executable path lengths: base_env (including BUSTER_SWEEP_PAD_0=keep) is preserved verbatim
+    // and new non-colliding pad vars equalize ptrs and bytes.
+    char* d0[] = { (char*)"/bin/sh", (char*)"-c", (char*)"a.c", NULL };
+    char* d1[] = { (char*)"/usr/bin/sh", (char*)"-c", (char*)"a.c", (char*)"-O0", NULL };
+    char** diff_units[2] = { d0, d1 };
+    if (ok && wfb_pair_env_setup(&pe, diff_units, 2u, base_env))
+    {
+        size_t ptrs[2] = { 0u, 0u };
+        size_t bytes[2] = { 0u, 0u };
+        wfb_pair_stack_footprint(d0[0], d0, pe.envps[0], &ptrs[0], &bytes[0]);
+        wfb_pair_stack_footprint(d1[0], d1, pe.envps[1], &ptrs[1], &bytes[1]);
+        bool kept = true;
+        for (uint32_t u = 0u; u < 2u; u += 1u)
+        {
+            uint32_t pad0_hits = 0u;
+            bool saw_keep = false;
+            bool saw_pad1 = false;
+            for (size_t i = 0u; pe.envps[u][i] != NULL; i += 1u)
+            {
+                if (strncmp(pe.envps[u][i], "BUSTER_SWEEP_PAD_0=", 19u) == 0)
+                {
+                    pad0_hits += 1u;
+                    saw_keep = saw_keep || strcmp(pe.envps[u][i], "BUSTER_SWEEP_PAD_0=keep") == 0;
+                }
+                if (strncmp(pe.envps[u][i], "BUSTER_SWEEP_PAD_1=", 19u) == 0)
+                {
+                    saw_pad1 = true;
+                }
+            }
+            kept = kept && pad0_hits == 1u && saw_keep && saw_pad1;
+        }
+        ok = pe.padded && ptrs[0] == ptrs[1] && bytes[0] == bytes[1] && kept;
+        wfb_pair_env_cleanup(&pe);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 3. Same argc, differing argument lengths (e.g. -o /tmp/a.o vs -o /tmp/longer_output_name.o).
+    char* l0[] = { (char*)"/bin/sh", (char*)"-o", (char*)"/tmp/a.o", NULL };
+    char* l1[] = { (char*)"/bin/sh", (char*)"-o", (char*)"/tmp/much_longer_output_name.o", NULL };
+    char** len_units[2] = { l0, l1 };
+    if (ok && wfb_pair_env_setup(&pe, len_units, 2u, base_env))
+    {
+        size_t ptrs[2] = { 0u, 0u };
+        size_t bytes[2] = { 0u, 0u };
+        wfb_pair_stack_footprint(l0[0], l0, pe.envps[0], &ptrs[0], &bytes[0]);
+        wfb_pair_stack_footprint(l1[0], l1, pe.envps[1], &ptrs[1], &bytes[1]);
+        ok = pe.padded && ptrs[0] == ptrs[1] && bytes[0] == bytes[1];
+        wfb_pair_env_cleanup(&pe);
+    }
+    else
+    {
+        ok = false;
+    }
+
+    // 4. Large argument byte delta (> Linux's 131072-byte MAX_ARG_STRLEN): splits across multiple pad variables so no
+    // single environment string exceeds execve's per-string limit while ptrs and bytes still match.
+    char* const big_a = (char*)malloc(80001u);
+    char* const big_b = (char*)malloc(80001u);
+    if (ok && big_a != NULL && big_b != NULL)
+    {
+        memset(big_a, 'a', 80000u);
+        memset(big_b, 'b', 80000u);
+        big_a[80000u] = '\0';
+        big_b[80000u] = '\0';
+        char* h0[] = { (char*)"/bin/sh", (char*)"-c", (char*)"x", NULL };
+        char* h1[] = { (char*)"/bin/sh", (char*)"-c", big_a, big_b, NULL };
+        char** huge_units[2] = { h0, h1 };
+        if (wfb_pair_env_setup(&pe, huge_units, 2u, base_env))
+        {
+            size_t ptrs[2] = { 0u, 0u };
+            size_t bytes[2] = { 0u, 0u };
+            wfb_pair_stack_footprint(h0[0], h0, pe.envps[0], &ptrs[0], &bytes[0]);
+            wfb_pair_stack_footprint(h1[0], h1, pe.envps[1], &ptrs[1], &bytes[1]);
+            bool under_limit = true;
+            for (uint32_t u = 0u; u < 2u; u += 1u)
+            {
+                for (size_t i = 0u; pe.envps[u][i] != NULL; i += 1u)
+                {
+                    if (strlen(pe.envps[u][i]) + 1u >= 131072u)
+                    {
+                        under_limit = false;
+                    }
+                }
+            }
+            ok = pe.padded && ptrs[0] == ptrs[1] && bytes[0] == bytes[1] && under_limit && pe.pad_counts[0] >= 3u;
+            wfb_pair_env_cleanup(&pe);
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    else
+    {
+        ok = false;
+    }
+    free(big_a);
+    free(big_b);
+
+    // 5. End-to-end --pair execution in a small, controlled child environment (never dumping inherited env): with
+    // equalize_stack=true, mixed arms keep controlled vars and add matching stack padding; with equalize_stack=false
+    // (standalone --pair), unequal arms preserve the controlled environment verbatim.
+    if (ok)
+    {
+        const char* const tmp = getenv("TMPDIR");
+        char dir[4096];
+        snprintf(dir, sizeof(dir), "%s/wf_bench-env-test-XXXXXX", (tmp != NULL && tmp[0] != '\0') ? tmp : "/tmp");
+        if (mkdtemp(dir) != NULL)
+        {
+            char rec0[4200];
+            char rec1[4200];
+            char raw0[4200];
+            char raw1[4200];
+            snprintf(rec0, sizeof(rec0), "%s/a0.txt", dir);
+            snprintf(rec1, sizeof(rec1), "%s/a1.txt", dir);
+            snprintf(raw0, sizeof(raw0), "%s/u0.txt", dir);
+            snprintf(raw1, sizeof(raw1), "%s/u1.txt", dir);
+            char script[256];
+            snprintf(script, sizeof(script), "out=$1; shift; printf '%%s\\n' \"$#\" \"${KEEP+set}:${KEEP-}\" \"${BUSTER_SWEEP_PAD_0+set}:${BUSTER_SWEEP_PAD_0-}\" \"${BUSTER_SWEEP_PAD_1+set}:${#BUSTER_SWEEP_PAD_1}\" \"${BUSTER_SWEEP_PAD_2+set}:${#BUSTER_SWEEP_PAD_2}\" > \"$out\"");
+            char env_script[128];
+            snprintf(env_script, sizeof(env_script), "out=$1; env | LC_ALL=C sort > \"$out\"");
+            char sh[] = "/bin/sh";
+            char sc[] = "-c";
+            char sep[] = ":::";
+            char l_a[] = "short";
+            char l_b[] = "long";
+            char wfb[] = "wfb";
+            char extra[] = "-O0";
+            char* eq_groups[] = { l_a, sh, sc, script, wfb, rec0, sep, l_b, sh, sc, script, wfb, rec1, extra, NULL };
+            char* plain_groups[] = { l_a, sh, sc, env_script, wfb, raw0, sep, l_b, sh, sc, env_script, wfb, raw1, extra, NULL };
+            fflush(NULL);
+            const pid_t child = fork();
+            if (child == 0)
+            {
+                clearenv();
+                setenv("PATH", "/usr/bin:/bin", 1);
+                setenv("KEEP", "yes", 1);
+                setenv("BUSTER_SWEEP_PAD_0", "userval", 1);
+                FILE* r_eq = tmpfile();
+                FILE* r_plain = tmpfile();
+                int rc_eq = 1;
+                int rc_plain = 1;
+                if (r_eq != NULL && r_plain != NULL)
+                {
+                    const WfbPairConfig cfg_eq = {
+                        .cpu = 0,
+                        .reps = 1,
+                        .repeat = 1,
+                        .copies = 0,
+                        .copy_dir = dir,
+                        .src_bytes = 0u,
+                        .raw = r_eq,
+                        .sibling = -1,
+                        .sib_max = 100.0,
+                        .equalize_stack = true,
+                    };
+                    const WfbPairConfig cfg_plain = {
+                        .cpu = 0,
+                        .reps = 1,
+                        .repeat = 1,
+                        .copies = 0,
+                        .copy_dir = dir,
+                        .src_bytes = 0u,
+                        .raw = r_plain,
+                        .sibling = -1,
+                        .sib_max = 100.0,
+                        .equalize_stack = false,
+                    };
+                    const int saved_stderr = wfb_silence_stderr();
+                    fflush(stdout);
+                    const int saved_stdout = dup(STDOUT_FILENO);
+                    const int devnull = open("/dev/null", O_WRONLY);
+                    if (saved_stdout >= 0 && devnull >= 0)
+                    {
+                        (void)dup2(devnull, STDOUT_FILENO);
+                    }
+                    if (devnull >= 0)
+                    {
+                        close(devnull);
+                    }
+                    rc_eq = wfb_pair_main(eq_groups, (int)(sizeof(eq_groups) / sizeof(eq_groups[0])) - 1, &cfg_eq);
+                    rc_plain = wfb_pair_main(plain_groups, (int)(sizeof(plain_groups) / sizeof(plain_groups[0])) - 1, &cfg_plain);
+                    if (saved_stdout >= 0)
+                    {
+                        fflush(stdout);
+                        (void)dup2(saved_stdout, STDOUT_FILENO);
+                        close(saved_stdout);
+                    }
+                    wfb_restore_stderr(saved_stderr);
+                }
+                if (r_eq != NULL)
+                {
+                    fclose(r_eq);
+                }
+                if (r_plain != NULL)
+                {
+                    fclose(r_plain);
+                }
+                _exit(rc_eq == 0 && rc_plain == 0 ? 0 : 1);
+            }
+            int st = 0;
+            const bool ran = child > 0 && waitpid(child, &st, 0) == child && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+            FILE* f0 = fopen(rec0, "r");
+            FILE* f1 = fopen(rec1, "r");
+            FILE* u0 = fopen(raw0, "r");
+            FILE* u1 = fopen(raw1, "r");
+            char b0[128] = "";
+            char b1[128] = "";
+            char e0[2048] = "";
+            char e1[2048] = "";
+            const size_t n0 = f0 != NULL ? fread(b0, 1u, sizeof(b0) - 1u, f0) : 0u;
+            const size_t n1 = f1 != NULL ? fread(b1, 1u, sizeof(b1) - 1u, f1) : 0u;
+            const size_t m0 = u0 != NULL ? fread(e0, 1u, sizeof(e0) - 1u, u0) : 0u;
+            const size_t m1 = u1 != NULL ? fread(e1, 1u, sizeof(e1) - 1u, u1) : 0u;
+            b0[n0] = '\0';
+            b1[n1] = '\0';
+            e0[m0] = '\0';
+            e1[m1] = '\0';
+            if (f0 != NULL)
+            {
+                fclose(f0);
+            }
+            if (f1 != NULL)
+            {
+                fclose(f1);
+            }
+            if (u0 != NULL)
+            {
+                fclose(u0);
+            }
+            if (u1 != NULL)
+            {
+                fclose(u1);
+            }
+            const char* const first_pad = strstr(e0, "BUSTER_SWEEP_PAD_");
+            const bool one_pad_only = first_pad != NULL && strncmp(first_pad, "BUSTER_SWEEP_PAD_0=userval\n", 27u) == 0 &&
+                                      strstr(first_pad + 27u, "BUSTER_SWEEP_PAD_") == NULL;
+            // Equalized run keeps KEEP=yes and BUSTER_SWEEP_PAD_0=userval, adding PAD_1/PAD_2 (arm 0: 0/0; arm 1: 16).
+            // Standalone run keeps controlled env verbatim with zero extra BUSTER_SWEEP_PAD_* variables.
+            ok = ran && strcmp(b0, "0\nset:yes\nset:userval\nset:0\nset:0\n") == 0 &&
+                 strcmp(b1, "1\nset:yes\nset:userval\nset:16\n:0\n") == 0 &&
+                 m0 > 0u && m0 < sizeof(e0) - 1u && m0 == m1 && memcmp(e0, e1, m0) == 0 &&
+                 strstr(e0, "KEEP=yes\n") != NULL && one_pad_only;
+            (void)unlink(rec0);
+            (void)unlink(rec1);
+            (void)unlink(raw0);
+            (void)unlink(raw1);
+            (void)rmdir(dir);
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL self-test (--pair stack-footprint equalization)\n");
+    }
+    else
+    {
+        printf("wf_bench --self-test: --pair stack equalization 6/6 PASS (equal commands unpadded; differing argc, path length and arg length equalized preserving existing env; >131 KiB delta chunked below MAX_ARG_STRLEN; mixed child padded; standalone --pair env untouched)\n");
+    }
+    return ok ? 0 : 1;
 }
 
 // Runs of wfb_self_test_scratch, each with a temporary directory that has a file in it.
@@ -4854,6 +5383,7 @@ int main(int argc, char** argv)
     bool pair = false;
     WfbOutState out_state = WFB_OUT_NONE;
     bool core_cycles = false;
+    bool equalize_stack = false;
     bool check_placements = false;
     int check_idx = -1;
     const WfbHotSet* check_set = NULL;
@@ -4879,6 +5409,10 @@ int main(int argc, char** argv)
             if (result == 0)
             {
                 result = wfb_self_test_pair_arms();
+            }
+            if (result == 0)
+            {
+                result = wfb_self_test_pair_env();
             }
             if (result == 0)
             {
@@ -5066,6 +5600,10 @@ int main(int argc, char** argv)
         {
             core_cycles = true;
         }
+        else if (strcmp(argv[i], "--equalize-stack") == 0)
+        {
+            equalize_stack = true;
+        }
         else if (strcmp(argv[i], "--pair") == 0)
         {
             pair = true;
@@ -5100,6 +5638,11 @@ int main(int argc, char** argv)
         if ((copies > 0 || out_state != WFB_OUT_NONE || core_cycles) && !pair)
         {
             fprintf(stderr, "wf_bench: --copies, --out-state and --core-cycles need --pair\n");
+            result = 2;
+        }
+        else if (equalize_stack && !pair)
+        {
+            fprintf(stderr, "wf_bench: --equalize-stack needs --pair\n");
             result = 2;
         }
         else if (cwd != NULL && chdir(cwd) != 0)
@@ -5165,6 +5708,7 @@ int main(int argc, char** argv)
                                     .sib_max = sib_max,
                                     .out_state = out_state,
                                     .core_cycles = core_cycles,
+                                    .equalize_stack = equalize_stack,
                                 };
                                 result = wfb_pair_main(argv + cmd_idx, argc - cmd_idx, &config);
                             }

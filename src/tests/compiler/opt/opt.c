@@ -256,6 +256,8 @@ static bool test_opt1_fn_declared(void)
         "inline int only_nothing(void) { return 5; }\n"
         "inline int later(int x) { return x + 6; }\n"
         "extern int later(int x);\n"
+        "int constant_arg(int x) __attribute__((__const__));\n"
+        "int constant_arg(int x) { return x + 3; }\n"
         "int plain(int x) __attribute__((pure));\n"
         "int plain(int x) { return hidden(x) + helper(x) + nothing() + only(x) + only_nothing() + later(x); }\n"
         "__attribute__((__noinline__)) static int in_front(int x) { return x; }\n"
@@ -290,7 +292,8 @@ static bool test_opt1_fn_declared(void)
         { "only", C99, 0u },
         { "only_nothing", C99, 0u },
         { "later", C99, 0u },
-        { "plain", 0u, 0u },
+        { "constant_arg", 0u, BUSTER_WF_LINK_SIDE_EFFECT_FREE },
+        { "plain", 0u, BUSTER_WF_LINK_SIDE_EFFECT_FREE },
         { "in_front", STATIC, NOINLINE },
         { "behind_static", STATIC, NOINLINE },
         { "behind_type", STATIC, NOINLINE },
@@ -309,7 +312,12 @@ static bool test_opt1_fn_declared(void)
     // The second time in many tiles, and the third in a warm engine, where nothing may be left of the names.
     for (uint32_t pass = 0u; pass < 3u && ok; pass += 1u)
     {
-        static const char plain[] = "int hidden(int x) { return x; }\nint both(int x) { return x; }\nint twice(void* p) { return p != 0; }\n";
+        static const char plain[] =
+            "int hidden(int x) { return x; }\n"
+            "int both(int x) { return x; }\n"
+            "int twice(void* p) { return p != 0; }\n"
+            "int plain(int x) { return x; }\n"
+            "int constant_arg(int x) { return x; }\n";
         const char* const text = pass == 2u ? plain : src;
         if (pass == 2u)
         {
@@ -340,7 +348,7 @@ static bool test_opt1_fn_declared(void)
                 ok = false;
             }
         }
-        ok = ok && (pass != 2u || found == 3u);
+        ok = ok && (pass != 2u || found == 5u);
     }
     if (ok)
     {

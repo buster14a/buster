@@ -1,6 +1,6 @@
 # A function sees the names as they are where it stands (C17 6.2.1p7): NAME|EXPECTED|KNOWN|UNIT, where \n is a newline (#6172, #6089). `wf_gates
 # --fixture names` compiles each with clang, buster-cc and buster-opt -O2. EXPECTED is the message of both drivers, or a part of it, where the unit
-# must be refused, and `*` where neither has the check yet. Otherwise it is the program's exit status. KNOWN is as in diag/errors.txt.
+# must be refused, and `*` where neither has the check yet. Otherwise it is `ok` for a compile alone or the program's exit status. KNOWN is as in diag/errors.txt.
 #
 # Declared, completed or defined after the function that needs it. The held-back ones are read only when something names them.
 enum_later|use of undeclared identifier 'A'||int f(void) { return A; }\nenum { A = 3 };
@@ -172,3 +172,13 @@ block_array_before_counted|7||int g(void) { extern int x[4]; return x[2]; }\nint
 inline_block_array_before_counted|7||static inline int g(void) { extern int x[4]; return x[2]; }\nint x[] = { 1, 2, 7 };\nint f(void) { extern int x[3]; return x[0]; }\nint main(void) { return g() + f() - 1; }
 expanded_block_array_before_counted|7||static inline __attribute__((always_inline)) int g(void) { extern int x[4]; return x[2]; }\nextern int x[];\nint x[] = { 1, 2, 7 };\nint h(void) { extern int x[]; return x[1]; }\nint main(void) { return g() + h() - 2; }
 block_array_behind_counted_same|7||int x[] = { 1, 2, 7 };\nstatic inline int g(void) { extern int x[3]; return x[2]; }\nint main(void) { return g(); }
+#
+# In int (__attribute__(()) T), T names the int parameter unless it is already a typedef at the prototype (C17 6.7.6.3p11, #7204).
+grouped_name_before_typedef|ok||int f(int (__attribute__(()) T));\ntypedef double T;\nint g(void) { return f(7); }
+grouped_name_rejects_callback|a pointer converts to a number only with a cast||int f(int (__attribute__(()) T));\ntypedef double T;\nstatic int cb(double d) { return d == 2.0; }\nint g(void) { return f(cb); }
+grouped_type_after_typedef|ok||typedef double T;\nint f(int (__attribute__(()) T));\nstatic int cb(double d) { return d == 2.0; }\nint g(void) { return f(cb); }
+grouped_type_rejects_int|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||typedef double T;\nint f(int (__attribute__(()) T));\nint g(void) { return f(7); }
+grouped_call_before_typedef|ok||int f(int (__attribute__(()) T));\nint g(void) { return f(7); }\ntypedef double T;
+grouped_inline_before_typedef|ok||int f(int (__attribute__(()) __attribute__(()) T));\nstatic inline int g(void) { return f(7); }\ntypedef double T;\nint h(void) { return g(); }
+grouped_type_and_name|8||typedef double D;\nint f(int (__attribute__(()) D), int (__attribute__(()) T));\ntypedef double T;\nstatic int cb(double d) { return d == 2.0; }\nint g(void) { return f(cb, 7); }\nint f(int (*p)(double), int x) { return p(2.0) + x; }\nint main(void) { return g(); }
+grouped_name_in_unused_list|ok||int f(_Float16 a, int (__attribute__(()) T));\ntypedef double T;
