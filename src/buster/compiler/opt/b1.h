@@ -75,6 +75,7 @@ struct WfB1SinkScEntry
     uint32_t bb_rhs;
     uint32_t bb_end;
     uint32_t short_head; // the open edges of `&&` or `||` that decide it (wf_sink_edge)
+    uint32_t behind;     // the token behind a `&&` or `||`
     uint32_t cond_row;   // the branch of a `?:` between its arms, if it is the only one that leads there, or else UINT32_MAX
     uint32_t true_val_id;
     uint32_t true_wty;
@@ -215,6 +216,9 @@ struct WfB1SinkCtx
     uint32_t case_used;
     uint32_t i128_case_used;
     uint32_t expr_next_p;
+    uint32_t no_constant_to; // the end of the statement in which an immediate came from an operator that no constant expression has, as in `(i, 0)`, or 0 (wf_b1_no_constant)
+    uint32_t no_constant_braces; // how many braces are around that value
+    uint32_t body_end;           // the token of the function's last `}`
     uint32_t loops; // those around the statement that is being lowered
     bool failed;
     WfB1LiveFrame* live_head;
@@ -260,6 +264,9 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
 typedef struct WfB1FnCtx WfB1FnCtx;
 static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uint32_t field_id);
 static WfB1Val wf_b1_store_to_lval(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs);
+static bool wf_b1_has_place(WfB1Val v);
+BUSTER_WF_PRESERVE_WARM static void wf_sink_check_plain_warm(WfEngine* eng, uint32_t p);
+BUSTER_WF_PRESERVE_WARM static void wf_sink_check_store_warm(WfEngine* eng, WfB1Val lhs, uint32_t end);
 static WfB1Val wf_sink_eval_postfix_slow(WfB1SinkCtx* sink, WfB1Val base, uint32_t* p_io);
 static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1Val rhs);
 static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok, WfB1Val lhs, WfB1Val rhs);

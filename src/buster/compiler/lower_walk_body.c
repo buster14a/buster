@@ -36,6 +36,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
 #else
     // A place that nobody uses may have to be read (#6230). Two tests, since one of both takes three instructions more.
     eng->stmt_p = p;
+    wf_place_begin(eng);
     const WfExprOut er = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED);
     uint32_t result = er.next_p + 1u;
     if (BUSTER_UNLIKELY(wf_val_is_lval(er.v)) || BUSTER_UNLIKELY(kinds[er.next_p] != WF_TOK_SEMI))
@@ -81,6 +82,7 @@ static uint32_t wf_stmt_call_hot(WfEngine* eng, uint32_t p, uint32_t ctrl_st)
         wf_flush_mops_cold(eng);
     }
     eng->stmt_p = p;
+    wf_place_begin(eng);
     eng->expr_os = eng->expr_stk_top;
     const WfExprOut call = wf_eval_direct_call_hot(eng, eng->tok_data[p], p, BUSTER_WF_EXPR_UNUSED, 0u);
     return BUSTER_LIKELY(eng->tok_kind[call.next_p] == WF_TOK_SEMI && !wf_val_is_lval(call.v)) ? call.next_p + 1u
@@ -166,6 +168,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
         BUSTER_UNUSED(trace_on);
 #endif
 #endif
+#if BUSTER_WF_WALK_IR
+        wf_place_begin(eng);
+#endif
         // One jump by the first token. Which kind of statement comes next is hard to predict, and a chain of tests got it wrong two or three times.
         const uint8_t k = kinds[p];
         switch (k)
@@ -192,6 +197,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 (k1 == WF_TOK_ARROW && kinds[p + 2u] == WF_TOK_IDENT && kinds[p + 3u] == WF_TOK_ASSIGN) ||
                 ((k1 == WF_TOK_INC || k1 == WF_TOK_DEC) && kinds[p + 2u] == WF_TOK_SEMI))
             {
+                wf_sink_check_plain_warm(eng, p);
                 const uint32_t next_p = wf_sink_try_fast_assign(sink, p, body_end);
                 p = BUSTER_LIKELY(next_p != 0u) ? next_p : BUSTER_WF_WALK_STMT_EXPR();
             }
@@ -247,7 +253,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 const uint32_t lsz = (lty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (lty & 3u);
                 const uint32_t lrm = (lty & BUSTER_WF_TY_PTR_MASK) != 0u ? eng->ptr_assign_cold : ~7u;
                 const bool l_is_reg = (lv_lo & BUSTER_WF_VAL_LVAL) == 0u;
-                if (BUSTER_LIKELY(wf_bind_is_fast(lb) && (lty & lrm) == 0u && (!l_is_reg || lsz >= 2u)))
+                // A local, which no enumeration constant is, whose type isn't `const` (compiler/lower_place.c).
+                const bool is_const = wf_place_is(eng, datas[p], BUSTER_WF_PLACE_OWN);
+                if (BUSTER_LIKELY((lv_lo & (BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM)) == BUSTER_WF_VAL_FAST_LOCAL && !is_const && (lty & lrm) == 0u && (!l_is_reg || lsz >= 2u)))
                 {
                     const WfVal rb = (k2 == WF_TOK_INT) ? wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[p + 2u]) : eng->binds[datas[p + 2u]];
                     const uint32_t rv_lo = (uint32_t)rb;
