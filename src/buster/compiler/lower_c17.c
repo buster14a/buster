@@ -6485,9 +6485,8 @@ static WfType wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
     return x.category == WF_CAT_VALUE && !wf_type_is_array(x.type) ? wf_type_plain(eng, x.type) : wf_type_value(eng, x.type);
 }
 
-// How many associations of a `_Generic` are compared with the ones behind them. More are only compared with the controlling
-// expression's type.
-#define BUSTER_WF_GENERIC_COMPARED 128u
+// So many associations of a `_Generic` are compared with the ones behind them without memory of their own.
+#define BUSTER_WF_GENERIC_COMPARED 64u
 
 // The tokens [p, end) are read ahead of what stands in front of them, whose tags and enumerators are in scope there (C17 6.2.1p7):
 // `{ sizeof(enum { K = 3 }), [K] = 1 }`, whose elements are counted first. Declares those from token *FROM on, which goes on to p. The caller
@@ -6510,18 +6509,19 @@ static void wf_declare_ahead_cold(WfEngine* eng, uint32_t* from, uint32_t p, uin
 }
 
 // The association of `_Generic` that the converted controlling type picks from [q, end): the one whose type is compatible with
-// it, else `default`, else the first, which only BUSTER_WF_GENERIC_FIRST tells from a valid selection. An association names a
-// complete object type that isn't variably modified, and no two name compatible ones (C17 6.5.1.1p2).
+// it, else `default`. A selection without either is refused. An association names an object type that isn't variably modified, and
+// no two name compatible ones (C17 6.5.1.1p2). It has to be a complete one there. gcc and clang take any, as C2y does.
 // This reads the types only. One can have a name that an association in front of it declares, as in
 // `_Generic(x, char: sizeof(enum { K = 3 }), int (*)[K]: 2)`. The caller declares them all in order, with the one that is picked.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, WfType control, uint32_t* out_s, uint32_t* out_e)
+static bool wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, WfType control, uint32_t* out_s, uint32_t* out_e)
 {
     const uint8_t* const kinds = eng->tile->kind;
     uint32_t match_s = 0u, match_e = 0u;
     uint32_t def_s = 0u, def_e = 0u;
-    uint32_t first_s = 0u, first_e = 0u;
-    WfType named[BUSTER_WF_GENERIC_COMPARED];
+    WfType few[BUSTER_WF_GENERIC_COMPARED];
+    WfType* named = few;
+    uint32_t named_cap = BUSTER_WF_GENERIC_COMPARED;
     uint32_t named_count = 0u;
     const uint32_t start = q;
     const WfNames names = wf_names_now(eng);
@@ -6535,6 +6535,8 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
         const uint32_t es = te < end ? te + 1u : end;
         const uint32_t ee = wf_find_comma(kinds, es, end);
         q = ee < end ? ee + 1u : end;
+        // Each has a type or `default`, a `:` and an expression (C17 6.5.1.1p1).
+        wf_expect(eng, te < end && te > ts && (!is_def || te == ts + 1u) && ee > es, te >= end || te == ts ? te : is_def && te != ts + 1u ? ts + 1u : ee);
 
         if (is_def)
         {
@@ -6562,11 +6564,24 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
                 {
                     twice = wf_type_may_match(named[i], association) && wf_type_compatible(eng, named[i], association);
                 }
-                if (named_count < BUSTER_WF_GENERIC_COMPARED)
+                if (named_count == named_cap)
                 {
-                    named[named_count] = association;
-                    named_count += 1u;
+                    WfType* const more = malloc((size_t)named_cap * 2u * sizeof(*named));
+                    if (more == NULL)
+                    {
+                        wf_fail_cold(eng, "out of memory for the associations of a _Generic");
+                        named_count = 0u;
+                    }
+                    else
+                    {
+                        memcpy(more, named, (size_t)named_count * sizeof(*named));
+                        free(named == few ? NULL : named);
+                        named = more;
+                        named_cap *= 2u;
+                    }
                 }
+                named[named_count] = association;
+                named_count += 1u;
                 // An array of unknown size can match two that don't match each other.
                 const bool matches = wf_type_compatible(eng, control, association);
                 const bool no_object = wf_ty_is_fn_type(association.word) || wf_ty_varies_cold(eng, association.word, false);
@@ -6578,22 +6593,52 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
                 match_s = matches && match_e == 0u ? es : match_s;
                 match_e = matches && match_e == 0u ? ee : match_e;
             }
-        }
-        if (first_s == 0u && ee > es)
-        {
-            first_s = es;
-            first_e = ee;
+            else
+            {
+                wf_expect(eng, false, ts); // no type name
+            }
         }
     }
+    free(named == few ? NULL : named);
     wf_names_take_back(eng, names);
-    // Nothing reads the associations that aren't chosen.
     wf_check_strs_cold(eng, start, end);
-    const uint32_t pick_s = match_e > match_s ? match_s : (def_e > def_s ? def_s : first_s);
-    const uint32_t pick_e = match_e > match_s ? match_e : (def_e > def_s ? def_e : first_e);
-    const bool chosen = match_e > match_s || def_e > def_s;
-    *out_s = pick_s;
-    *out_e = pick_e;
-    return pick_e > pick_s ? (chosen ? BUSTER_WF_GENERIC_CHOSEN : BUSTER_WF_GENERIC_FIRST) : BUSTER_WF_GENERIC_NONE;
+    const bool matched = match_e > match_s;
+    *out_s = matched ? match_s : def_s;
+    *out_e = matched ? match_e : def_e;
+    if (*out_e <= *out_s)
+    {
+        wf_fail_cold(eng, start < end ? "no association of a _Generic has the type of its controlling expression, and there is no `default`" : "_Generic has no association");
+    }
+    return *out_e > *out_s;
+}
+
+// The associations in [P, END) of a `_Generic`, or the type of the one that it chose behind them, aren't evaluated. Their types and expressions are read all the same, as the
+// operand of a `sizeof` is: C's constraints hold there, and what they declare is in scope behind them (C17 6.5.1.1p2 and p3, 6.2.1p4).
+BUSTER_WF_PRESERVE_TAIL_COLD
+static void wf_generic_check_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    while (p < end && !eng->failed)
+    {
+        const uint32_t type = p + (kinds[p] == WF_TOK_COMMA ? 1u : 0u);
+        const uint32_t colon = wf_find_outside(kinds, type, end, WF_TOK_COLON);
+        const uint32_t from = colon < end ? colon + 1u : end;
+        const uint32_t to = wf_find_comma(kinds, from, end);
+        // Of `enum { K }: 1` the name is in scope in what is behind it, and of `struct T *: 1` the tag. A type that declares something has two tokens.
+        if (colon >= type + 2u)
+        {
+            wf_declare_unread_cold(eng, type, colon, wf_walk_type());
+        }
+        if (from < to && wf_checks_on(eng))
+        {
+            (void)wf_infer_expr_type_cold(eng, from, to, NULL);
+        }
+        else
+        {
+            wf_declare_operand(eng, from, to);
+        }
+        p = to > p ? to : end;
+    }
 }
 
 // The result expression [*out_s, *out_e) of the generic selection at p in a constant expression, whose type, value and
@@ -6614,9 +6659,9 @@ static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit
         if (kinds[close - 1u] == WF_TOK_RPAREN && ctrl_s < ctrl_e && ctrl_e < close - 1u)
         {
             const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
-            result = wf_generic_pick_cold(eng, ctrl_e + 1u, close - 1u, control, out_s, out_e) == BUSTER_WF_GENERIC_CHOSEN;
+            result = wf_generic_pick_cold(eng, ctrl_e + 1u, close - 1u, control, out_s, out_e);
             *out_next = close;
-            wf_declare_operand(eng, ctrl_e + 1u, *out_s);
+            wf_generic_check_cold(eng, ctrl_e + 1u, *out_s);
         }
     }
     return result;
@@ -6657,9 +6702,9 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
         uint32_t pick_e = 0u;
         if (wf_generic_pick_cold(eng, q, end_p, control, &pick_s, &pick_e))
         {
-            wf_declare_operand(eng, q, pick_s);
+            wf_generic_check_cold(eng, q, pick_s);
             result = wf_lower_expr_complex(eng, pick_s, pick_e, dst_reg, outer_live);
-            wf_declare_operand(eng, pick_e, end_p);
+            wf_generic_check_cold(eng, pick_e, end_p);
         }
         else
         {
@@ -9581,7 +9626,7 @@ static WfVal wf_transparent_union_cold(WfEngine* eng, WfVal av, uint32_t pty)
     WfVal result = av;
     if (member == UINT32_MAX)
     {
-        wf_fail_cold(eng, "an argument's type is incompatible with its structure, union or vector parameter");
+        wf_fail_cold(eng, BUSTER_WF_ARG_TYPE_ERROR);
     }
     else if ((member & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
     {

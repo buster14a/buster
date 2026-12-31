@@ -301,7 +301,7 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
                             cv.wf_ty = wf_b1_fn_ptr_type(fc, cv);
                         }
                         (void)wf_b1_refuse_type(fc, wf_ty_strip_bitfield(cv.wf_ty));
-                        const uint32_t rval_id = wf_b1_convert_to(fc, cv, lwty);
+                        const uint32_t rval_id = wf_b1_convert_to(fc, cv, lwty, false);
                         if (BUSTER_LIKELY(wf_b1_ok(fc) && rval_id != BUSTER_WF_IR_VAL_NONE))
                         {
                             (void)wf_opt_ssa_write_var(ssa, lvar, rval_id, 0u, 0u);
@@ -1546,7 +1546,7 @@ static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t
                         {
                             const uint32_t tid = datas[p];
                             const WfB1LocFast lf = lfast[tid];
-                            if (BUSTER_LIKELY(lf.meta_fast != 0u && wf_b1_same_ir_wty(lf.wf_ty, pty)))
+                            if (BUSTER_LIKELY(lf.meta_fast != 0u && wf_b1_same_ir_wty(lf.wf_ty, pty) && !wf_convert_differs(pty, lf.wf_ty)))
                             {
                                 WfOptSsaVar* const sv = &ssa->vars[lf.var_id];
                                 const uint32_t epoch = ssa->cur_bb_epoch;
@@ -1632,7 +1632,7 @@ static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t
                             fast_done = true;
                             p += 1u;
                         }
-                        else if ((pty & BUSTER_WF_TY_PTR_MASK) != 0u && ssa->cur_bb_contig && dc + 2u <= ssa->draft_cap)
+                        else if ((pty & BUSTER_WF_TY_PTR_MASK) != 0u && imm == 0 && ssa->cur_bb_contig && dc + 2u <= ssa->draft_cap)
                         {
                             ssa->draft_count = dc + 2u;
                             ssa->draft_inst[dc] = (WfOptInst){ WF_IR_OP_ICONST, WF_IR_TY_I64, 0u, BUSTER_WF_IR_VAL_NONE,
@@ -1685,7 +1685,7 @@ static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t
                             av.wf_ty = wf_b1_fn_ptr_type(fc, av);
                         }
                         (void)wf_b1_refuse_type(fc, wf_ty_strip_bitfield(av.wf_ty));
-                        aid = wf_b1_materialize_as(fc, av, pty);
+                        aid = wf_b1_convert_to(fc, av, pty, true);
                     }
                     cur_dst[n++] = aid;
                 }
@@ -1802,7 +1802,7 @@ static WfB1Val wf_sink_eval_generic_cold(WfB1SinkCtx* sink, uint32_t* p_io)
     if (wf_generic_const_pick_cold(fc->eng, *p_io, sink->body_limit, &s, &e, p_io))
     {
         out = wf_sink_eval_part(sink, s, e);
-        wf_declare_operand(fc->eng, e, *p_io - 1u);
+        wf_generic_check_cold(fc->eng, e, *p_io - 1u);
     }
     else
     {

@@ -1468,7 +1468,7 @@ static const WfVlRow wf_vl_paren_str[] = {
 
 // Non-literal or malformed `__extension__`, `_Generic`, and `__builtin_choose_expr` array initializers (#6722).
 static const WfVlRow wf_vl_wrapped_str[] = {
-    { "char a[8] = _Generic(0, double: \"ab\");", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = _Generic(0, double: \"ab\");", "no association of a _Generic has the type of its controlling expression", false },
     { "char a[8] = __builtin_choose_expr(1.5, \"ab\", \"cd\");", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
     { "char a[8] = __builtin_choose_expr(1, \"ab\", undeclared_6722);", "use of undeclared identifier 'undeclared_6722'", false },
     { "char a[8] = __builtin_choose_expr(1, \"ab\");", "__builtin_choose_expr takes a condition and two expressions", false },
@@ -1895,7 +1895,7 @@ static const WfVlRow wf_vl_vector_places[] = {
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { struct { V4i a; } z = { .a = s }; return z.a; }", BUSTER_WF_VL_VECTOR_VALUE, false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { int z = { v }; return v; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return s; }", BUSTER_WF_VL_VECTOR_VALUE, false },
-    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i call(V4i); return call(s); }", "an argument's type is incompatible with its structure, union or vector parameter", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i call(V4i); return call(s); }", "a value's type is incompatible with the structure or vector type of the object that it is for", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? v : s; }", "operands of a conditional expression that don't go together", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? v : r; }", "operands of a conditional expression that don't go together", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? p : v; }", "operands of a conditional expression that don't go together", false },
@@ -2192,18 +2192,18 @@ static const WfVlRow wf_vl_i128_bit_field[] = {
 
 static const WfVlRow wf_vl_generic_const[] = {
     { "_Static_assert(_Generic(x, int: 0, default: 1), \"m\");", "static assertion failed: m", false },
-    { "_Static_assert(_Generic(x, long: 1), \"m\");", "not an integer constant expression", false },
+    { "_Static_assert(_Generic(x, long: 1), \"m\");", "no association of a _Generic has the type of its controlling expression", false },
     { "_Static_assert(_Generic(x, int: y, default: 1), \"m\");", "not a constant in an integer constant expression: 'y'", false },
     { "_Static_assert(_Generic(x, int: 1 5, default: 1), \"m\");", NULL, false },
     { "enum { A = _Generic(x, int: y, default: 1) };", "not a constant in an integer constant expression: 'y'", false },
     { "enum { A = 1 + _Generic(x, int: _Generic(y, long: y, default: 1), default: 1) };", "not a constant in an integer constant expression: 'y'", false },
-    { "enum { A = _Generic(x, long: 1) };", "not an integer constant expression: unsupported generic selection", false },
+    { "enum { A = _Generic(x, long: 1) };", "no association of a _Generic has the type of its controlling expression", false },
     { "int a[_Generic(x, int: y, default: 1)];", NULL, false },
     { "int a[_Generic(x, long: 5)];", NULL, false },
     { "int r = _Generic(x, int: y, default: 1);", "not a compile-time constant", false },
-    { "int r = _Generic(x, long: 7);", "not a compile-time constant", false },
+    { "int r = _Generic(x, long: 7);", "no association of a _Generic has the type of its controlling expression", false },
     { "double r = _Generic(x, int: y, default: 1);", "not a compile-time constant", false },
-    { "double r = _Generic(x, long: 7);", "not a compile-time constant", false },
+    { "double r = _Generic(x, long: 7);", "no association of a _Generic has the type of its controlling expression", false },
     { "int f(int v) { switch (v) { case _Generic(x, int: y, default: 1): return 1; } return 0; }", NULL, false },
 };
 
@@ -6112,8 +6112,42 @@ static void wf_vl_prototype_declarators(WfFx* fx)
 static void wf_vl_old_declarators(WfFx* fx)
 {
     wf_vl_pairs(fx, "kr_declarator");
-    // A declaration list of 60 function pointers is about 720 tokens long. Tile targets that end inside it, up to its far end,
-    // must not cut it from its body: every object is the default target's (#5859).
+    wf_vl_tile(fx, "krd_pick", BUSTER_WF_VL_SOURCE(fx, "kr_declarator_callee.c"), "-std=c17", 135u, wf_dr_at(fx, "callee-wf.o"));
+
+    // The small reproducer at 26 and the same cut at the default target (#6486).
+    wf_dr_write(fx, "call_factory.c", "int use(void); int main(void) { return use() != 42; }\n");
+    const uint32_t callers = wf_dr_run(fx, "gcc", "", "--version") == 127 ? 1u : 2u;
+    for (uint32_t pad = 0u; pad < 2u; pad += 1u)
+    {
+        FILE* const file = fopen(wf_dr_at(fx, "factory.c"), "wb");
+        if (wf_fx_need(fx, file != NULL ? 0 : 1, "writing factory.c"))
+        {
+            for (uint32_t i = 0u; i < pad * 16376u; i += 1u)
+            {
+                fputs("int tentative;\n", file);
+            }
+            fputs("static int g(int n) { return n; }\n", file);
+            fprintf(file, "int (*factory(k))(int) char k;%*s{ return k ? g : 0; }\n", pad != 0u ? 128 : 1, "");
+            fputs("int use(void) { return factory(1)(42); }\n", file);
+            fclose(file);
+            if (wf_dr_need(fx, "factory", fx->cc, "", "-std=c17 -w -c factory.c -o factory.o"))
+            {
+                wf_vl_tile(fx, "factory", wf_dr_at(fx, "factory.c"), "-std=c17", pad != 0u ? 131072u : 26u, wf_dr_at(fx, "factory.o"));
+                const char* const cut = pad != 0u ? "factory.o" : "tile.o";
+                for (uint32_t c = 0u; c < callers; c += 1u)
+                {
+                    const char* const cc = c == 0u ? fx->clang : "gcc";
+                    if (wf_dr_need(fx, "factory caller", cc, "", "-std=c17 call_factory.c %s -o call_factory", cut))
+                    {
+                        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, wf_dr_at(fx, "call_factory")), "factory must return 42");
+                    }
+                }
+            }
+        }
+    }
+
+    // Nested function pointer parameters put the last declarations more than
+    // 1,024 tokens from the head. Every cut must give the uncut object (#5859, #6486).
     FILE* const fp = fopen(wf_dr_at(fx, "long.c"), "wb");
     if (wf_fx_need(fx, fp != NULL ? 0 : 1, "writing long.c"))
     {
@@ -6125,14 +6159,14 @@ static void wf_vl_old_declarators(WfFx* fx)
         fputs(")\n", fp);
         for (uint32_t i = 0u; i < 60u; i += 1u)
         {
-            fprintf(fp, "int (*f%u)(int, int*);\n", i);
+            fprintf(fp, "int (*f%u)(int, int*, int (*)(int, int*));\n", i);
         }
-        fputs("{ return f59(1, 0) * 10 + (*f0)(2, 0); }\n", fp);
+        fputs("{ return f59(1, 0, 0) * 10 + (*f0)(2, 0, 0); }\n", fp);
         fclose(fp);
         wf_vl_clang(fx, "a long declaration list", wf_dr_at(fx, "long.c"), "-std=c17", true);
         if (wf_dr_need(fx, "a long declaration list", fx->cc, "", "-std=c17 -w -c long.c -o long.o"))
         {
-            for (uint32_t t = 100u; t <= 900u; t += 10u)
+            for (uint32_t t = 100u; t <= 1500u; t += 10u)
             {
                 wf_vl_tile(fx, "a long declaration list", wf_dr_at(fx, "long.c"), "-std=c17", t, wf_dr_at(fx, "long.o"));
             }
