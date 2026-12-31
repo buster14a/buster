@@ -39692,6 +39692,25 @@ static void wf_late_names_move_cold(WfEngine* eng, uint32_t* pos_io, uint32_t he
     *pos_io = pos;
 }
 
+// Moves what the file says to where held-back function HELD stands, the end of the unit for UINT32_MAX. What a declaration changed belongs to a name that is there: a completed type is
+// taken back before the name is hidden, and the name is shown before its type is completed again. NAMES_POS is NULL where nothing is declared twice.
+BUSTER_WF_PRESERVE_COLD
+static void wf_file_view_move_cold(WfEngine* eng, uint32_t* names_pos, uint32_t* late_pos, uint32_t held)
+{
+    const uint32_t clock = held == UINT32_MAX ? held : held + 1u;
+    const bool changes = names_pos != NULL && eng->redeclared_count != 0u;
+    const bool back = changes && *names_pos != 0u && eng->types->redeclared[*names_pos - 1u].held_back >= clock;
+    if (back)
+    {
+        wf_names_move_cold(eng, names_pos, clock);
+    }
+    wf_late_names_move_cold(eng, late_pos, held);
+    if (changes && !back)
+    {
+        wf_names_move_cold(eng, names_pos, clock);
+    }
+}
+
 // Gives the kept-back functions a symbol that only code that can't run names. False when none is left.
 BUSTER_WF_PRESERVE_COLD
 static bool wf_name_dead_fns_cold(WfEngine* eng)
@@ -39753,11 +39772,7 @@ static void wf_emit_one_deferred_inline_cold(
     eng->tags_known = d->tags_known;
     eng->protos_known = d->protos_known;
     eng->places_known = d->places_known;
-    if (BUSTER_UNLIKELY(names_pos != NULL))
-    {
-        wf_names_move_cold(eng, names_pos, di + 1u);
-    }
-    wf_late_names_move_cold(eng, late_pos, di);
+    wf_file_view_move_cold(eng, names_pos, late_pos, di);
     if (!in_tile && (far_store ? (d->tok_count > bpos ? d->tok_count : bpos) : bpos + d->tok_count) > BUSTER_WF_TILE_MAX - 64u)
     {
         wf_fail_cold(eng, "deferred inline function exceeds tile capacity");
@@ -40552,11 +40567,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             }
         }
         // Always restore the final file-scope bindings before returning, even on error exits (#6584).
-        if (BUSTER_UNLIKELY(names_pos != eng->redeclared_count))
-        {
-            wf_names_move_cold(eng, &names_pos, UINT32_MAX);
-        }
-        wf_late_names_move_cold(eng, &late_pos, UINT32_MAX);
+        wf_file_view_move_cold(eng, &names_pos, &late_pos, UINT32_MAX);
         // wf_lower_function flushes when its tables fill: what the last functions left goes out here.
         if (eng->mop_count != 0u || eng->fn_fixup_count != 0u || eng->patch_count != 0u)
         {

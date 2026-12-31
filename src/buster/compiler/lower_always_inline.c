@@ -1255,11 +1255,17 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     wf_ai_hide_caller(eng, f);
     // Its names have by now the types that the outermost body gives them, however deep this one is.
     st->clock = st->depth == 0u ? saved_clock : st->clock;
+    // As in wf_file_view_move_cold, a name is shown before its type is completed, and hidden behind that.
+    const bool ahead = st->clock != 0u && eng->late_clock > st->clock;
+    if (BUSTER_UNLIKELY(eng->late_name_count != 0u) && kept_back && ahead)
+    {
+        wf_ai_late_names_cold(eng, st, &st->fns[fi]);
+    }
     if (BUSTER_UNLIKELY(eng->redeclared_count != 0u) && kept_back)
     {
         wf_ai_names_at(eng, st->clock, eng->late_clock);
     }
-    if (BUSTER_UNLIKELY(eng->late_name_count != 0u) && kept_back)
+    if (BUSTER_UNLIKELY(eng->late_name_count != 0u) && kept_back && !ahead)
     {
         wf_ai_late_names_cold(eng, st, &st->fns[fi]);
     }
