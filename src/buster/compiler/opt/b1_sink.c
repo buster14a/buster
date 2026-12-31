@@ -2347,6 +2347,12 @@ static WfB1Val wf_sink_eval_postfix_slow(WfB1SinkCtx* sink, WfB1Val base, uint32
     {
         out = wf_sink_eval_call_args_and_emit(sink, base, &p);
     }
+    else if (pk == WF_TOK_DOT || pk == WF_TOK_ARROW)
+    {
+        wf_fail_unexpected_cold(fc->eng, p + 1u <= sink->body_limit ? p + 1u : p);
+        fc->eng->b1_error = WF_B1_ERROR_STANDS;
+        p += 1u;
+    }
     else
     {
         p += 1u;

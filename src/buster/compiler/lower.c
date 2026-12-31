@@ -1786,46 +1786,12 @@ static void wf_fail_no_operand_cold(WfEngine* eng, uint32_t p)
     }
 }
 
-// Whether FID in wf_fail_no_member_cold came from a non-identifier token after '.' or '->' (whose data slot holds its
-// source offset rather than an identifier ID, #6731). Scans the current function or tile only on this cold error path.
-BUSTER_WF_PRESERVE_COLD
-static bool wf_fail_non_ident_member_cold(WfEngine* eng, uint32_t fid)
-{
-    bool found = false;
-    const WfTile* const tile = eng->tile;
-    if (tile != NULL && tile->count > 1u)
-    {
-        const uint8_t* const kinds = tile->kind;
-        const uint32_t* const datas = tile->data;
-        const bool in_fn = eng->cur_fn_body_start < eng->fn_body_end && eng->fn_body_end <= tile->count;
-        const uint32_t lo = in_fn ? eng->cur_fn_body_start : 0u;
-        const uint32_t hi = in_fn ? eng->fn_body_end : tile->count;
-        for (uint32_t q = lo; q + 1u < hi && !found; q += 1u)
-        {
-            const uint8_t k = kinds[q];
-            if ((k == WF_TOK_DOT || k == WF_TOK_ARROW) && kinds[q + 1u] != WF_TOK_IDENT && (datas[q + 1u] & 0x7ffffu) == fid)
-            {
-                const bool ellipsis = k == WF_TOK_DOT &&
-                                      ((q >= 2u && kinds[q - 2u] == WF_TOK_DOT && kinds[q - 1u] == WF_TOK_DOT) ||
-                                       (q >= 1u && q + 1u < hi && kinds[q - 1u] == WF_TOK_DOT && kinds[q + 1u] == WF_TOK_DOT) ||
-                                       (q + 2u < hi && kinds[q + 1u] == WF_TOK_DOT && kinds[q + 2u] == WF_TOK_DOT));
-                if (!ellipsis)
-                {
-                    wf_fail_unexpected_cold(eng, q + 1u);
-                    found = true;
-                }
-            }
-        }
-    }
-    return found;
-}
-
 // A member name a complete struct or union does not have (C17 6.5.2.3p1, #5564). Field keys keep 19 bits of the
 // member's identifier, so the name is given only while every identifier fits them.
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_no_member_cold(WfEngine* eng, const WfStructInfo* si, uint32_t fid)
 {
-    if (!eng->failed && wf_checks_on(eng) && !wf_fail_non_ident_member_cold(eng, fid))
+    if (!eng->failed && wf_checks_on(eng))
     {
         if ((si->complete & 1u) != 0u && !wf_struct_is_late(eng, (uint32_t)(si - eng->structs)))
         {
@@ -18638,18 +18604,18 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
 
     if (pk == WF_TOK_ARROW || pk == WF_TOK_DOT)
     {
-        if (wf_member_base_invalid_cold(eng, wf_val_type(vtop), pk == WF_TOK_ARROW))
+        if (BUSTER_UNLIKELY(p + 1u >= end || tile->kind[p + 1u] != WF_TOK_IDENT))
+        {
+            wf_fail_unexpected_cold(eng, p + 1u < end ? p + 1u : end);
+            eng->expr_io[1] = (uint64_t)(p + 1u);
+            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+        }
+        else if (wf_member_base_invalid_cold(eng, wf_val_type(vtop), pk == WF_TOK_ARROW))
         {
             eng->expr_io[1] = (uint64_t)(p + 2u);
             result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
         }
-        else if (p + 1u < end && tile->kind[p + 1u] != WF_TOK_IDENT)
-        {
-            wf_fail_unexpected_cold(eng, p + 1u);
-            eng->expr_io[1] = (uint64_t)(p + 1u);
-            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
-        }
-        else if (p + 1u < end)
+        else
         {
             // A constant pointer has no register until it is loaded (#5590).
             const bool constant = wf_val_is_imm(vtop);
@@ -18678,11 +18644,6 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
                     result = (uint64_t)((uint32_t)mf | (uint32_t)sreg_v);
                 }
             }
-        }
-        else
-        {
-            eng->expr_io[1] = (uint64_t)(p + 1u);
-            result = vtop;
         }
     }
     else
@@ -34957,6 +34918,7 @@ static bool wf_defer_static_inline_store_cold(
                     .tok_off = toff,
                     .data_off = doff,
                     .tok_count = tok_count,
+                    .body_src_off = eng->tile->data[body_start],
                     .inl_flags = inl_flags,
                     .is_extension = is_extension,
                     .emitted = false,
@@ -35230,6 +35192,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .tok_off = toff,
                         .data_off = doff,
                         .tok_count = tok_count,
+                        .body_src_off = tile->data[body_start],
                         .inl_flags = inl_flags,
                         .is_extension = eng->diag_decl_extension,
                         .emitted = false,
@@ -39352,6 +39315,10 @@ static void wf_emit_one_deferred_inline_cold(
                 {
                     wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off,
                                             own_kind + bpos, own_data + bpos, d->tok_count);
+                    if (d->tok_count > 0u)
+                    {
+                        own_data[bpos] = d->body_src_off;
+                    }
                 }
                 else
                 {
@@ -39424,6 +39391,10 @@ static void wf_emit_one_deferred_inline_cold(
                 // `own_kind`/`own_data` so `wf_structure_tile` gets 64B-aligned kinds and lowering stays cache-hot.
                 wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off,
                                         own_kind, own_data, d->tok_count);
+                if (d->tok_count > 0u)
+                {
+                    own_data[0] = d->body_src_off;
+                }
                 memset(own_kind + d->tok_count, 0, BUSTER_WF_TILE_PAD);
                 tile->kind = own_kind;
                 tile->data = own_data;
@@ -39456,8 +39427,11 @@ static void wf_emit_one_deferred_inline_cold(
                                            : (WfParamMask){ 0 };
         const WfLinkedReading reading = wf_linked_begin(eng, d->name_id);
         const uint32_t prev_ov_lim = eng->ov_visible_limit;
+        const bool prev_tile_data_packed = eng->tile_data_packed;
         eng->ov_visible_limit = d->ov_limit;
+        eng->tile_data_packed = !in_tile && data_packed;
         wf_lower_function(eng, d->name_id, d->ret_ty, fn_flags, bpos, bpos + d->tok_count - 1u, false);
+        eng->tile_data_packed = prev_tile_data_packed;
         eng->ov_visible_limit = prev_ov_lim;
         wf_linked_end(eng, &reading, true);
         eng->cur_param_kr_promoted_mask = (WfParamMask){ 0 };

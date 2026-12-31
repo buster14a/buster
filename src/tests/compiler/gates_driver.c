@@ -3757,9 +3757,77 @@ static void wf_dr_token_line(WfFx* fx)
         { "tl/header.c", "#include \"../tl.h\"\nint 3;\n" },
         { "tl/open.c", "int f(void) {\n  return 1;\n" },
         { "tl/forced.h", "int f(void) { return missing; }\n" },
+        { "tl/pk1/a.c", "/* pk1 a */\n" },
+        { "tl/pk1/b.c", "/* pk1 b */\n" },
+        { "tl/pk1/c.c", "/* pk1 c */\n" },
+        { "tl/pk1/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline int multi(int x)\n{\n    int y = x + 1;\n    y += 2;\n    (void)y;\n"
+                           "    return return __auto_type * 7 + 11;\n}\nint caller(int x) { return multi(x); }\n" },
+        { "tl/pk2/a.c", "/* pk2 a */\n" },
+        { "tl/pk2/b.c", "/* pk2 b */\n" },
+        { "tl/pk2/c.c", "/* pk2 c */\n" },
+        { "tl/pk2/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline int longbody(int x)\n{\n    int a0 = x + 1;\n    int a1 = a0 + 2;\n    int a2 = a1 + 3;\n"
+                           "    int a3 = a2 + 4;\n    int a4 = a3 + 5;\n    int a5 = a4 + 6;\n    int a6 = a5 + 7;\n"
+                           "    int a7 = a6 + 8;\n    int a8 = a7 + 9;\n    int a9 = a8 + 10;\n"
+                           "    return return __auto_type * 7 + 11;\n}\n\nint caller(int x) { return longbody(x); }\n" },
+        { "tl/pk3/a.c", "/* pk3 a */\n" },
+        { "tl/pk3/b.c", "/* pk3 b */\n" },
+        { "tl/pk3/c.c", "/* pk3 c */\n" },
+        { "tl/pk3/h.h", "static inline int hf(int x)\n{\n    return return __auto_type * 7 + 11;\n}\n" },
+        { "tl/pk3/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n#include \"h.h\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "int caller(int x)\n{\n    return hf(x);\n}\n" },
+        { "tl/pk4/a.c", "/* pk4 a */\n" },
+        { "tl/pk4/b.c", "/* pk4 b */\n" },
+        { "tl/pk4/c.c", "/* pk4 c */\n" },
+        { "tl/pk4/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline int multi(int x)\n{\n    int y = x + 1;\n    y += 2;\n    return y * 7 + 11;\n}\n\n"
+                           "int caller(int x) { return multi(x); }\n" },
+        { "tl/pk5/a.c", "/* pk5 a */\n" },
+        { "tl/pk5/b.c", "/* pk5 b */\n" },
+        { "tl/pk5/c.c", "/* pk5 c */\n" },
+        { "tl/pk5/main.c", ";\n#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline int multi(int x)\n{\n    int y = x + 1;\n    y += 2;\n    (void)y;\n"
+                           "    return return __auto_type * 7 + 11;\n}\nint caller(int x) { return multi(x); }\n" },
+        { "tl/pk6/a.c", "/* pk6 a */\n" },
+        { "tl/pk6/b.c", "/* pk6 b */\n" },
+        { "tl/pk6/c.c", "/* pk6 c */\n" },
+        { "tl/pk6/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline __attribute__((always_inline)) int ai(int x)\n{\n    int y = x + 1;\n    y += 2;\n    (void)y;\n"
+                           "    return return __auto_type * 7 + 11;\n}\nint caller(int x) { return ai(x); }\n" },
+        { "tl/semi0.c", ";int f(void) { return return 1; }\n" },
+        { "tl/semi0b.c", ";\nint x = missing;\n" },
+        { "tl/pk7/a.c", "/* pk7 a */\n" },
+        { "tl/pk7/b.c", "/* pk7 b */\n" },
+        { "tl/pk7/c.c", "/* pk7 c */\n" },
     };
     static const char* const units[] = { "tl/macro.c", "tl/directive.c", "tl/header.c" };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[2] = { fx->cc, opt_driver };
+    static const char* const mode_flags[2] = { "", "-O2 " };
     wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    // Build tl/pk7/main.c with 256 leading semicolons and 256 empty statements in the packed deferred body so any
+    // quadratic retry over stripped zero-offset semicolons would stand out while linear scanning stays immediate.
+    {
+        char pk7[2048];
+        size_t pos = 0u;
+        for (uint32_t i = 0u; i < 256u; i += 1u)
+        {
+            pk7[pos++] = ';';
+        }
+        pos += (size_t)snprintf(pk7 + pos, sizeof(pk7) - pos,
+                                "\n#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                                "static inline int multi(int x)\n{\n    int y = x + 1;\n    ");
+        for (uint32_t i = 0u; i < 256u; i += 1u)
+        {
+            pk7[pos++] = ';';
+        }
+        pos += (size_t)snprintf(pk7 + pos, sizeof(pk7) - pos,
+                                "\n    return return __auto_type * 7 + y;\n}\nint caller(int x) { return multi(x); }\n");
+        const WfDrFile pk7_file = { "tl/pk7/main.c", pk7 };
+        wf_dr_write_files(fx, &pk7_file, 1u);
+    }
     for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(units); u += 1u)
     {
         const char* const want = u == 2u ? ".c:2: error: unexpected '3' after 'int'" : ".c:3: error: unexpected '3' after 'int'";
@@ -3767,6 +3835,30 @@ static void wf_dr_token_line(WfFx* fx)
     }
     wf_dr_refuse(fx, "compile failed (tl/open.c): a '{' is never closed", fx->cc, "", "-c tl/open.c -o run/v.o");
     wf_dr_refuse(fx, "compile failed (tl.h): use of undeclared identifier 'missing'", fx->cc, "", "-x c -include tl/forced.h -c tl.h -o run/v.o");
+    // A packed unity deferred-inline body keeps the source offset of its opening `{`, so an error inside it is reported at
+    // the failing line and not at its call site; a body from a header stays without a line in the unit's own text.
+    for (uint32_t d = 0u; d < BUSTER_WF_FX_COUNT(drivers); d += 1u)
+    {
+        wf_dr_refuse(fx, "tl/pk1/main.c:15: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk1/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk2/main.c:22: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk2/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk3/main.c:13: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk3/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk5/main.c:16: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk5/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk6/main.c:15: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk6/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk7/main.c:15: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk7/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/semi0.c:1: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/semi0.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/semi0b.c:2: error: use of undeclared identifier 'missing'", drivers[d], "",
+                     "%s-c tl/semi0b.c -o run/v.o", mode_flags[d]);
+    }
+    wf_dr_need(fx, "packed unity deferred-inline control", fx->cc, "", "-c tl/pk4/main.c -o run/v.o");
+    wf_dr_need(fx, "packed unity deferred-inline control", opt_driver, "", "-O2 --opt-strict -c tl/pk4/main.c -o run/v.o");
+    wf_dr_need(fx, "packed unity deferred-inline control", fx->clang, "", "-std=c17 -c tl/pk4/main.c -o run/v.o");
 }
 
 // The search compiles the beginning of the unit with its open brackets closed. Both arms of a conditional can open the same block, one arm can open

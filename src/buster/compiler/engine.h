@@ -4191,6 +4191,7 @@ struct WfEngine
     // something names it, as it does a static inline one in every unit (#4961).
     bool lazy_static_fns;
     bool unity_checked;
+    bool tile_data_packed; // current tile's data[] came from wf_inl_expand_data_cold (stripped punctuators carry 0)
     uint32_t unit_text_start;
     uint32_t unit_text_len;
     uint32_t keep_fn_count; // the functions with BUSTER_WF_LINK_LOG_KEEP
@@ -6726,6 +6727,7 @@ struct WfDeferredInline
     uint32_t tok_off;
     uint32_t data_off;
     uint32_t tok_count;
+    uint32_t body_src_off; // source byte offset of the body's opening '{'
     uint8_t inl_flags;
     bool emitted;
     uint8_t fenv_access : 1; // `#pragma STDC FENV_ACCESS` at the definition (#6796)

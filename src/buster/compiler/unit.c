@@ -2759,6 +2759,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         eng->unit_text_len = (uint32_t)(unit_len < 65536u ? unit_len : 65536u);
         eng->unity_checked = false;
         eng->lazy_static_fns = false;
+        eng->tile_data_packed = false;
     }
     if (eng->batch_mode)
     {
