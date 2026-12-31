@@ -62,7 +62,8 @@ container, 5 s of them in the checker ([record](https://github.com/buster14a/bus
 **Two revisions.** `--parent-cc PATH --parent-opt PATH` name another revision's `buster-cc` and `buster-opt` (#6269).
 Both pairs compile the same units with the same options. Each unit must have one byte-identical object per side at each
 level (`-O0` and `-O2`). The gate checks that it finds a changed bit in each corpus, a missing object and an extra one.
-It reports both commits and trees and each driver's and corpus's hash.
+It reports both commits and trees and each driver's and corpus's hash. A later failure in the object checks, seeded
+faults or record comparison voids the report.
 
 By default the gate builds the candidate's drivers from this tree. For a [receipt](receipt.md), give it
 `--candidate-cc PATH --candidate-opt PATH` as well, so it compiles with and records the exact drivers that
