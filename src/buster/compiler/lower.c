@@ -3539,6 +3539,17 @@ BUSTER_WF_COLD static void wf_init_global_clear_cold(WfEngine* eng, uint32_t off
 static void wf_init_note_forget_rep_cold(WfEngine* eng, const WfInitFrame* st, uint32_t sp, int32_t off, uint32_t size, const WfInitRep* rep);
 BUSTER_WF_COLD static void wf_init_note(WfEngine* eng, int32_t base, uint32_t sid, uint32_t fi);
 BUSTER_WF_COLD_OZ static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
+// How the tag of __builtin_nansf, __builtin_nans or __builtin_nansl was read.
+typedef enum WfNansTagResult : uint8_t
+{
+    WF_NANS_TAG_OK,
+    WF_NANS_TAG_NOT_LITERAL,
+    WF_NANS_TAG_INVALID,
+    WF_NANS_TAG_WIDE,
+} WfNansTagResult;
+BUSTER_WF_COLD static WfNansTagResult wf_nans_tag_parse_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint64_t* out_payload);
+BUSTER_WF_COLD static const char* wf_nans_tag_error(WfNansTagResult tag);
+BUSTER_WF_COLD static unsigned __int128 wf_nans_bits_cold(WfRealFormat format, uint64_t payload);
 BUSTER_WF_PRESERVE_COLD static void wf_emit_packed_str_bytes_cold(WfEngine* eng, int32_t dst_off, const uint8_t* src, uint32_t ncpy, bool slot_known_zero);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst);
 static bool wf_str_adj_is_char32(const WfEngine* eng, uint32_t p, uint32_t end);
@@ -3783,6 +3794,8 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_FLOAT,
     WF_BT_DOUBLE,
     WF_BT_POINTER, // to void
+    WF_BT_LDOUBLE, // long double
+    WF_BT_CSTR,    // const char *
     WF_BT_V16QI,   // the vectors: how many lanes, of char, int or long long
     WF_BT_V4SI,
     WF_BT_V2DI,
@@ -3834,6 +3847,9 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_ALLOCA,
     WF_BUILTIN_FABS,
     WF_BUILTIN_FABSF,
+    WF_BUILTIN_NANSF,
+    WF_BUILTIN_NANS,
+    WF_BUILTIN_NANSL,
     WF_BUILTIN_COMPLEX,
     WF_BUILTIN_ROTATELEFT32,
     WF_BUILTIN_ROTATELEFT64,
@@ -3909,6 +3925,9 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     // Without a call, as clang and gcc have them: glibc's are in libm, which a program that only takes a magnitude may not link.
     [WF_BUILTIN_FABS] = { "fabs", { WF_BT_DOUBLE, 1u, 1u, { WF_BT_DOUBLE } }, 0u },
     [WF_BUILTIN_FABSF] = { "fabsf", { WF_BT_FLOAT, 1u, 1u, { WF_BT_FLOAT } }, 0u },
+    [WF_BUILTIN_NANSF] = { "nansf", { WF_BT_FLOAT, 1u, 1u, { WF_BT_CSTR } }, 0u },
+    [WF_BUILTIN_NANS] = { "nans", { WF_BT_DOUBLE, 1u, 1u, { WF_BT_CSTR } }, 0u },
+    [WF_BUILTIN_NANSL] = { "nansl", { WF_BT_LDOUBLE, 1u, 1u, { WF_BT_CSTR } }, 0u },
     [WF_BUILTIN_COMPLEX] = { "complex", { WF_BT_COMPLEX, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_ROTATELEFT32] = { "rotateleft32", { WF_BT_UINT, 2u, 2u, { WF_BT_UINT, WF_BT_UINT } }, 0u },
     [WF_BUILTIN_ROTATELEFT64] = { "rotateleft64", { WF_BT_ULONG, 2u, 2u, { WF_BT_ULONG, WF_BT_ULONG } }, 0u },
@@ -4138,6 +4157,8 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
             case WF_BT_FLOAT: result = wf_type_make(wf_ty_float(false), 0u); break;
             case WF_BT_DOUBLE: result = wf_type_make(wf_ty_float(true), 0u); break;
             case WF_BT_POINTER: result = wf_type_make(wf_ty_ptr(wf_ty_void(), 0u), 0u); break;
+            case WF_BT_LDOUBLE: result = wf_type_long_double(); break;
+            case WF_BT_CSTR: result = wf_type_pointer_to(eng, wf_type_qualify(eng, wf_type_int(WF_RANK_CHAR, false), BUSTER_WF_TYPE_CONST)); break;
             default: wf_fail_untyped_cold(eng, "the type of a builtin that is not evaluated is not known"); break;
         }
     }
@@ -4991,7 +5012,14 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
                 }
                 if (!is_known_call)
                 {
-                    wf_check_unknown_builtin_cold(eng, id);
+                    if (eng->binds[id] == 0u && wf_named_builtin_find_cold(eng, id) != NULL)
+                    {
+                        wf_fail_cold(eng, "builtin functions must be directly called");
+                    }
+                    else
+                    {
+                        wf_check_unknown_builtin_cold(eng, id);
+                    }
                 }
                 const WfBind b = eng->binds[id];
                 if (BUSTER_UNLIKELY(wf_bind_is_enum_const(b)))
@@ -10760,8 +10788,15 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
         }
         else if (k == WF_TOK_IDENT)
         {
-            wf_check_unknown_builtin_cold(eng, d);
             WfBind b = eng->binds[d];
+            if (b == 0u && wf_named_builtin_find_cold(eng, d) != NULL)
+            {
+                wf_fail_cold(eng, "builtin functions must be directly called");
+            }
+            else
+            {
+                wf_check_unknown_builtin_cold(eng, d);
+            }
             if (BUSTER_UNLIKELY(b == 0u))
             {
                 b = wf_func_name_bind_cold(eng, d);
@@ -22144,6 +22179,165 @@ static uint32_t wf_adj_str_len_cold(WfEngine* eng, uint32_t p, uint32_t limit)
     return total;
 }
 
+// The payload of the tag of __builtin_nansf, __builtin_nans or __builtin_nansl: its one argument [p, limit) must be an
+// optionally parenthesized adjacent narrow or u8 string literal, whose text is empty, decimal digits, an octal literal
+// with a leading zero, or a hexadecimal literal with a 0x or 0X prefix and at least one digit.
+BUSTER_WF_COLD
+static WfNansTagResult wf_nans_tag_parse_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint64_t* out_payload)
+{
+    WfNansTagResult result = WF_NANS_TAG_NOT_LITERAL;
+    uint64_t payload = 0u;
+    const uint8_t* const kinds = eng->tile->kind;
+    while (p < limit)
+    {
+        if (kinds[p] == WF_TOK_KW_EXTENSION)
+        {
+            p += 1u;
+        }
+        else if (kinds[p] == WF_TOK_LPAREN && wf_group_end(kinds, p, limit) == limit)
+        {
+            p += 1u;
+            limit -= 1u;
+        }
+        else
+        {
+            break;
+        }
+    }
+    uint32_t str_s = 0u;
+    uint32_t str_e = 0u;
+    const uint32_t next = wf_str_group_end_cold(kinds, p, limit, &str_s, &str_e);
+    if (next != 0u && next == limit)
+    {
+        wf_str_adj_check_cold(eng, str_s, str_e);
+        const uint32_t width = wf_str_adj_width(eng, str_s, str_e);
+        if (width > 1u)
+        {
+            result = WF_NANS_TAG_WIDE;
+        }
+        else
+        {
+            const uint32_t len = wf_adj_str_len_cold(eng, str_s, str_e);
+            uint8_t tmp[256];
+            uint8_t* buf = tmp;
+            uint32_t cap = (uint32_t)sizeof(tmp);
+            bool materialized = true;
+            if (len >= cap)
+            {
+                const uint32_t roff = eng->rodata_used;
+                if (roff <= eng->rodata_cap && len <= eng->rodata_cap - roff)
+                {
+                    buf = eng->rodata + roff;
+                    cap = len;
+                }
+                else
+                {
+                    wf_fail_cold(eng, "a string literal tag of __builtin_nans is too long");
+                    materialized = false;
+                }
+            }
+            if (materialized)
+            {
+                uint32_t sp = str_s;
+                (void)wf_unescape_adj_str_cold(eng, &sp, str_e, buf, cap);
+                bool valid = true;
+                uint32_t base = 10u;
+                uint32_t i = 0u;
+                if (len != 0u)
+                {
+                    if (buf[0] == '0')
+                    {
+                        if (len >= 2u && (buf[1] == 'x' || buf[1] == 'X'))
+                        {
+                            base = 16u;
+                            i = 2u;
+                            valid = len > 2u;
+                        }
+                        else
+                        {
+                            base = 8u;
+                        }
+                    }
+                    else if (buf[0] >= '1' && buf[0] <= '9')
+                    {
+                        base = 10u;
+                    }
+                    else
+                    {
+                        valid = false;
+                    }
+                }
+                while (valid && i < len)
+                {
+                    const uint32_t c = buf[i];
+                    uint32_t digit = 99u;
+                    if (c >= '0' && c <= '9')
+                    {
+                        digit = c - '0';
+                    }
+                    else if (base == 16u && (c | 0x20u) >= 'a' && (c | 0x20u) <= 'f')
+                    {
+                        digit = (c | 0x20u) - 'a' + 10u;
+                    }
+                    valid = digit < base;
+                    if (valid)
+                    {
+                        payload = payload * base + digit;
+                    }
+                    i += 1u;
+                }
+                result = valid ? WF_NANS_TAG_OK : WF_NANS_TAG_INVALID;
+            }
+        }
+    }
+    *out_payload = payload;
+    return result;
+}
+
+// Why the tag of __builtin_nansf, __builtin_nans or __builtin_nansl is refused, or NULL if it is valid.
+BUSTER_WF_COLD
+static const char* wf_nans_tag_error(WfNansTagResult tag)
+{
+    const char* result = NULL;
+    if (tag == WF_NANS_TAG_NOT_LITERAL)
+    {
+        result = "the tag of __builtin_nans must be a string literal";
+    }
+    else if (tag == WF_NANS_TAG_INVALID)
+    {
+        result = "invalid tag in __builtin_nans";
+    }
+    else if (tag == WF_NANS_TAG_WIDE)
+    {
+        result = BUSTER_WF_POINTER_ERROR;
+    }
+    return result;
+}
+
+// The bits of a positive signaling NaN of FORMAT with PAYLOAD: the bits below the quiet bit, made non-zero so that it is
+// never an infinity.
+BUSTER_WF_COLD
+static unsigned __int128 wf_nans_bits_cold(WfRealFormat format, uint64_t payload)
+{
+    const uint32_t digits = wf_real_layouts[format].digits;
+    const uint64_t masked = _bzhi_u64(payload, digits - 2u);
+    const uint64_t eff = masked != 0u ? masked : (UINT64_C(1) << (digits - 3u));
+    unsigned __int128 result;
+    if (format == WF_REAL_F32)
+    {
+        result = UINT32_C(0x7F800000) | eff;
+    }
+    else if (format == WF_REAL_F64)
+    {
+        result = UINT64_C(0x7FF0000000000000) | eff;
+    }
+    else
+    {
+        result = ((unsigned __int128)UINT16_C(0x7FFF) << 64u) | UINT64_C(0x8000000000000000) | eff;
+    }
+    return result;
+}
+
 // ---------------------------------------------------------------------------
 // Static-initializer string-literal storage reuse (#6591)
 // ---------------------------------------------------------------------------
@@ -23365,13 +23559,18 @@ static WfType wf_builtin_call_type_cold(WfEngine* eng, const WfBuiltinSig* sig, 
 // Checks argument K of a builtin's call, which nothing evaluates, as the emitters check one that they convert: it has the TYPE, and
 // the call's first one FIRST.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, uint32_t first)
+static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, uint32_t k, WfType type, uint32_t first, bool zero)
 {
     const uint32_t ty = type.word;
     const uint8_t param = sig->params[k < 4u ? k : 3u];
     if (wf_builtin_type_is_vector(param))
     {
         wf_builtin_check_vector_cold(eng, param, ty);
+    }
+    else if (param == WF_BT_CSTR)
+    {
+        const uint32_t to = wf_builtin_type_cold(eng, WF_BT_CSTR).word;
+        (void)(wf_convert_may_fail(to, ty) && wf_convert_arg_type_invalid_cold(eng, to, ty, zero));
     }
     else if (param >= WF_BT_BOOL && param <= WF_BT_POINTER && wf_ty_is_vector(eng, ty))
     {
@@ -23632,7 +23831,14 @@ static WfExprInfo wf_expr_name_cold(WfEngine* eng, uint32_t id, bool aligned)
     bool implicit_fn_name = false;
     if (BUSTER_UNLIKELY(b == 0u))
     {
-        wf_check_unknown_builtin_cold(eng, id); // it can be one of the library's
+        if (wf_named_builtin_find_cold(eng, id) != NULL)
+        {
+            wf_fail_cold(eng, "builtin functions must be directly called");
+        }
+        else
+        {
+            wf_check_unknown_builtin_cold(eng, id); // it can be one of the library's
+        }
         b = eng->binds[id];
         implicit_fn_name = b == 0u;
         b = implicit_fn_name ? wf_func_name_bind_cold(eng, id) : b;

@@ -160,6 +160,33 @@ struct
 } cv_ce = { 1, { 2, 3 }, 4 };
 double cv_nan = __builtin_nan(""), cv_huge = __builtin_huge_val();
 float cv_payload = __builtin_nanf("0x123");
+// Signaling NaNs (#6783): the payload below the quiet bit, never zero, with every form of the tag.
+float cv_nansf_empty = __builtin_nansf("");
+float cv_nansf_zero = __builtin_nansf("0");
+float cv_nansf_one = __builtin_nansf("1");
+float cv_nansf_hex = __builtin_nansf("0x123");
+float cv_nansf_adj = __builtin_nansf("0x" "2a");
+float cv_nansf_paren = __builtin_nansf(("7"));
+float cv_nansf_max = __builtin_nansf("0xffffffffffffffff");
+float cv_nansf_mask = __builtin_nansf("0x400000");
+double cv_nans_empty = __builtin_nans("");
+double cv_nans_zero = __builtin_nans("0");
+double cv_nans_one = __builtin_nans("1");
+double cv_nans_hex = __builtin_nans("0x12345");
+double cv_nans_adj = __builtin_nans("0x" "12345");
+double cv_nans_paren = __builtin_nans(("7"));
+double cv_nans_max = __builtin_nans("0xffffffffffffffff");
+double cv_nans_mask = __builtin_nans("0x8000000000000");
+double cv_nans_neg = -__builtin_nans("");
+long double cv_nansl_empty = __builtin_nansl("");
+long double cv_nansl_zero = __builtin_nansl("0");
+long double cv_nansl_one = __builtin_nansl("1");
+long double cv_nansl_hex = __builtin_nansl("0x123");
+long double cv_nansl_adj = __builtin_nansl("0x" "2a");
+long double cv_nansl_paren = __builtin_nansl(("7"));
+long double cv_nansl_max = __builtin_nansl("0xffffffffffffffff");
+long double cv_nansl_mask = __builtin_nansl("0x4000000000000000");
+long double cv_nansl_neg = -__builtin_nansl("");
 // The type of an operand that isn't evaluated counts, also when another constant is read after it.
 extern unsigned cv_unsigned;
 int cv_typed = ((1 ? -1 : cv_unsigned) > 0) + __builtin_offsetof(struct Outer, in[1]) * 0;
@@ -377,6 +404,7 @@ static int cv_list_of_expression(int x)
 
 int const_values_run(void)
 {
+    static double cv_nans_local = __builtin_nans("0x2a");
     printf("%d %d %d %lu %d %g %Lg %d\n", cv_a, cv_b, cv_c, cv_d, cv_e, cv_f, cv_g, (int)cv_h);
     printf("%d %d %g %d %d %c %g %d %d %d\n", cv_i, cv_j, (double)cv_k, cv_held, cv_l, cv_m, cv_n, cv_o, cv_p, cv_q);
     printf("%d %s %d %d\n", cv_fn(21), cv_s, *cv_t, cv_u == (long)&cv_object);
@@ -408,6 +436,33 @@ int const_values_run(void)
     cv_bytes("nan", &cv_nan, sizeof cv_nan);
     cv_bytes("huge", &cv_huge, sizeof cv_huge);
     cv_bytes("payload", &cv_payload, sizeof cv_payload);
+    cv_bytes("nansf_empty", &cv_nansf_empty, sizeof cv_nansf_empty);
+    cv_bytes("nansf_zero", &cv_nansf_zero, sizeof cv_nansf_zero);
+    cv_bytes("nansf_one", &cv_nansf_one, sizeof cv_nansf_one);
+    cv_bytes("nansf_hex", &cv_nansf_hex, sizeof cv_nansf_hex);
+    cv_bytes("nansf_adj", &cv_nansf_adj, sizeof cv_nansf_adj);
+    cv_bytes("nansf_paren", &cv_nansf_paren, sizeof cv_nansf_paren);
+    cv_bytes("nansf_max", &cv_nansf_max, sizeof cv_nansf_max);
+    cv_bytes("nansf_mask", &cv_nansf_mask, sizeof cv_nansf_mask);
+    cv_bytes("nans_empty", &cv_nans_empty, sizeof cv_nans_empty);
+    cv_bytes("nans_zero", &cv_nans_zero, sizeof cv_nans_zero);
+    cv_bytes("nans_one", &cv_nans_one, sizeof cv_nans_one);
+    cv_bytes("nans_hex", &cv_nans_hex, sizeof cv_nans_hex);
+    cv_bytes("nans_adj", &cv_nans_adj, sizeof cv_nans_adj);
+    cv_bytes("nans_paren", &cv_nans_paren, sizeof cv_nans_paren);
+    cv_bytes("nans_max", &cv_nans_max, sizeof cv_nans_max);
+    cv_bytes("nans_mask", &cv_nans_mask, sizeof cv_nans_mask);
+    cv_bytes("nans_neg", &cv_nans_neg, sizeof cv_nans_neg);
+    cv_bytes("nans_local", &cv_nans_local, sizeof cv_nans_local);
+    cv_bytes("nansl_empty", &cv_nansl_empty, sizeof cv_nansl_empty);
+    cv_bytes("nansl_zero", &cv_nansl_zero, sizeof cv_nansl_zero);
+    cv_bytes("nansl_one", &cv_nansl_one, sizeof cv_nansl_one);
+    cv_bytes("nansl_hex", &cv_nansl_hex, sizeof cv_nansl_hex);
+    cv_bytes("nansl_adj", &cv_nansl_adj, sizeof cv_nansl_adj);
+    cv_bytes("nansl_paren", &cv_nansl_paren, sizeof cv_nansl_paren);
+    cv_bytes("nansl_max", &cv_nansl_max, sizeof cv_nansl_max);
+    cv_bytes("nansl_mask", &cv_nansl_mask, sizeof cv_nansl_mask);
+    cv_bytes("nansl_neg", &cv_nansl_neg, sizeof cv_nansl_neg);
     printf("%g %d %d\n", cv_magnitude, cv_typed, cv_typed_too);
     printf("%d %d %d %lu %d %d %d %d\n", cv_vj, cv_ba, cv_bb, cv_bc, cv_bd, cv_be, cv_bf, cv_bg);
     printf("%d %d\n", cv_scopes(3), cv_scopes(4));

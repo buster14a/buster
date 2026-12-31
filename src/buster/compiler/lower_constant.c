@@ -1644,6 +1644,10 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
     WfBind b = eng->binds[id];
     if (BUSTER_UNLIKELY(b == 0u))
     {
+        if (wf_named_builtin_find_cold(eng, id) != NULL)
+        {
+            wf_fail_cold(eng, "builtin functions must be directly called");
+        }
         // The object being initialized has no binding yet but is in scope (C17 6.2.1p7); any other name is undeclared.
         b = id == eng->init_self_id ? wf_func_name_lookup_cold(eng, id) : wf_func_name_bind_cold(eng, id);
     }
@@ -2214,6 +2218,7 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_TYPES,
     WF_CE_BUILTIN_CONSTANT_P,
     WF_CE_BUILTIN_NAN, // a string
+    WF_CE_BUILTIN_NANS, // a string
     WF_CE_BUILTIN_INFINITY,
     // The others take values, converted to a parameter's type.
     WF_CE_BUILTIN_POPCOUNT,
@@ -2255,6 +2260,9 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "nan", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_DOUBLE, 1u },
     { "nanf", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_FLOAT, 1u },
     { "nanl", WF_CE_BUILTIN_NAN, WF_BT_NONE, WF_BT_NONE, 1u }, // a result of WF_BT_NONE is a long double here
+    { "nans", WF_CE_BUILTIN_NANS, WF_BT_NONE, WF_BT_DOUBLE, 1u },
+    { "nansf", WF_CE_BUILTIN_NANS, WF_BT_NONE, WF_BT_FLOAT, 1u },
+    { "nansl", WF_CE_BUILTIN_NANS, WF_BT_NONE, WF_BT_NONE, 1u }, // a result of WF_BT_NONE is a long double here
     { "infl", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_NONE, 0u },
     { "huge_val", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_DOUBLE, 0u },
     { "huge_valf", WF_CE_BUILTIN_INFINITY, WF_BT_NONE, WF_BT_FLOAT, 0u },
@@ -2368,7 +2376,7 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
 // The type that TYPE names in a row: the target's `long double` for WF_BT_NONE.
 static WfType wf_ce_builtin_type(WfEngine* eng, uint8_t type)
 {
-    return type == WF_BT_NONE ? wf_type_of_word(wf_ty_ldouble()) : wf_builtin_type_cold(eng, type);
+    return type == WF_BT_NONE ? wf_type_long_double() : wf_builtin_type_cold(eng, type);
 }
 
 // The length of the string that starts at the address c, or why it isn't known: it has to end inside its array.
@@ -2514,6 +2522,25 @@ static WfConst wf_ce_nan_cold(WfEngine* eng, WfType type, uint32_t p, uint32_t l
     const unsigned __int128 quiet = wf_real_bits(format, wf_real_constant(format, WF_SOFT_NAN, false));
     WfConst r = wf_const_real(wf_real_from_bits(format, quiet | _bzhi_u64(payload, digits - 2u)), type, false);
     return valid ? r : wf_const_lose(r, type, WF_REASON_OPERANDS);
+}
+
+// __builtin_nans("..."), whose string is the payload as strtoull reads it: a signaling NaN.
+BUSTER_WF_COLD
+static WfConst wf_ce_nans_cold(WfEngine* eng, WfType type, uint32_t p, uint32_t limit)
+{
+    uint64_t payload = 0u;
+    const WfNansTagResult tag = wf_nans_tag_parse_cold(eng, p, limit, &payload);
+    const WfRealFormat format = wf_type_real_format(type);
+    WfConst r = wf_const_real(wf_real_from_bits(format, wf_nans_bits_cold(format, payload)), type, false);
+    if (tag != WF_NANS_TAG_OK)
+    {
+        r = wf_const_lose(r, type, WF_REASON_OPERANDS);
+        if (tag == WF_NANS_TAG_WIDE)
+        {
+            wf_fail_cold(eng, wf_nans_tag_error(tag));
+        }
+    }
+    return r;
 }
 
 // __builtin_types_compatible_p's two types, [p, end): 1 if they match, their own qualifiers aside. Nothing in them is evaluated.
@@ -2695,13 +2722,15 @@ static void wf_ce_call_builtin_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, const
         wf_fail_cold(eng, args < row->args ? "too few arguments to function call" : "too many arguments to function call");
         wf_ce_syntax_cold(c, WF_REASON_OPERANDS);
     }
-    else if (row->builtin == WF_CE_BUILTIN_TYPES || row->builtin == WF_CE_BUILTIN_NAN || row->builtin == WF_CE_BUILTIN_INFINITY)
+    else if (row->builtin == WF_CE_BUILTIN_TYPES || row->builtin == WF_CE_BUILTIN_NAN || row->builtin == WF_CE_BUILTIN_NANS ||
+             row->builtin == WF_CE_BUILTIN_INFINITY)
     {
         const WfType type = wf_ce_builtin_type(eng, row->result);
         const WfRealFormat format = wf_type_real_format(type);
         const WfConst value = row->builtin == WF_CE_BUILTIN_TYPES ? wf_ce_types_cold(eng, from, end)
                               : row->builtin == WF_CE_BUILTIN_NAN ? wf_ce_nan_cold(eng, type, from, end)
-                                                                  : wf_const_real(wf_real_constant(format, WF_SOFT_INFINITE, false), type, false);
+                              : row->builtin == WF_CE_BUILTIN_NANS ? wf_ce_nans_cold(eng, type, from, end)
+                                                                   : wf_const_real(wf_real_constant(format, WF_SOFT_INFINITE, false), type, false);
         c->operand = c->p;
         c->p = next;
         wf_ce_push_val_cold(c, s, wf_ce_value(value));

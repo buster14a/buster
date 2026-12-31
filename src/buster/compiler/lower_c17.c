@@ -9230,6 +9230,47 @@ static int32_t wf_builtin_answer_cold(WfEngine* eng, WfNamedBuiltin which, uint3
     return wf_const_is_integer(&c) ? (int32_t)c.integer : 0;
 }
 
+// The value of __builtin_nansf, __builtin_nans or __builtin_nansl, whose string literal tag is the tokens [s, e): a
+// positive signaling NaN whose payload is the parsed tag, made non-zero so that it is never an infinity.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_emit_nans_builtin_cold(WfEngine* eng, WfNamedBuiltin which, uint32_t s, uint32_t e, uint8_t dst_reg)
+{
+    const WfRealFormat format = which == WF_BUILTIN_NANSF ? WF_REAL_F32 : (which == WF_BUILTIN_NANS ? WF_REAL_F64 : BUSTER_WF_TARGET_LONG_DOUBLE);
+    const uint32_t ty = which == WF_BUILTIN_NANSF ? wf_ty_float(false) : (which == WF_BUILTIN_NANS ? wf_ty_float(true) : wf_type_long_double().word);
+    uint64_t payload = 0u;
+    const WfNansTagResult tag = wf_nans_tag_parse_cold(eng, s, e, &payload);
+    const char* const error = wf_nans_tag_error(tag);
+    if (error != NULL)
+    {
+        wf_fail_cold(eng, error);
+    }
+    WfVal result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, ty, 0);
+    if (tag == WF_NANS_TAG_OK)
+    {
+        const unsigned __int128 bits = wf_nans_bits_cold(format, payload);
+        if (format == WF_REAL_F32)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, dst_reg, 0u, 0u, 0u, (int32_t)(uint32_t)bits));
+            result = wf_val_pack(dst_reg, 0u, ty, 0);
+        }
+        else if (format == WF_REAL_F64)
+        {
+            wf_emit_movabs_i64_cold(eng, dst_reg, (uint64_t)bits);
+            result = wf_val_pack(dst_reg, 0u, ty, 0);
+        }
+        else
+        {
+            const int32_t slot = wf_vec_alloc_slot_cold(eng, 16u);
+            wf_emit_movabs_i64_cold(eng, WF_REG_R11, (uint64_t)bits);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_R11, 0u, 0u, 0u, (int32_t)(uint32_t)(bits >> 64u)));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, WF_REG_RBP, 0u, 0u, slot + 8));
+            result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, slot);
+        }
+    }
+    return result;
+}
+
 // The call of the builtin ROW, which has no keyword, with the arguments [lparen + 1, rparen). Returns false for a builtin that only
 // the optimizing path has.
 BUSTER_WF_COLD_OZ
@@ -9436,6 +9477,15 @@ static bool wf_eval_named_builtin_cold(
             *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
         }
         break;
+        case WF_BUILTIN_NANSF:
+        case WF_BUILTIN_NANS:
+        case WF_BUILTIN_NANSL:
+            if (!eng->failed && ae[0] < rparen && kinds[ae[0]] == WF_TOK_COMMA && ae[0] + 1u == rparen)
+            {
+                wf_fail_unexpected_cold(eng, rparen);
+            }
+            *out_val = eng->failed ? wf_val_pack(0u, BUSTER_WF_VAL_IMM, rty, 0) : wf_emit_nans_builtin_cold(eng, which, as[0], ae[0], dst_reg);
+            break;
         case WF_BUILTIN_COMPLEX: *out_val = wf_eval_builtin_complex_cold(eng, lparen, rparen, dst_reg, outer_live); break;
         case WF_BUILTIN_ROTATELEFT32:
         case WF_BUILTIN_ROTATELEFT64:

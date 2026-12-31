@@ -15111,6 +15111,7 @@ static int64_t wf_pp_eval_has_query_resolved_cold(WfEngine* eng, uint32_t qid, c
                           strcmp(s, "__builtin_rotateright32") == 0 || strcmp(s, "__builtin_rotateleft64") == 0 ||
                           strcmp(s, "__builtin_rotateright64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||
+                          strcmp(s, "__builtin_nansf") == 0 || strcmp(s, "__builtin_nans") == 0 || strcmp(s, "__builtin_nansl") == 0 ||
                           strcmp(s, "__builtin_huge_val") == 0 || strcmp(s, "__builtin_floor") == 0 ||
                           strcmp(s, "__builtin_ceil") == 0 || wf_sync_has_builtin_cold(s, sl) ||
                           strcmp(s, "__builtin_fabs") == 0 || strcmp(s, "__builtin_fabsf") == 0 ||
