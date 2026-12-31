@@ -82,6 +82,8 @@ static int wf_cc_main(int argc, char** argv)
     cfg.opt_level = WF_OPT_O0;
     cfg.arch = WF_OPT_ARCH_X86_64;
     cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
+    // At -O0 the reader still needs the definition-time types and bindings of SPMD functions.
+    cfg.force_capture = true;
 
     bool demand = true;
     bool demand_stats = false;

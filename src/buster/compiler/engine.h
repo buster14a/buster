@@ -3242,6 +3242,7 @@ struct WfSymAlias
 #define BUSTER_WF_LINK_NOINLINE 0x800u
 #define BUSTER_WF_LINK_COLD 0x1000u
 #define BUSTER_WF_LINK_RETURNS_TWICE 0x2000u
+#define BUSTER_WF_LINK_SIDE_EFFECT_FREE 0x4000u // pure or const, for calls from _Foreach (#6126)
 #endif
 // Per-function target(...) AVX / AVX-512F state bits (#6793).
 #define BUSTER_WF_TGT_AVX_ON 0x01u

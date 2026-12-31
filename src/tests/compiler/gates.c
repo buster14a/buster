@@ -2964,6 +2964,7 @@ static bool wf_gate_self_opt(const WfGateCfg* cfg)
 
 #include "gates_fixtures.c"
 #include "gates_opt.c"
+#include "gates_spmd.c"
 
 // Old-style definitions' promoted float parameters on the optimizing driver's paths (#5882), folded NaNs (#6266), folded complex values and floating
 // literals (#6274), the arithmetic of constants (#6202), the values of assignments and unary operators (#5853), and the alignments that declarations
@@ -3797,6 +3798,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool opt_ok = wf_gate_self_opt(cfg);
     const bool opt_values_ok = wf_gate_self_opt_values(cfg);
     const bool opt_exec_ok = wf_gate_self_opt_exec(cfg);
+    const bool spmd_ok = wf_gate_spmd(cfg);
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(steps); i += 1u)
     {
@@ -3856,7 +3858,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime and --replay-mops PASS; 16,500 ternary overflow diagnosed) PASS\n");
         }
     }
-    return ok && limit_ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok;
+    return ok && limit_ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok && spmd_ok;
 }
 
 // ---------------------------------------------------------------------------

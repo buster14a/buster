@@ -80,6 +80,12 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
             {
                 const uint32_t kind = kinds[i] == WF_TOK_IDENT ? wf_attr_kind(wf_ident_ptr(eng, datas[i]), eng->ident_str_len[datas[i]])
                                                                : (uint32_t)WF_ATTR_NONE;
+#if BUSTER_WF_OPT
+                if (kinds[i] == WF_TOK_KW_CONST && pdepths[i] == item_pd)
+                {
+                    effect |= WF_AMEMO_REFUSE;
+                }
+#endif
                 if (kind != WF_ATTR_NONE && pdepths[i] == item_pd)
                 {
                     if (kind == WF_ATTR_ALWAYS_INLINE)

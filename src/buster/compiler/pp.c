@@ -9933,6 +9933,40 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         {
             uint32_t sbuf_i = 0u;
             bool found_clang_inc = false;
+#if BUSTER_WF_OPT
+            // Install include/spmd.h beside bin/. Keep -I and -isystem ahead of it and respect -nostdinc.
+            if (eng->opt != NULL && eng->inc_dir_count < BUSTER_WF_MAX_INC_DIRS - after_count)
+            {
+                static char include[4096];
+                static bool searched;
+                if (!searched)
+                {
+                    searched = true;
+                    long n = wf_sys_readlinkat(AT_FDCWD, "/proc/self/exe", include, sizeof(include) - 16u);
+                    while (n > 0 && include[n - 1] != '/')
+                    {
+                        n -= 1;
+                    }
+                    if (n > 0)
+                    {
+                        if ((size_t)n + sizeof("../include/spmd.h") <= sizeof(include))
+                        {
+                            memcpy(include + n, "../include/spmd.h", sizeof("../include/spmd.h"));
+                            n = access(include, R_OK) == 0 ? n : 0;
+                        }
+                        else
+                        {
+                            n = 0;
+                        }
+                    }
+                    include[n > 0 ? n + sizeof("../include") - 1u : 0u] = '\0';
+                }
+                if (include[0] != '\0')
+                {
+                    eng->inc_dirs[eng->inc_dir_count++] = include;
+                }
+            }
+#endif
 #if BUSTER_WF_CXX
             const char* library_dirs[3];
             const uint32_t library_count = eng->cxx.no_library_dirs ? 0u : cxx_library_dirs(library_dirs);

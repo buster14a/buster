@@ -12,15 +12,16 @@ the spill slots, the calls and the encoding. Part of [#5520](https://github.com/
 - **Memory under a mask:** loads, stores, gathers and scatters, and compress and expand.
 
 [Their guide](commands/wavefront-wide.md) describes all but the first, and [what is built](#what-is-built) says where they differ from
-the text here. No C source makes a wide value or a mask yet.
+the text here. [K-Gang](commands/wavefront-wide.md#from-a-loop-to-vector-rows-6126) uses these rows for
+`_Foreach` loops on AVX-512 targets.
 Measurements are from the Ryzen 7 9700X.
 Those without a link are in [this design's
 record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-vector-design-2026-12-23).
 
-Three things need it: [SPMD code](spmd.md), whose S1 builds it; the loop vectorizer of
-[#6091](https://github.com/buster14a/buster/issues/6091); and C's own `__m256i`, `__m512i` and vector types. Today a
-16-byte vector is in a register ([#5994](https://github.com/buster14a/buster/issues/5994)), a wider one is in memory,
-and a mask is an integer.
+[SPMD code](spmd.md) uses the register support built in S1. The loop vectorizer of
+[#6091](https://github.com/buster14a/buster/issues/6091) and C's `__m256i`, `__m512i` and vector types need it too.
+For explicit C vector types, a 16-byte vector is in a register ([#5994](https://github.com/buster14a/buster/issues/5994)),
+a wider one is in memory, and a mask is an integer.
 
 **Wide** means 32 or 64 bytes here. B1 turns C into the IR, K-Match selects machine records, K-RA allocates registers,
 K-Emit writes the instructions out, and K-Enc encodes them. B2 is K-Match and K-RA with their checker.
@@ -121,8 +122,8 @@ A widened loop runs operations in lanes that aren't there, and those can raise f
 off: a program that reads the flags then is undefined (C17 7.6.1). Where it is on:
 
 - **`ON` anywhere in a function applies to all of it.** B1 sets a bit in the function's `flags`. When it has lowered the
-  body, it puts `F_FP_FENV` on every floating-point row, vector rows included. Today only scalar rows get it
-  (`wf_b1_fn_fp_flags`), and the verifier rejects it on `vec.un` and `vec.bin`.
+  body, it puts `F_FP_FENV` on every floating-point row, vector rows included. B1 and the verifier share
+  `wf_ir_fp_row`, which also covers conversions and mask-producing comparisons.
 - **The mark says that the program itself asked for this operation in every lane.** Only B1 sets it. A pass that copies
   a row keeps it.
 - **In such a function the verifier refuses a floating-point row without the mark,** at every width, comparisons that
@@ -140,8 +141,9 @@ off: a program that reads the flags then is undefined (C17 7.6.1). Where it is o
 **B1 knows a masked intrinsic by its function,** not by its code: clang's header writes it as an unmasked operation and
 a select, just as a program can write a full addition and then a blend, which has to raise every lane's flags.
 
-A pragma inside a body is lost today and breaks the layout of structures after it
-([#6124](https://github.com/buster14a/buster/issues/6124)). The first rule needs that fixed.
+The [pragma capture fix](https://github.com/buster14a/buster/issues/6124) keeps a pragma inside the body.
+The [S2 gate](../src/tests/compiler/gates_spmd.c) checks both the flags left by integer division and those
+raised by an explicit vector division.
 
 ## Masks
 

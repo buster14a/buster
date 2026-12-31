@@ -2143,6 +2143,10 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
                 }
                 const WfB1Val arg = wf_b1_make_rval(wf_b1_materialize_as(fc, args[0], wf_ty_float(true)), wf_ty_float(true), 0u);
                 out = wf_b1_emit_call(fc, cal, &arg, 1u);
+                if (wf_b1_ok(fc) && wf_b1_v_kind(out) == WF_B1_V_SSA)
+                {
+                    fc->ssa->draft_aux[wf_b1_v_id(out)].meta |= BUSTER_WF_IR_CALL_KNOWN_PURE;
+                }
             }
             else if (k >= WF_TOK_KW_ATOMIC_LOAD_N && k <= WF_TOK_KW_ATOMIC_FETCH_XOR)
             {
@@ -4316,6 +4320,8 @@ static void wf_sink_close_switch_cold(WfB1SinkCtx* sink, uint32_t sw_idx)
     }
 }
 
+#include <buster/compiler/opt/b1_spmd.c>
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t csp)
 {
@@ -4327,6 +4333,10 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
     const WfB1SinkCtrl sc = sink->sctrl[csp];
     if (fr.kind == 4u)
     {
+        if (fc->fn_desc != NULL && fc->fn_desc->spmd != NULL)
+        {
+            wf_spmd_memory(fc, sc.step_end + 1u);
+        }
         if (sc.step_start < sc.step_end)
         {
             wf_b1_switch_bb(fc, sc.bb_step);
@@ -5338,6 +5348,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
     }
     else if (k == WF_TOK_KW_FOR)
     {
+        const uint32_t start = p;
         wf_b1_ensure_open_bb(fc);
         const WfTile* const tile = eng->tile;
         const uint8_t* const pdepths = tile->paren_depth;
@@ -5386,6 +5397,9 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         // Both `;` are the header's own: a `for` with fewer would have found one of its body's.
         wf_expect(eng, pdepths[init_e] == pd, init_e);
         wf_expect(eng, pdepths[cond_e] == pd, cond_e);
+        WfSpmdLoop* const loop = fc->fn_desc != NULL && fc->fn_desc->spmd != NULL
+                                     ? wf_spmd_check(fc, start, init_e, cond_e, step_e, body_end)
+                                     : NULL;
         const uint32_t bb_cond = wf_opt_ssa_new_block(ssa);
         const uint32_t bb_body = wf_opt_ssa_new_block(ssa);
         const uint32_t bb_end = wf_opt_ssa_new_block(ssa);
@@ -5403,6 +5417,10 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
                 const WfB1Val cv = wf_sink_eval_expr_val(sink, p, 0x80040u, &p);
                 wf_expect(eng, p == cond_e, p);
                 wf_sink_test(sink, cv, bb_body, bb_end);
+                if (loop != NULL && ssa->draft_count != 0u)
+                {
+                    ssa->draft_aux[ssa->draft_count - 1u].meta = loop->start;
+                }
             }
             else
             {
@@ -6879,6 +6897,17 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     const uint32_t* const datas = eng->tok_data;
     const uint32_t v_wty = d->wf_ty;
     const uint32_t v_id = d->name_id;
+    if (d->is_vla && fc->fn_desc != NULL)
+    {
+        for (const WfSpmdLoop* loop = fc->fn_desc->spmd; loop != NULL; loop = loop->next)
+        {
+            if (d->vla_expr_s >= loop->body && d->vla_expr_s < loop->end)
+            {
+                wf_spmd_error(eng, loop, v_id, "variable length array in the body");
+                wf_b1_error_holds(eng, false);
+            }
+        }
+    }
     const uint32_t own_align = wf_align_code(fc->decl_align);
     if (has_init && (ds->is_typedef || ds->is_extern || d->is_fn_proto || d->is_vla))
     {
@@ -8114,7 +8143,14 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
             {
                 wf_enter_list_names_cold(eng, fn->name_id, 0u);
             }
-            wf_sink_walk_body(eng, tile, 1u, fn->tok_count - 1u);
+            if (BUSTER_UNLIKELY(mc->skip_finalize && mc->spmd != NULL))
+            {
+                wf_spmd_summary(&fc, pids, nparams);
+            }
+            if (!eng->failed)
+            {
+                wf_sink_walk_body(eng, tile, 1u, fn->tok_count - 1u);
+            }
             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
             eng->diag_fn_floor = saved_fn_floor;
             for (uint32_t li = 0u; li < fc.lbl_count; li += 1u)

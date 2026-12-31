@@ -3795,6 +3795,7 @@ enum WfAttrKind
     WF_ATTR_WEAKREF,
 #if BUSTER_WF_OPT
     WF_ATTR_COLD,
+    WF_ATTR_SIDE_EFFECT_FREE,
     WF_ATTR_NOINLINE,
     WF_ATTR_RETURNS_TWICE,
 #endif
@@ -3815,6 +3816,7 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             kind = (name[0] == 'w' && memcmp(name, "weak", 4u) == 0) ? (uint32_t)WF_ATTR_WEAK : kind;
 #if BUSTER_WF_OPT
             kind = (name[0] == 'c' && memcmp(name, "cold", 4u) == 0) ? (uint32_t)WF_ATTR_COLD : kind;
+            kind = (name[0] == 'p' && memcmp(name, "pure", 4u) == 0) ? (uint32_t)WF_ATTR_SIDE_EFFECT_FREE : kind;
 #endif
             break;
         case 5u:
@@ -3847,6 +3849,7 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
 #if BUSTER_WF_OPT
             kind = (name[0] == 'n' && memcmp(name, "noinline", 8u) == 0) ? (uint32_t)WF_ATTR_NOINLINE : kind;
             kind = (name[2] == 'c' && memcmp(name, "__cold__", 8u) == 0) ? (uint32_t)WF_ATTR_COLD : kind;
+            kind = (name[2] == 'p' && memcmp(name, "__pure__", 8u) == 0) ? (uint32_t)WF_ATTR_SIDE_EFFECT_FREE : kind;
 #endif
             break;
         case 9u:
@@ -3857,6 +3860,7 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             kind = (name[0] == 'm' && memcmp(name, "ms_struct", 9u) == 0) ? (uint32_t)WF_ATTR_MS_STRUCT : kind;
 #if BUSTER_WF_OPT
             kind = (name[2] == 'n' && memcmp(name, "__noipa__", 9u) == 0) ? (uint32_t)WF_ATTR_NOINLINE : kind;
+            kind = (name[2] == 'c' && memcmp(name, "__const__", 9u) == 0) ? (uint32_t)WF_ATTR_SIDE_EFFECT_FREE : kind;
 #endif
             break;
         case 10u:
@@ -4905,6 +4909,10 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
         }
     }
 #if BUSTER_WF_OPT
+    else if (kind == WF_ATTR_SIDE_EFFECT_FREE)
+    {
+        eng->decl_link_attrs |= BUSTER_WF_LINK_SIDE_EFFECT_FREE;
+    }
     else if (kind == WF_ATTR_COLD)
     {
         eng->decl_link_attrs |= BUSTER_WF_LINK_COLD;
@@ -5088,6 +5096,12 @@ static void wf_read_attr_ex_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit
                                 }
                             }
                         }
+#if BUSTER_WF_OPT
+                        else if (kinds[q] == WF_TOK_KW_CONST && pdepths[q] == item_pd)
+                        {
+                            eng->decl_link_attrs |= BUSTER_WF_LINK_SIDE_EFFECT_FREE;
+                        }
+#endif
                     }
                 }
                 if (k == WF_TOK_KW_ALIGNAS)

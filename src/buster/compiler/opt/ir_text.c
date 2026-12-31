@@ -236,6 +236,7 @@ static void wf_ir_out_call_abi(WfIrOutBuf* ob, const WfOptFunc* fn, const WfOptI
     const uint32_t signs = (aux->meta >> BUSTER_WF_IR_CALL_SIGNED_SHIFT) & BUSTER_WF_IR_CALL_SIGNED_MASK;
     const uint32_t first = aux->meta >> BUSTER_WF_IR_CALL_ABI_SHIFT;
     wf_ir_out_cstr(ob, (aux->meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u ? " variadic" : "");
+    wf_ir_out_cstr(ob, (aux->meta & BUSTER_WF_IR_CALL_KNOWN_PURE) != 0u ? " pure" : "");
     if (signs != 0u)
     {
         wf_ir_out_cstr(ob, " signed ");
@@ -772,6 +773,10 @@ static void wf_ir_print_one_func(WfIrOutBuf* ob, const WfOptModule* mod, uint32_
     }
     wf_ir_out_cstr(ob, " [");
     bool need_comma = false;
+    if ((fn->flags & BUSTER_WF_IR_FN_FENV) != 0u)
+    {
+        wf_ir_out_cstr(ob, "fenv, ");
+    }
     if ((fn->flags & BUSTER_WF_IR_FN_STATIC) != 0u)
     {
         wf_ir_out_cstr(ob, "static");
@@ -1693,6 +1698,10 @@ static bool wf_ir_parse_call_abi(WfIrLex* lx, WfOptFunc* fn, WfOptInstAux* aux)
     uint64_t signs = 0u;
     bool ok = true;
     aux->meta = wf_ir_consume_kw(lx, "variadic") ? BUSTER_WF_IR_CALL_MAYBE_VARIADIC : 0u;
+    if (wf_ir_consume_kw(lx, "pure"))
+    {
+        aux->meta |= BUSTER_WF_IR_CALL_KNOWN_PURE;
+    }
     if (wf_ir_consume_kw(lx, "signed"))
     {
         ok = wf_ir_read_u64(lx, &signs) && signs <= BUSTER_WF_IR_CALL_SIGNED_MASK;
@@ -3314,6 +3323,10 @@ static bool wf_opt_parse_ir(const char* src, size_t src_len, WfOptModule* mod, c
                         if (features)
                         {
                             // They are in ISA.
+                        }
+                        else if (wf_ir_word_eq(aw, alen, "fenv"))
+                        {
+                            fn_flags |= BUSTER_WF_IR_FN_FENV;
                         }
                         else if (wf_ir_word_eq(aw, alen, "static"))
                         {

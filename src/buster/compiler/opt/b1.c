@@ -440,6 +440,7 @@ struct WfB1StaticMark
     WfOptSymbol function;
 };
 
+typedef struct WfSpmdSummaries WfSpmdSummaries;
 typedef struct WfB1ModuleCtx WfB1ModuleCtx;
 struct WfB1ModuleCtx
 {
@@ -508,6 +509,7 @@ struct WfB1ModuleCtx
     const char* library_names[BUSTER_WF_B1_LIBRARY];
     uint32_t library_syms[BUSTER_WF_B1_LIBRARY];
     uint32_t library_count;
+    WfSpmdSummaries* spmd; // per-unit effects of checked callees, allocated only on first use
     WfB1StaticMark statics;
     uint16_t* split_idx;
     WfB1StructSplit* split_pool;
@@ -10409,6 +10411,20 @@ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
     }
 }
 
+// Mark the source rows while they are still B1's. Every rewrite that
+// follows (including promotion) must preserve these marks.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_b1_fenv_cold(WfOptSsaBuilder* ssa)
+{
+    for (uint32_t i = 0u; i < ssa->draft_count; i += 1u)
+    {
+        if (wf_ir_fp_row(ssa->draft_inst[i].op, ssa->draft_aux[i].imm_u64))
+        {
+            ssa->draft_inst[i].flags |= BUSTER_WF_IR_F_FP_FENV;
+        }
+    }
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_b1_finalize_func_rare_cold(WfB1FnCtx* fc)
 {
@@ -10519,6 +10535,11 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
         if (wf_b1_ok(fc))
         {
             uint32_t fn_flags = 0u;
+            if (BUSTER_UNLIKELY(fc->fn_desc->fenv_access))
+            {
+                wf_b1_fenv_cold(fc->ssa);
+                fn_flags |= BUSTER_WF_IR_FN_FENV;
+            }
             if (fc->is_variadic)
             {
                 fn_flags |= BUSTER_WF_IR_FN_VARIADIC;
