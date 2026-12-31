@@ -523,13 +523,14 @@ Part of [the wavefront guide](wavefront.md).
   branches, folded constants, mixed file/body/nested `ON`/`OFF`/`DEFAULT` orders (per-function conservative rule:
   `ON` at entry or anywhere in a function keeps `ON` for that function without leaking past it), and deferred
   `static inline` / `always_inline`. Verified against clang and at every tile target from 16 to 80.
-- `atomic_family.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): GNU `__atomic_*` builtins outside the
-  keyword set (`{and,or,xor,nand}_fetch`, `fetch_nand`, generic `load`/`store`/`exchange`/`compare_exchange`,
-  `thread_fence`, `signal_fence`, `test_and_set`, `clear`, `always_lock_free`, `is_lock_free`), `__has_builtin`, and
-  `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`: widths 1 to 16 bytes signed and unsigned, 3/5/12/24-byte structs, aliasing
-  pointer pairs, operand conversions, side-effecting memory-order/weak/size/pointer arguments, unevaluated
-  `always_lock_free` pointers in constant and runtime contexts, used and unused results, and four-thread contention on
-  spinlocks, bitwise RMWs, and 24-byte compare-exchange, on both drivers against clang and across tile targets 16 to 80.
+- `atomic_family.c` (#5565) checks GNU `__atomic_*` bitwise RMWs including `fetch_nand`, generic
+  load/store/exchange/compare-exchange, fences, test-and-set, clear, lock-free queries, `__has_builtin`
+  and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`. It covers signed/unsigned integers (1–16 bytes), 3/5/12/24-byte structs,
+  aliasing, conversions, order/weak/size/pointer side effects, unevaluated `always_lock_free` pointers in constant and
+  runtime contexts, and used and unused results. Four threads contend on spinlocks, bitwise RMWs and 24-byte
+  compare-exchange. Both drivers match clang at tile targets 16–80.
+- `extra/atomic_char.c` (#7184) checks `{and,or,xor,nand}_fetch` return and stored values for each char type
+  with a float in both drivers against clang and optional gcc at `-O0`.
 - `sync_builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): all 16 legacy GNU `__sync_*`
   builtins (`fetch_and_{add,sub,or,and,xor,nand}`, `{add,sub,or,and,xor,nand}_and_fetch`,
   `{bool,val}_compare_and_swap`, `lock_test_and_set`, `lock_release`) plus `__sync_synchronize` across 1, 2, 4
