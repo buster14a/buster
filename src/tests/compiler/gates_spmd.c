@@ -165,6 +165,15 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
         ok = wf_spmd_run(cfg, cmd, log, false, mode == 0u ? "8 lanes" : "1 lane (serial)") &&
              wf_file_has(log, "possible overlap between iterations") && wf_spmd_native(cfg, obj, NULL, NULL, log);
     }
+    for (uint32_t mode = 0u; ok && mode < 2u; mode += 1u)
+    {
+        char* cmd[] = { opt, mode == 0u ? "-O0" : "-O2", target, "--opt-verify", "-c", BUSTER_SPMD_DIR "report.c",
+                        "-o", obj, "--spmd-report", NULL };
+        ok = wf_spmd_run(cfg, cmd, log, false, "moved: possible overlap") && wf_file_has(log, "shifted: possible overlap") &&
+             wf_file_has(log, "cells: possible overlap") && !wf_file_has(log, "read_only: possible overlap");
+        cmd[8] = NULL;
+        ok = ok && wf_spmd_run(cfg, cmd, other, false, NULL) && !wf_file_has(other, "possible overlap");
+    }
     char* const drivers[] = { cc, clang, opt };
     for (uint32_t i = 0u; ok && i < BUSTER_WF_FX_COUNT(drivers); i += 1u)
     {

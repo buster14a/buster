@@ -352,7 +352,9 @@ x is a scalar of any arithmetic or pointer type. A gang-wide result is uniform.
 
 **One kind of conflict beyond the rules is an error,** when nothing around it is conditional: every iteration writes one
 address, or `a[i]` stands beside `a[i + c]` for a constant c that is a multiple of the step and not 0, and one of the two
-is a write. Other suspicions are printed by `--spmd-report`, and never refuse a program.
+is a write. Other suspicions are printed by `--spmd-report` and never refuse a program. When a helper changes a pointer
+parameter, combines varying offsets or uses a non-affine subscript, the report can name the helper's write
+even if the caller's address cannot be determined. This check also follows nested calls.
 
 **Fallback:** a loop with neither `_Gang(N)` nor `_Strict` may take the serial loop. It gives the same result, but for the
 order of a [`_Reduce`](#_reduce). `--opt-report` says so and why, and `--opt-strict` makes it an error. At `-O0` this is

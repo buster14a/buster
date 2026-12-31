@@ -546,6 +546,7 @@ struct WfSpmdBody
     uint32_t cond_first;
     uint32_t cond_end;
     bool helper;
+    bool unknown_write;
 };
 
 static uint32_t wf_spmd_param(const WfSpmdBody* body, uint32_t id)
@@ -592,6 +593,27 @@ static void wf_spmd_note(WfSpmdBody* body, WfSpmdAccess access)
         *a = access;
         a->next = body->accesses;
         body->accesses = a;
+    }
+}
+
+// A changed parameter or two varying offsets can hide a write. Carry
+// one report per helper, without inventing a base for a hard error.
+// UINT32_MAX is never a parameter number to substitute at a call.
+static void wf_spmd_possible(WfSpmdBody* body, uint32_t id, bool suspect)
+{
+    WfEngine* const eng = body->fc->eng;
+    if (suspect && eng->opt->cfg.spmd_report && !eng->failed)
+    {
+        if (!body->helper)
+        {
+            fprintf(stderr, "buster-opt: _Foreach at line %u, %.*s: possible overlap between iterations\n",
+                    body->loop->line, (int)eng->ident_str_len[id], (const char*)wf_ident_ptr(eng, id));
+        }
+        else if (!body->unknown_write)
+        {
+            body->unknown_write = true;
+            wf_spmd_note(body, (WfSpmdAccess){ .id = id, .base = UINT32_MAX, .write = true });
+        }
     }
 }
 
@@ -708,12 +730,20 @@ static void wf_spmd_access(WfSpmdBody* body, WfSpmdAccess access, uint32_t s, ui
                 seen = a->id == id && a->base == base && wf_spmd_same_part(a->part, access.part) && a->sub == sub &&
                        a->offset == offset && a->write == write && a->guarded == guarded;
             }
-            if (!seen && base != UINT32_MAX && sub != UINT32_MAX)
+            if (base == UINT32_MAX || sub == UINT32_MAX)
+            {
+                suspect = write;
+            }
+            else if (!seen)
             {
                 access.sub = sub;
                 access.offset = offset;
                 wf_spmd_note(body, access);
             }
+        }
+        else
+        {
+            suspect = write;
         }
     }
     else if (affine)
@@ -759,11 +789,7 @@ static void wf_spmd_access(WfSpmdBody* body, WfSpmdAccess access, uint32_t s, ui
         }
         suspect = true;
     }
-    if (suspect && !eng->failed && eng->opt->cfg.spmd_report)
-    {
-        fprintf(stderr, "buster-opt: _Foreach at line %u, %.*s: possible overlap between iterations\n",
-                loop->line, (int)eng->ident_str_len[id], (const char*)wf_ident_ptr(eng, id));
-    }
+    wf_spmd_possible(body, id, suspect);
 }
 
 // Skip nested groups when finding an actual argument.
@@ -965,6 +991,11 @@ static void wf_spmd_apply(WfSpmdBody* body, uint32_t fi, uint32_t open, bool gua
     WfB1ModuleCtx* const mc = body->fc->mc;
     for (const WfSpmdAccess* a = mc->spmd == NULL ? NULL : mc->spmd->uses[fi]; a != NULL; a = a->next)
     {
+        if (a->base == UINT32_MAX)
+        {
+            wf_spmd_possible(body, a->id, true);
+            continue;
+        }
         WfSpmdAccess access = { .id = a->id, .part = a->part, .offset = a->offset,
                                  .write = a->write, .guarded = guarded || a->guarded };
         uint32_t s = 0u;
@@ -974,6 +1005,7 @@ static void wf_spmd_apply(WfSpmdBody* body, uint32_t fi, uint32_t open, bool gua
             wf_spmd_actual(body, open, a->sub, &s, &e);
             if (s == e)
             {
+                wf_spmd_possible(body, a->id, a->write);
                 continue;
             }
         }
@@ -994,6 +1026,7 @@ static void wf_spmd_apply(WfSpmdBody* body, uint32_t fi, uint32_t open, bool gua
             access.id = wf_spmd_pointer(body, open, a->base, inner != NULL ? &outer : &s, inner != NULL ? &last : &e, &access);
             if (access.id == 0u)
             {
+                wf_spmd_possible(body, a->id, a->write);
                 continue;
             }
             access.base = wf_spmd_base(body, access.id);
@@ -1009,6 +1042,7 @@ static void wf_spmd_apply(WfSpmdBody* body, uint32_t fi, uint32_t open, bool gua
             }
             else if (outer != last)
             {
+                wf_spmd_possible(body, a->id, a->write);
                 continue;
             }
             else
