@@ -128,15 +128,24 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   Only `report` decides completeness and the gate from samples and receipts. Neither clocks nor a successful
   controller exit establish either.
 
-  - **Order.** Each round runs main, head, head and main, two fresh copies an arm, so four a build. An arm's place in
-    the round alone reads up to 0.7%: c-testsuite's `main-again` was 1.0075 of `main` in the order main, head, main-again
-    (#6214).
-  - **The gate** reads the slowest placement. A corpus over 1.01 at a pad is timed there again for all 25 rounds with
-    eight copies a build, and that ratio decides. The report gives both, and the second one's own control and copy spread.
+  - **Order (#7192).** One cell makes two sets of four fresh copies on the first pass (four fresh sets on a retest) and
+    reuses those same files across all its rounds, running each copy twice in a row and counting only the second run
+    after warm-up round 0. Even sets (0, 2) run `main`, `head`, `head-again`, `main-again`; odd sets (1, 3) swap the two
+    halves to run `head-again`, `main-again`, `main`, `head`, so every quartet position hits main and head equally
+    without extra runs. Earlier fixed-order sweeps ran every set in the even order, where slow ends could hide a loss
+    (`#6214` saw up to 0.7% by position). Standalone `--pair`, `--both-orders`, `--linker` and `--build-times` keep
+    their existing schedules.
+  - **The gate** reads the slowest placement using unrounded ratios (exact `1.01` passes; a value such as `1.01004`
+    prints `1.0100` yet exceeds `1.01`). A corpus over 1.01 at a pad is timed there again for all 25 rounds with eight
+    copies a build, and that unrounded ratio decides. The report gives both, and the second one's own control and copy
+    spread.
   - **Clear passes.** The first pass takes up to 25 rounds at every placement. After odd rounds 13 through 23, a cell can
-    finish if every possible completion would put the 25-round ratio strictly below 1.0075 and within 0.5 percentage
+    finish if every possible completion puts the unrounded 25-round ratio strictly below 1.0075 (equality at 1.0075
+    refuses, so all four `#7192` examples with `q >= 1.008` run all 25 rounds; `--self-test` verifies genuine early stops
+    using those same four slow-place patterns at `q = 1.0060` across checkpoints 13..23) and within 0.5 percentage
     points of the current estimate. This leaves 0.25 percentage points clear of the 1% limit. Otherwise the same copies
-    keep running. Standalone `--pair` and `--corpora` still use the requested round count.
+    keep running; retests always run all 25 rounds. Standalone `--pair` and `--corpora` still use the requested round
+    count.
 
     For each copy, the median of 25 after-itself times is both the 13th smallest and the 13th largest. Its smallest
     possible final value is the 13th largest time so far, and its largest possible value is the 13th smallest. Divide
@@ -188,7 +197,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     `--perf-stages` or `wf_memtrace` to attribute a difference.
   - **What counts.** `DIR/manifest` has the corpora, the driver's flag (or a `sweep-v2` header naming both sides), both revisions and the hashes of `wf_bench`, the drivers
     and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
-    count only with every run of every recorded round once, in order. Use the current `wf_bench` for `report`. It checks
+    count only with every run of every recorded round once, in order. New receipts carry `order=alternating-sets` before
+    `rounds=` and validate `first`, `warmup` and `sample` arm/copy/predecessor sequences against the alternating-sets
+    schedule; legacy receipts without `order=` (ordinary or `sweep-v2`) read as fixed order and reproduce archived
+    reports byte for byte. Unknown, malformed or mismatched order tokens fail closed (direct `--sweep-receipt` keeps
+    fixed order for an untagged prefix, requires `order=alternating-sets` with the 4-arm sweep shape for alternating
+    order, and exits 2 on bad or mismatched tokens; `--sweep time` requires `order=alternating-sets`), and one sweep
+    cannot mix legacy and alternating-sets cells. Use the current `wf_bench` for `report`. It checks
     the receipt's `rounds=` against the samples and recomputes both bounds for short runs. Earlier 25-round receipts
     still count. For tools that include `tools/dev/bench.c`, check `wfs_ratio`'s `read` flag and use that cell's
     `rounds` for

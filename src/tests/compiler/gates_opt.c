@@ -3220,11 +3220,401 @@ static bool wf_opt_verifies(const WfGateCfg* cfg)
     return ok;
 }
 
+// Counts lines starting with "PASS " and "FAIL " in a probe log.
+static bool wf_opt_wide_log_counts(const char* path, uint32_t* pass_count, uint32_t* fail_count)
+{
+    uint32_t passes = 0u;
+    uint32_t fails = 0u;
+    char line[1024];
+    FILE* const fp = fopen(path, "r");
+    while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+    {
+        passes += strncmp(line, "PASS ", 5u) == 0 ? 1u : 0u;
+        fails += strncmp(line, "FAIL ", 5u) == 0 ? 1u : 0u;
+    }
+    const bool ok = fp != NULL && ferror(fp) == 0;
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    *pass_count = passes;
+    *fail_count = fails;
+    return ok;
+}
+
+// Whether a single line in PATH starts with STATUS ("PASS " or "FAIL ") and matches SIDE, TYPE_NAME, DIR, and optional EXTRA.
+static bool wf_opt_wide_log_has_entry(const char* path, const char* status, const char* side, const char* type_name, const char* dir,
+                                      const char* extra)
+{
+    char side_tok[64];
+    char type_tok[64];
+    char dir_tok[64];
+    char line[1024];
+    snprintf(side_tok, sizeof(side_tok), " side=%s ", side);
+    snprintf(type_tok, sizeof(type_tok), " type=%s ", type_name);
+    snprintf(dir_tok, sizeof(dir_tok), " dir=%s ", dir);
+    const size_t status_len = strlen(status);
+    bool found = false;
+    FILE* const fp = fopen(path, "r");
+    while (fp != NULL && !found && fgets(line, sizeof(line), fp) != NULL)
+    {
+        found = strncmp(line, status, status_len) == 0 && strstr(line, side_tok) != NULL && strstr(line, type_tok) != NULL &&
+                strstr(line, dir_tok) != NULL && (extra == NULL || strstr(line, extra) != NULL);
+    }
+    if (fp != NULL)
+    {
+        fclose(fp);
+    }
+    return found;
+}
+
+// Verifies a compiler probe log: positive runs require all 34 expected (row, direction) PASS entries on SIDE (with named clang
+// differences when IS_CLANG is true); flipped runs require exact FAIL entries on every flipped direction of FLIP_ROW on SIDE
+// and exact PASS/FAIL counts so omitted observations or unrelated failures cannot pass.
+static bool wf_opt_wide_check_compiler_log(const char* log, const char* side, bool is_v4, bool is_clang, const char* flip_row,
+                                           const char* flip_dir)
+{
+    static const struct
+    {
+        const char* name;
+        bool has_ret;
+        const char* clang_arg_exc;
+        const char* clang_ret_exc;
+        bool ret_exc_v3_only;
+    } rows[9] = {
+        { "V32", true, NULL, NULL, false },
+        { "One32", true, NULL, NULL, false },
+        { "WithFloat", true, NULL, NULL, false },
+        { "V64", true, NULL, "clang exception: 64-byte vector returned without AVX-512 across registers", true },
+        { "One64", true, NULL, NULL, false },
+        { "WithInts", true, "clang exception: union of vector and int[8] in register", "clang exception: union of vector and int[8] in register", false },
+        { "WithNothing", true, "clang exception: struct with empty member in memory", "clang exception: struct with empty member in memory", false },
+        { "NoneFirst", true, "clang exception: struct with zero-length array in memory", "clang exception: struct with zero-length array in memory", false },
+        { "NamedVarV32", false, "clang exception: named variadic vector in memory", NULL, false },
+    };
+    uint32_t passes = 0u;
+    uint32_t fails = 0u;
+    bool ok = wf_opt_wide_log_counts(log, &passes, &fails);
+    if (flip_row == NULL)
+    {
+        ok = ok && passes == 34u && fails == 0u;
+        for (uint32_t r = 0u; r < 9u && ok; r += 1u)
+        {
+            const char* const arg_exc = is_clang ? rows[r].clang_arg_exc : NULL;
+            const char* const ret_exc = is_clang && (!rows[r].ret_exc_v3_only || !is_v4) ? rows[r].clang_ret_exc : NULL;
+            ok = wf_opt_wide_log_has_entry(log, "PASS ", side, rows[r].name, "callee-arg", arg_exc) &&
+                 wf_opt_wide_log_has_entry(log, "PASS ", side, rows[r].name, "caller-arg", arg_exc);
+            if (ok && rows[r].has_ret)
+            {
+                ok = wf_opt_wide_log_has_entry(log, "PASS ", side, rows[r].name, "callee-ret", ret_exc) &&
+                     wf_opt_wide_log_has_entry(log, "PASS ", side, rows[r].name, "caller-ret", ret_exc);
+            }
+        }
+    }
+    else
+    {
+        const bool flip_arg = strcmp(flip_dir, "arg") == 0 || strcmp(flip_dir, "both") == 0;
+        const bool flip_ret = strcmp(flip_dir, "ret") == 0 || strcmp(flip_dir, "both") == 0;
+        const uint32_t want_fails = (flip_arg ? 2u : 0u) + (flip_ret ? 2u : 0u);
+        ok = ok && fails == want_fails && passes == 34u - want_fails;
+        if (ok)
+        {
+            const char* const arg_status = flip_arg ? "FAIL " : "PASS ";
+            const char* const ret_status = flip_ret ? "FAIL " : "PASS ";
+            const char* const arg_extra = flip_arg ? "(flipped)" : NULL;
+            const char* const ret_extra = flip_ret ? "(flipped)" : NULL;
+            ok = wf_opt_wide_log_has_entry(log, arg_status, side, flip_row, "callee-arg", arg_extra) &&
+                 wf_opt_wide_log_has_entry(log, arg_status, side, flip_row, "caller-arg", arg_extra) &&
+                 wf_opt_wide_log_has_entry(log, ret_status, side, flip_row, "callee-ret", ret_extra) &&
+                 wf_opt_wide_log_has_entry(log, ret_status, side, flip_row, "caller-ret", ret_extra);
+        }
+    }
+    return ok;
+}
+
+// Verifies a controls probe log: positive runs require exact total counts plus all register, memory, split, 8-register snapshot
+// and misaligned-pointer controls; flipped runs require exact flipped FAIL entries on every targeted control direction.
+static bool wf_opt_wide_check_controls_log(const char* log, bool is_v4, const char* flip_ctrl)
+{
+    static const char* const dirs[4] = {
+        "callee-arg",
+        "caller-arg",
+        "callee-ret",
+        "caller-ret",
+    };
+    const uint32_t total = is_v4 ? 25u : 22u;
+    uint32_t passes = 0u;
+    uint32_t fails = 0u;
+    bool ok = wf_opt_wide_log_counts(log, &passes, &fails);
+    if (flip_ctrl == NULL)
+    {
+        ok = ok && passes == total && fails == 0u;
+        for (uint32_t d = 0u; d < 4u && ok; d += 1u)
+        {
+            ok = wf_opt_wide_log_has_entry(log, "PASS ", "controls", "ctrl_reg32", dirs[d], NULL) &&
+                 wf_opt_wide_log_has_entry(log, "PASS ", "controls", "ctrl_mem32", dirs[d], NULL) &&
+                 wf_opt_wide_log_has_entry(log, "PASS ", "controls", "ctrl_mem64", dirs[d], NULL) &&
+                 (!is_v4 || wf_opt_wide_log_has_entry(log, "PASS ", "controls", "ctrl_reg64", dirs[d], NULL));
+        }
+        ok = ok && wf_opt_wide_log_has_entry(log, "PASS ", "controls", is_v4 ? "ctrl_snap8_v4" : "ctrl_snap8_v3", "caller-arg", NULL) &&
+             wf_opt_wide_log_has_entry(log, "PASS ", "controls", "ctrl_misaligned32", "caller-ret", NULL);
+        if (ok && !is_v4)
+        {
+            ok = wf_opt_wide_log_has_entry(log, "PASS ", "controls", "ctrl_split64", "callee-ret", NULL) &&
+                 wf_opt_wide_log_has_entry(log, "PASS ", "controls", "ctrl_split64", "caller-ret", NULL);
+        }
+    }
+    else
+    {
+        const bool is_reg = strcmp(flip_ctrl, "reg") == 0;
+        const uint32_t want_fails = is_reg && !is_v4 ? 4u : 8u;
+        ok = ok && fails == want_fails && passes == total - want_fails;
+        for (uint32_t d = 0u; d < 4u && ok; d += 1u)
+        {
+            if (is_reg)
+            {
+                ok = wf_opt_wide_log_has_entry(log, "FAIL ", "controls", "ctrl_reg32", dirs[d], "(flipped)") &&
+                     (!is_v4 || wf_opt_wide_log_has_entry(log, "FAIL ", "controls", "ctrl_reg64", dirs[d], "(flipped)"));
+            }
+            else
+            {
+                ok = wf_opt_wide_log_has_entry(log, "FAIL ", "controls", "ctrl_mem32", dirs[d], "(flipped)") &&
+                     wf_opt_wide_log_has_entry(log, "FAIL ", "controls", "ctrl_mem64", dirs[d], "(flipped)");
+            }
+        }
+    }
+    return ok;
+}
+
+// Runs the SysV assembly location probes (#7194) for one width set (SET=0 for x86-64-v3/-DWIDE=32, SET=2 for x86-64-v4/-DWIDE=64):
+// independent register/memory/snap8/malformed assembly controls, both sides of every active compiler, flipped-expectation
+// negative checks for all six table rows (arg and ret), control and clang-exception flips, and rejected invalid flip selectors.
+static bool wf_opt_wide_abi_probes(const WfGateCfg* cfg, uint32_t set, bool is_v4, bool has_gcc, const char* const* cc_names,
+                                   uint32_t* probe_runs, uint32_t* probe_flips, uint32_t* probe_invalid)
+{
+    static const char* const core_rows[6] = {
+        "V32",
+        "One32",
+        "WithFloat",
+        "V64",
+        "One64",
+        "WithInts",
+    };
+    static const char* const flip_dirs[2] = {
+        "arg",
+        "ret",
+    };
+    static const char* const ctrl_flips[2] = {
+        "reg",
+        "mem",
+    };
+    char* const width = is_v4 ? "64" : "32";
+    char* const config = is_v4 ? "-march=x86-64-v4 -DWIDE=64" : "-march=x86-64-v3 -DWIDE=32";
+    char exe[PATH_MAX];
+    char log[PATH_MAX];
+    char label[256];
+    snprintf(exe, sizeof(exe), "%s/opt_wide_abi_s%u_2_2", cfg->tmp_dir, set);
+    snprintf(log, sizeof(log), "%s/opt_wide_abi_probe_s%u_controls.log", cfg->tmp_dir, set);
+    snprintf(label, sizeof(label), "%s controls", config);
+    char* av_ctrl[] = {
+        exe,
+        "--probe",
+        "--side",
+        "controls",
+        "--width",
+        width,
+        "--config",
+        config,
+        NULL,
+    };
+    int rc = wf_run_proc(av_ctrl, cfg->tmp_dir, "/dev/null", log, log, NULL, 0u, 30u);
+    bool ok = rc == 0 && wf_opt_wide_check_controls_log(log, is_v4, NULL);
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: wide_abi probe %s (rc=%d, expected 0 with complete controls):\n", label, rc);
+        wf_print_file_tail(log, 2048u);
+    }
+    *probe_runs += 1u;
+    for (uint32_t k = 0u; k < 2u && ok; k += 1u)
+    {
+        snprintf(log, sizeof(log), "%s/opt_wide_abi_probe_s%u_ctrl_flip_%s.log", cfg->tmp_dir, set, ctrl_flips[k]);
+        snprintf(label, sizeof(label), "%s controls --flip-control %s", config, ctrl_flips[k]);
+        char* av_cf[] = {
+            exe,
+            "--probe",
+            "--side",
+            "controls",
+            "--width",
+            width,
+            "--config",
+            config,
+            "--flip-control",
+            (char*)ctrl_flips[k],
+            NULL,
+        };
+        rc = wf_run_proc(av_cf, cfg->tmp_dir, "/dev/null", log, log, NULL, 0u, 30u);
+        ok = rc == 1 && wf_opt_wide_check_controls_log(log, is_v4, ctrl_flips[k]);
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: wide_abi probe %s (rc=%d, expected 1 with exact control flips):\n", label, rc);
+            wf_print_file_tail(log, 2048u);
+        }
+        *probe_flips += 1u;
+    }
+    for (uint32_t c = 0u; c < 4u && ok; c += 1u)
+    {
+        if (c == 1u && !has_gcc)
+        {
+            continue;
+        }
+        char* const mode = c == 0u ? "clang" : "psabi";
+        for (uint32_t side = 0u; side < 2u && ok; side += 1u)
+        {
+            char* const side_str = side == 0u ? "a" : "b";
+            snprintf(exe, sizeof(exe), "%s/opt_wide_abi_s%u_%u_%u", cfg->tmp_dir, set, side == 0u ? c : 2u, side == 0u ? 2u : c);
+            snprintf(log, sizeof(log), "%s/opt_wide_abi_probe_s%u_c%u_%s.log", cfg->tmp_dir, set, c, side_str);
+            snprintf(label, sizeof(label), "%s %s side %s", config, cc_names[c], side_str);
+            char* av_cc[] = {
+                exe,
+                "--probe",
+                "--side",
+                side_str,
+                "--width",
+                width,
+                "--compiler",
+                (char*)cc_names[c],
+                "--config",
+                config,
+                "--mode",
+                mode,
+                NULL,
+            };
+            rc = wf_run_proc(av_cc, cfg->tmp_dir, "/dev/null", log, log, NULL, 0u, 30u);
+            ok = rc == 0 && wf_opt_wide_check_compiler_log(log, side_str, is_v4, c == 0u, NULL, NULL);
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: wide_abi probe %s (rc=%d, expected 0 with all 34 observations):\n", label, rc);
+                wf_print_file_tail(log, 2048u);
+            }
+            *probe_runs += 1u;
+        }
+    }
+    snprintf(exe, sizeof(exe), "%s/opt_wide_abi_s%u_3_2", cfg->tmp_dir, set);
+    for (uint32_t r = 0u; r < 6u && ok; r += 1u)
+    {
+        for (uint32_t d = 0u; d < 2u && ok; d += 1u)
+        {
+            snprintf(log, sizeof(log), "%s/opt_wide_abi_probe_s%u_flip_%s_%s.log", cfg->tmp_dir, set, core_rows[r], flip_dirs[d]);
+            snprintf(label, sizeof(label), "%s buster-opt -O2 --flip-row %s --flip-dir %s", config, core_rows[r], flip_dirs[d]);
+            char* av_flip[] = {
+                exe,
+                "--probe",
+                "--side",
+                "a",
+                "--width",
+                width,
+                "--compiler",
+                (char*)cc_names[3],
+                "--config",
+                config,
+                "--mode",
+                "psabi",
+                "--flip-row",
+                (char*)core_rows[r],
+                "--flip-dir",
+                (char*)flip_dirs[d],
+                NULL,
+            };
+            rc = wf_run_proc(av_flip, cfg->tmp_dir, "/dev/null", log, log, NULL, 0u, 30u);
+            ok = rc == 1 && wf_opt_wide_check_compiler_log(log, "a", is_v4, false, core_rows[r], flip_dirs[d]);
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: wide_abi probe %s (rc=%d, expected 1 with exact flipped directions):\n", label, rc);
+                wf_print_file_tail(log, 2048u);
+            }
+            *probe_flips += 1u;
+        }
+    }
+    if (ok)
+    {
+        snprintf(exe, sizeof(exe), "%s/opt_wide_abi_s%u_0_2", cfg->tmp_dir, set);
+        snprintf(log, sizeof(log), "%s/opt_wide_abi_probe_s%u_flip_clang_WithInts.log", cfg->tmp_dir, set);
+        snprintf(label, sizeof(label), "%s clang --flip-row WithInts", config);
+        char* av_cflip[] = {
+            exe,
+            "--probe",
+            "--side",
+            "a",
+            "--width",
+            width,
+            "--compiler",
+            (char*)cc_names[0],
+            "--config",
+            config,
+            "--mode",
+            "clang",
+            "--flip-row",
+            "WithInts",
+            "--flip-dir",
+            "both",
+            NULL,
+        };
+        rc = wf_run_proc(av_cflip, cfg->tmp_dir, "/dev/null", log, log, NULL, 0u, 30u);
+        ok = rc == 1 && wf_opt_wide_check_compiler_log(log, "a", is_v4, true, "WithInts", "both");
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: wide_abi probe %s (rc=%d, expected 1 with exact flipped directions):\n", label, rc);
+            wf_print_file_tail(log, 2048u);
+        }
+        *probe_flips += 1u;
+    }
+    // Reject ignored or impossible flip selectors (controls vs rows, flip in report mode, ret on a row without results, bare --flip-dir).
+    if (ok)
+    {
+        snprintf(exe, sizeof(exe), "%s/opt_wide_abi_s%u_2_2", cfg->tmp_dir, set);
+        char* bad_ctrl_row[] = { exe, "--probe", "--side", "controls", "--width", width, "--flip-row", "V32", NULL };
+        char* bad_row_ctrl[] = { exe, "--probe", "--side", "a", "--width", width, "--flip-control", "reg", NULL };
+        char* bad_report_flip[] = { exe, "--probe", "--side", "a", "--width", width, "--mode", "report", "--flip-row", "V32", "--flip-dir", "arg", NULL };
+        char* bad_noret[] = { exe, "--probe", "--side", "a", "--width", width, "--flip-row", "NamedVarV32", "--flip-dir", "ret", NULL };
+        char* bad_bare_dir[] = { exe, "--probe", "--side", "a", "--width", width, "--flip-dir", "arg", NULL };
+        char* const* const bad_avs[5] = {
+            bad_ctrl_row,
+            bad_row_ctrl,
+            bad_report_flip,
+            bad_noret,
+            bad_bare_dir,
+        };
+        static const char* const bad_names[5] = {
+            "controls_with_flip_row",
+            "row_with_flip_control",
+            "report_with_flip",
+            "NamedVarV32_flip_ret",
+            "bare_flip_dir",
+        };
+        for (uint32_t b = 0u; b < 5u && ok; b += 1u)
+        {
+            snprintf(log, sizeof(log), "%s/opt_wide_abi_probe_s%u_bad_%s.log", cfg->tmp_dir, set, bad_names[b]);
+            snprintf(label, sizeof(label), "%s invalid selector %s", config, bad_names[b]);
+            rc = wf_run_proc(bad_avs[b], cfg->tmp_dir, "/dev/null", log, log, NULL, 0u, 30u);
+            ok = rc == 2 && wf_file_has(log, "FAIL:");
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: wide_abi probe %s (rc=%d, expected 2 with FAIL:):\n", label, rc);
+                wf_print_file_tail(log, 1024u);
+            }
+            *probe_invalid += 1u;
+        }
+    }
+    return ok;
+}
+
 // src/samples/compiler/opt/exec/wide_abi.c: vectors wider than 16 bytes, and structs and unions that hold one, between compilers
-// that have an AVX target (#5849). Its two sides come from every two of clang, gcc, -O0's lowering and the optimizing
-// path, for x86-64-v3 and x86-64-v4. Where clang passes some of them in its own way, wavefront does what the psABI says, as gcc
-// does, and the pairs without clang pass those too (-DPSABI). A CPU without AVX-512 builds the x86-64-v4 programs and doesn't
-// run them.
+// that have an AVX target (#5849, #7194). Its two sides come from every two of clang, gcc, -O0's lowering and the optimizing
+// path, for x86-64-v3 (-DWIDE=32) and x86-64-v4 (-DWIDE=64). Both sides receive the same explicit width selector rather than
+// asking __AVX512F__. Where clang passes some of them in its own way, wavefront does what the psABI says, as gcc does, and the
+// pairs without clang pass those too (-DPSABI). SysV assembly probes in abi_main.c directly observe callee/caller argument and
+// result places alongside independent register/memory/malformed controls and flipped-expectation negative checks. A CPU without
+// AVX-512 builds and links all x86-64-v4 programs and executes none of them.
 static bool wf_opt_wide_abi(const WfGateCfg* cfg)
 {
     const struct
@@ -3238,38 +3628,70 @@ static bool wf_opt_wide_abi(const WfGateCfg* cfg)
         { "buster-opt -O0", cfg->wf_opt_cc_bin, "-O0" },
         { "buster-opt -O2", cfg->wf_opt_cc_bin, "-O2" },
     };
-    char log[PATH_MAX], src[2][PATH_MAX], main_o[PATH_MAX], obj[4][2][PATH_MAX];
+    const char* const cc_names[4] = {
+        cc[0].name,
+        cc[1].name,
+        cc[2].name,
+        cc[3].name,
+    };
+    char log[PATH_MAX];
+    char src[2][PATH_MAX];
+    char main_o[PATH_MAX];
+    char obj[4][2][PATH_MAX];
     snprintf(log, sizeof(log), "%s/opt_wide_abi.log", cfg->tmp_dir);
     snprintf(src[0], sizeof(src[0]), "%s/src/samples/compiler/opt/exec/wide_abi.c", cfg->repo);
     snprintf(src[1], sizeof(src[1]), "%s/src/samples/compiler/opt/exec/abi_main.c", cfg->repo);
     snprintf(main_o, sizeof(main_o), "%s/opt_wide_abi_main.o", cfg->tmp_dir);
-    char* cc_main[] = { (char*)cfg->clang_bin, "-c", src[1], "-o", main_o, NULL };
+    char* cc_main[] = {
+        (char*)cfg->clang_bin,
+        "-DWIDE_PROBE",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-c",
+        src[1],
+        "-o",
+        main_o,
+        NULL,
+    };
     char* gcc_version[] = { "gcc", "--version", NULL };
     const bool has_gcc = wf_run_proc(gcc_version, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
     const bool v4_runs = __builtin_cpu_supports("x86-64-v4") != 0;
     bool ok = wf_run_proc(cc_main, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: opt/exec/abi_main.c (-DWIDE_PROBE) doesn't compile:\n");
+        wf_print_file_tail(log, 2048u);
+    }
     uint32_t pairs = 0u;
+    uint32_t pairs_run = 0u;
     uint32_t gcc_pairs = 0u; // with -DPSABI, what clang does in another way, against gcc
+    uint32_t probe_runs = 0u;
+    uint32_t probe_flips = 0u;
+    uint32_t probe_invalid = 0u;
     for (uint32_t set = 0u; set < 4u && ok; set += 1u)
     {
         const bool psabi = (set & 1u) != 0u;
-        const bool runs = (set & 2u) == 0u || v4_runs;
-        char* const arch = (set & 2u) != 0u ? "-march=x86-64-v4" : "-march=x86-64-v3";
+        const bool is_v4 = (set & 2u) != 0u;
+        const bool runs = !is_v4 || v4_runs;
+        char* const arch = is_v4 ? "-march=x86-64-v4" : "-march=x86-64-v3";
+        char* const wide = is_v4 ? "-DWIDE=64" : "-DWIDE=32";
         bool use[4] = { !psabi, has_gcc, true, true };
         for (uint32_t i = 0u; i < 8u && ok; i += 1u)
         {
             const uint32_t c = i / 2u;
             const bool b = (i & 1u) != 0u;
-            snprintf(obj[c][b], sizeof(obj[c][b]), "%s/opt_wide_abi_%u%s.o", cfg->tmp_dir, c, b ? "b" : "a");
+            snprintf(obj[c][b], sizeof(obj[c][b]), "%s/opt_wide_abi_s%u_%u%s.o", cfg->tmp_dir, set, c, b ? "b" : "a");
             // What follows the object is for the optimizing path alone: it puts a vzeroupper where one belongs (#6125).
             char* av[] = {
-                (char*)cc[c].bin, (char*)cc[c].level, "-std=gnu17", "-w", arch, b ? "-DSIDE=b" : "-DSIDE=a", b ? "-DOTHER=a" : "-DOTHER=b",
-                psabi ? "-DPSABI" : "-DALL", "-c", src[0], "-o", obj[c][b], c == 3u ? "--opt-verify" : NULL, "-DCLEAN", NULL,
+                (char*)cc[c].bin, (char*)cc[c].level, "-std=gnu17", "-w", arch, wide, "-DWIDE_PROBE", b ? "-DSIDE=b" : "-DSIDE=a",
+                b ? "-DOTHER=a" : "-DOTHER=b", psabi ? "-DPSABI" : "-DALL", "-c", src[0], "-o", obj[c][b], c == 3u ? "--opt-verify" : NULL,
+                "-DCLEAN", NULL,
             };
             ok = !use[c] || wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0;
             if (!ok)
             {
-                fprintf(stderr, "[self] FAIL: opt/exec/wide_abi.c: %s %s can't compile side %s:\n", cc[c].name, arch, b ? "b" : "a");
+                fprintf(stderr, "[self] FAIL: opt/exec/wide_abi.c: %s %s %s can't compile side %s:\n", cc[c].name, arch, wide, b ? "b" : "a");
                 wf_print_file_tail(log, 2048u);
             }
         }
@@ -3280,25 +3702,32 @@ static bool wf_opt_wide_abi(const WfGateCfg* cfg)
             if (use[x] && use[y] && (x >= 2u || y >= 2u))
             {
                 char exe[PATH_MAX];
-                snprintf(exe, sizeof(exe), "%s/opt_wide_abi_%u_%u", cfg->tmp_dir, x, y);
+                snprintf(exe, sizeof(exe), "%s/opt_wide_abi_s%u_%u_%u", cfg->tmp_dir, set, x, y);
                 char* ld[] = { obj[x][0], obj[y][1], main_o, "-o", exe, NULL };
                 ok = wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) && (!runs || wf_opt_run_to(exe, cfg->tmp_dir, log) == 0);
                 pairs += 1u;
+                pairs_run += runs ? 1u : 0u;
                 gcc_pairs += psabi && (x == 1u || y == 1u) ? 1u : 0u;
                 if (!ok)
                 {
-                    fprintf(stderr, "[self] FAIL: opt/exec/wide_abi.c %s%s: side a from %s and side b from %s disagree:\n", arch, psabi ? " -DPSABI" : "",
-                            cc[x].name, cc[y].name);
+                    fprintf(stderr, "[self] FAIL: opt/exec/wide_abi.c %s %s%s: side a from %s and side b from %s disagree:\n", arch, wide,
+                            psabi ? " -DPSABI" : "", cc[x].name, cc[y].name);
                     wf_print_file_tail(log, 2048u);
                 }
             }
         }
+        if (ok && !psabi && runs)
+        {
+            ok = wf_opt_wide_abi_probes(cfg, set, is_v4, has_gcc, cc_names, &probe_runs, &probe_flips, &probe_invalid);
+        }
     }
     if (ok)
     {
-        printf("  [self] vectors wider than 16 bytes between compilers with AVX (#5849): opt/exec/wide_abi.c, %u pairings of clang, gcc and buster-opt -O0 "
-               "and -O2 for x86-64-v3 and x86-64-v4%s; what clang passes in its own way, %s%u pairings with gcc PASS\n",
-               pairs, v4_runs ? "" : " (its runs SKIPPED: this CPU has no AVX-512)", has_gcc ? "" : "NOT CHECKED against gcc, which isn't installed: ", gcc_pairs);
+        printf("  [self] vectors wider than 16 bytes between compilers with AVX (#5849, #7194): opt/exec/wide_abi.c, %u pairings (%u run) of clang, gcc "
+               "and buster-opt -O0 and -O2 for x86-64-v3 (-DWIDE=32) and x86-64-v4 (-DWIDE=64)%s; what clang passes in its own way, %s%u pairings with "
+               "gcc; SysV location probes: %u positive runs, %u flipped-expectation and %u invalid-selector refusals PASS\n",
+               pairs, pairs_run, v4_runs ? "" : " (x86-64-v4 runs SKIPPED: this CPU has no AVX-512)",
+               has_gcc ? "" : "NOT CHECKED against gcc, which isn't installed: ", gcc_pairs, probe_runs, probe_flips, probe_invalid);
     }
     return ok;
 }
