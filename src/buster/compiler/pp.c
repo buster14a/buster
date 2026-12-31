@@ -5751,10 +5751,6 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
     memset(&out, 0, sizeof(out));
     out.flags = inv->flags & BUSTER_WF_PP_SPACE;
     out.src_off = inv->src_off;
-    if (BUSTER_UNLIKELY(eng->hdr_rec_active))
-    {
-        wf_hdr_rec_abort_cold(eng);
-    }
 #if BUSTER_WF_CXX
     if (m->dyn_kind >= BUSTER_CXX_DYNAMIC_FILE_NAME)
     {
