@@ -65,6 +65,16 @@ static char uw_sized_buf[sizeof(_Unwind_Word) + _Alignof(_Unwind_Sword)];
 static const _Unwind_Word uw_static_u = ((_Unwind_Word)1u << 63) | (_Unwind_Word)0x1234u;
 static const _Unwind_Sword uw_static_s = -((_Unwind_Sword)1 << 62) - 5L;
 
+// The declaration in sizeof is bound by the statement-expression type walk.
+int uw_statement_modes(void)
+{
+    const int suffix = sizeof(({ typedef int T __attribute__((mode(unwind_word))); (T)0; }));
+    const int lead = sizeof(({ typedef int __attribute__((__mode__(__unwind_word__))) A, B; (B)0; }));
+    const int plain = sizeof(({ typedef int A __attribute__((mode(unwind_word))), B; (B)0; }));
+    const int first = sizeof(({ typedef int __attribute__((mode(unwind_word))) A, B; (A)0; }));
+    return suffix * 1000 + lead * 100 + plain * 10 + first;
+}
+
 int uw_marker(void)
 {
     return 7;

@@ -22333,6 +22333,8 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
     WfType base;
     const uint16_t saved_link = eng->decl_link_attrs;
     const uint8_t saved_vis = eng->decl_attr_vis;
+    const uint8_t saved_mode = eng->decl_attr_mode;
+    eng->decl_attr_mode = 0u;
     eng->decl_link_attrs = 0u;
     eng->decl_attr_vis = 0u;
     const uint32_t words = wf_read_specs(eng, &dp, end, WF_SPEC_IN_BLOCK, wf_walk_type(), &base);
@@ -22341,6 +22343,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
     const bool is_static = (words & WF_SPEC_STATIC) != 0u;
     const uint16_t lead_link = eng->decl_link_attrs;
     const uint8_t lead_vis = eng->decl_attr_vis;
+    const uint8_t lead_mode = eng->decl_attr_mode;
     if (words != 0u)
     {
         if (BUSTER_UNLIKELY((words & (WF_SPEC_FUNCTION | WF_SPEC_STORAGE | WF_SPEC_ALIGNAS)) != 0u))
@@ -22353,6 +22356,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
         {
             eng->decl_link_attrs = lead_link;
             eng->decl_attr_vis = lead_vis;
+            eng->decl_attr_mode = lead_mode;
             eng->decl_req_align = base_req;
             eng->decl_alignas = base_alignas;
             WfDeclItem item;
@@ -22364,6 +22368,10 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                 if (BUSTER_UNLIKELY(dp < end && kinds[dp] == WF_TOK_KW_ATTRIBUTE))
                 {
                     t = wf_read_type_attr_cold(eng, &dp, end, t);
+                }
+                if (BUSTER_UNLIKELY(is_typedef && eng->decl_attr_mode != 0u))
+                {
+                    t = wf_type_mode_cold(eng, t);
                 }
                 if (!is_typedef && !is_static && (is_extern || item.is_function || wf_ty_is_fn_type(t.word)))
                 {
@@ -22424,6 +22432,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
     }
     eng->decl_link_attrs = saved_link;
     eng->decl_attr_vis = saved_vis;
+    eng->decl_attr_mode = saved_mode;
     eng->decl_req_align = saved_req;
     eng->decl_alignas = saved_alignas;
     eng->decl_has_alignas = saved_has_alignas;
