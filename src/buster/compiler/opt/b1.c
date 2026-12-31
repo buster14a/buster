@@ -2574,7 +2574,7 @@ static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfType
         mc->eng->undo_at[mc->eng->undo_count - 1u] = fc->decl_at + 1u;
         const bool has_var = var_id != UINT32_MAX;
         const bool has_sym = sym_id != UINT32_MAX;
-        uint32_t fl = ((uint32_t)flags & (BUSTER_WF_B1_LOC_VLA | BUSTER_WF_B1_LOC_STATIC | BUSTER_WF_B1_LOC_TYPEDEF)) |
+        uint32_t fl = ((uint32_t)flags & (BUSTER_WF_B1_LOC_VLA | BUSTER_WF_B1_LOC_STATIC | BUSTER_WF_B1_LOC_TYPEDEF | BUSTER_WF_B1_LOC_AUTO_SELF)) |
                       BUSTER_WF_B1_LOC_DIRTY | (has_var ? BUSTER_WF_B1_LOC_HAS_VAR : 0u) |
                       (has_sym ? BUSTER_WF_B1_LOC_HAS_SYM : 0u);
         if (BUSTER_UNLIKELY(wf_b1_type_mfl(fc->eng, wf_type_make(wf_ty, code)) != 0u))

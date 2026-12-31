@@ -1585,6 +1585,108 @@ static bool wf_opt_test_type_work(const char* text, size_t length, const WfEngin
     return strlen(text) == length && wf_opt_test_compile_mem(text, &cfg, 0u);
 }
 
+// ---------------------------------------------------------------------------
+// Test 17: C23 `auto` file-scope Opt-1 metadata & cross-mode isolation (#6763)
+// ---------------------------------------------------------------------------
+static bool test_opt1_c23_auto(void)
+{
+    bool ok = false;
+    wf_engine_destroy(&t_eng);
+    memset(&t_eng, 0, sizeof(t_eng));
+    memset(&t_opt, 0, sizeof(t_opt));
+    WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+        wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+    {
+        t_eng.batch_mode = true;
+        t_eng.pp_c_std = WF_C_STD_23;
+        t_eng.pp_strict_ansi = true;
+        static const char src[] =
+            "static const int g_ci = 5;\n"
+            "static volatile int g_vi = 7;\n"
+            "static volatile int g_vmat[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+            "static volatile int *g_vptr = &g_vi;\n"
+            "static int g_plain = 42;\n"
+            "static long long g_llv = 9LL;\n"
+            "static unsigned long long g_ullv = 11ULL;\n"
+            "static signed char g_scv = -1;\n"
+            "static void void_target(int *out) { *out += 7; }\n"
+            "static void (*volatile g_vvfn)(int *) = void_target;\n"
+            "struct __attribute__((may_alias)) AutoMS { int v; };\n"
+            "static struct AutoMS g_ms = { 1 };\n"
+            "auto g_l = 3L;\n"
+            "const auto g_ll = 9LL;\n"
+            "volatile auto g_sc = (signed char)-1;\n"
+            "auto (g_cp) = &g_ci;\n"
+            "auto g_vp = &g_vi;\n"
+            "auto g_vfn = void_target;\n"
+            "auto g_vfn_pp = &g_vfn;\n"
+            "auto (g_vvfn_pp) = &g_vvfn;\n"
+            "auto g_vmatp = g_vmat;\n"
+            "auto g_vpp = &g_vptr;\n"
+            "_Atomic auto g_ap = &g_plain;\n"
+            "auto g_llp = &g_llv;\n"
+            "auto g_ullp = &g_ullv;\n"
+            "auto g_scp = &g_scv;\n"
+            "auto g_msp = &g_ms;\n"
+            "auto g_msv = (struct AutoMS){ 1 };\n"
+            "_Static_assert(_Generic(&g_l, long *: 1, default: 0), \"g_l\");\n"
+            "_Static_assert(_Generic(&g_ll, const long long *: 1, default: 0), \"g_ll\");\n"
+            "_Static_assert(_Generic(&g_sc, volatile signed char *: 1, default: 0), \"g_sc\");\n"
+            "_Static_assert(_Generic(&g_cp, const int **: 1, default: 0), \"g_cp\");\n"
+            "_Static_assert(_Generic(&g_vp, volatile int **: 1, default: 0), \"g_vp\");\n"
+            "_Static_assert(_Generic(&g_vfn, void (**)(int *): 1, default: 0), \"g_vfn\");\n"
+            "_Static_assert(_Generic(&g_vfn_pp, void (***)(int *): 1, default: 0), \"g_vfn_pp\");\n"
+            "_Static_assert(_Generic(&g_vvfn_pp, void (*volatile **)(int *): 1, default: 0), \"g_vvfn_pp\");\n"
+            "_Static_assert(_Generic(&g_vmatp, volatile int (**)[3]: 1, default: 0), \"g_vmatp\");\n"
+            "_Static_assert(_Generic(&g_vpp, volatile int ***: 1, default: 0), \"g_vpp\");\n"
+            "_Static_assert(_Generic(&g_ap, _Atomic(int *) *: 1, default: 0), \"g_ap\");\n"
+            "_Static_assert(_Generic(&g_llp, long long **: 1, default: 0), \"g_llp\");\n"
+            "_Static_assert(_Generic(&g_ullp, unsigned long long **: 1, default: 0), \"g_ullp\");\n"
+            "_Static_assert(_Generic(&g_scp, signed char **: 1, default: 0), \"g_scp\");\n"
+            "_Static_assert(_Generic(&g_msp, struct AutoMS **: 1, default: 0), \"g_msp\");\n"
+            "_Static_assert(_Generic(&g_msv, struct AutoMS *: 1, default: 0), \"g_msv\");\n"
+            "auto g_unused_pending = 77L;\n"
+            "int f(void) { auto v = 3L; return (int)(g_l + g_ll + g_sc + *g_cp + *g_vp + v); }\n";
+        const size_t len = sizeof(src) - 1u;
+        // File-scope types now live in the shared bindings. Check the captured unit and an unreferenced
+        // declaration as well as the pointer and qualifier assertions above.
+        const bool compiled = wf_load_source_buf_into_slab(&t_eng, "opt_test.c", (const uint8_t*)src, (uint64_t)len) &&
+                              wf_compile_memory(&t_eng, false);
+        const uint32_t unused = wf_opt_test_find_ident(&t_eng, "g_unused_pending");
+        const bool meta_ok = compiled && wf_opt_test_find_fn(&t_eng, "f") != NULL && unused != 0u &&
+                             wf_type_byte_size(&t_eng, wf_val_type(t_eng.binds[unused])) == sizeof(long) &&
+                             t_eng.auto_infer_depth == 0u;
+        if (!meta_ok)
+        {
+            fprintf(stderr, "FAIL [opt1_c23_auto]: file-scope inference (%s)\n", t_eng.fail_reason != NULL ? t_eng.fail_reason : "capture");
+        }
+        wf_engine_reset_warm(&t_eng);
+        t_eng.pp_c_std = WF_C_STD_17;
+        t_eng.pp_strict_ansi = true;
+        static const char c17_src[] = "int f(void) { auto v = 3L; return (int)v; }\n";
+        const bool c17_loaded = t_eng.auto_infer_depth == 0u &&
+                                wf_load_source_buf_into_slab(&t_eng, "opt_c17.c", (const uint8_t*)c17_src, (uint64_t)(sizeof(c17_src) - 1u));
+        const bool c17_rejected = c17_loaded && !wf_compile_memory(&t_eng, false);
+        wf_engine_reset_warm(&t_eng);
+        t_eng.pp_c_std = WF_C_STD_23;
+        t_eng.pp_strict_ansi = true;
+        const bool c23_loaded = wf_load_source_buf_into_slab(&t_eng, "opt_c23.c", (const uint8_t*)c17_src, (uint64_t)(sizeof(c17_src) - 1u));
+        const bool c23_ok = c23_loaded && wf_compile_memory(&t_eng, false) && t_eng.auto_infer_depth == 0u;
+        ok = meta_ok && c17_rejected && c23_ok;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL [opt1_c23_auto]: metadata=%d c17_rejected=%d c23_ok=%d\n",
+                    (int)meta_ok, (int)c17_rejected, (int)c23_ok);
+        }
+        else
+        {
+            printf("  [opt1_c23_auto] PASS (shared file-scope auto types + C23/C17 warm-reset isolation)\n");
+        }
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -1600,11 +1702,12 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
+    ok = test_opt1_c23_auto() && ok;
     ok = wf_test_type_work(wf_opt_test_type_work) && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 12 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 13 TEST GROUPS PASS ===\n");
     }
     else
     {
