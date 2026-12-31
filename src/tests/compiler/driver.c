@@ -1725,16 +1725,21 @@ static bool wf_test_rela_tails(void)
     bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
     if (ok)
     {
-        eng.sym_count = 3u;
+        eng.sym_count = 33u;
         eng.sym_remap[0] = 0u;
         eng.sym_remap[1] = 17u;
         eng.sym_remap[2] = 9u;
         for (uint32_t i = 0u; i < 32u; i += 1u)
         {
+            const bool upper = (i & 8u) != 0u;
+            if (upper)
+            {
+                eng.sym_remap[i + 1u] = 100u + i;
+            }
             in[i] = (WfObjReloc){
                 .offset = UINT32_MAX - 4u * i,
-                .sym_idx = indices[i % 4u],
-                .addend = addends[i % 4u],
+                .sym_idx = upper ? i + 1u : i % 4u == 3u ? eng.sym_count : indices[i % 4u],
+                .addend = upper ? (i % 2u == 0u ? -(int32_t)i : (int32_t)i) : addends[i % 4u],
                 .type = i % 2u == 0u ? R_X86_64_PC32 : R_X86_64_64,
             };
         }
@@ -1747,11 +1752,53 @@ static bool wf_test_rela_tails(void)
             for (uint32_t i = 0u; ok && i < n; i += 1u)
             {
                 ok = out[i].r_offset == in[i].offset && out[i].r_addend == in[i].addend &&
-                     out[i].r_info == ELF64_R_INFO(symbols[i % 4u], in[i].type);
+                     out[i].r_info == ELF64_R_INFO((i & 8u) != 0u ? 100u + i : symbols[i % 4u], in[i].type);
             }
             if (!ok)
             {
                 fprintf(stderr, "ELF relocation prefix of %u records failed\n", n);
+            }
+        }
+        // Cross the 128-input drain with both kept and folded records. The last two local patches
+        // target the same word so the later one must win even across the drain.
+        eng.sym_count = 3u;
+        eng.syms[1] = (WfObjSym){ .value = 256u, .shndx = BUSTER_WF_SH_TEXT, .bind = STB_LOCAL };
+        eng.syms[2] = (WfObjSym){ .value = 48u, .shndx = BUSTER_WF_SH_TEXT, .bind = STB_GLOBAL };
+        eng.text_used = 129u * 4u;
+        for (uint32_t count = 127u; ok && count <= 129u; count += 1u)
+        {
+            uint32_t expected[130];
+            WfObjReloc kept[130];
+            memset(expected, 0xa5, sizeof(expected));
+            memset(eng.text, 0xa5, sizeof(expected));
+            uint32_t n = 0u;
+            for (uint32_t i = 0u; i < count; i += 1u)
+            {
+                const uint32_t index = i == 128u ? 127u : i;
+                const bool local = i % 3u != 0u;
+                const WfObjReloc reloc = {
+                    .offset = 4u * index, .sym_idx = local ? 1u : 2u, .addend = (int32_t)i - 4,
+                    .type = i % 2u == 0u ? R_X86_64_PC32 : R_X86_64_PLT32,
+                };
+                eng.relocs[i] = reloc;
+                if (local)
+                {
+                    expected[index] = 256u + (uint32_t)reloc.addend - reloc.offset;
+                }
+                else
+                {
+                    kept[n++] = reloc;
+                }
+            }
+            const WfObjReloc guard = { .sym_idx = UINT32_MAX, .offset = UINT32_MAX };
+            eng.relocs[count] = guard;
+            eng.reloc_count = count;
+            wf_fold_local_text_relocs(&eng);
+            ok = eng.reloc_count == n && memcmp(eng.relocs, kept, n * sizeof(*kept)) == 0 &&
+                 memcmp(eng.relocs + count, &guard, sizeof(guard)) == 0 && memcmp(eng.text, expected, sizeof(expected)) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "ELF relocation drain at %u records failed\n", count);
             }
         }
         wf_engine_destroy(&eng);
