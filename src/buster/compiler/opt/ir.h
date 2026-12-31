@@ -812,6 +812,9 @@ _Static_assert(sizeof(WfOptInstAux) == 16u, "WfOptInstAux cold row must be 16 by
 // WfOptInstAux.meta of CALL and CALL_IND: the callee is variadic, or has no prototype that says it is not, so System V
 // x86-64 wants the number of vector registers used in al.
 #define BUSTER_WF_IR_CALL_MAYBE_VARIADIC UINT32_C(1)
+// WfOptInstAux.meta of CALL: emitted directly for a known side-effect-free compiler math builtin
+// (__builtin_floor, __builtin_ceil), independently of whether its library symbol is declared in C scope.
+#define BUSTER_WF_IR_CALL_KNOWN_PURE UINT32_C(2)
 
 // System V leaves the upper bits of an argument narrower than 32 bits open, but clang's callees and callers read 32 bits of
 // it, extended as its C type is. Bit 8 + k of a call's meta says that the k-th narrow argument extends with its sign (at

@@ -117,6 +117,17 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
             }
         }
     }
+    for (uint32_t decl = 0u; ok && decl < 2u; decl += 1u)
+    {
+        for (uint32_t mode = 0u; ok && mode < 2u; mode += 1u)
+        {
+            char* cmd[] = { opt, "-O0", target, "--opt-verify", decl == 0u ? "-DBUSTER_DECL=0" : "-DBUSTER_DECL=1",
+                            "-c", BUSTER_SPMD_DIR "builtin_math.c", "-o", obj, mode == 0u ? NULL : "-fno-inline", NULL };
+            ok = wf_spmd_run(cfg, cmd, log, false, NULL) && wf_spmd_native(cfg, obj, NULL, NULL, log);
+            cmd[1] = "-O2";
+            ok = ok && wf_spmd_run(cfg, cmd, other, false, NULL) && wf_spmd_native(cfg, obj, NULL, NULL, log);
+        }
+    }
     for (uint32_t i = 0u; ok && i < BUSTER_WF_FX_COUNT(levels); i += 1u)
     {
         char* cmd[] = { opt, levels[i], target, "--opt-verify", "--opt-report", "-ffp-contract=off", "--spmd-lanes=8",

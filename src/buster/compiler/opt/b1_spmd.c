@@ -219,15 +219,18 @@ static void wf_spmd_rows(const WfB1ModuleCtx* mc, const WfSpmdLoop* loop, uint32
         }
         else if (ins.op == WF_IR_OP_CALL)
         {
-            // A function designator such as (*f) can still become a
-            // direct call. Require the actual destination to be checked.
-            const WfOptSymbol* const sym = &mc->mod->syms[ssa->draft_aux[i].alias_id];
-            const uint8_t* const text = (const uint8_t*)mc->mod->str_pool + sym->name_off;
-            const uint32_t id = wf_pp_intern_raw(eng, text, sym->name_len);
-            const uint32_t raw = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
-            if ((raw == 0u || eng->opt->store.fns[raw - 1u].spmd_calls != WF_SPMD_CHECKED) && !wf_spmd_known_call(mc, id))
+            if ((ssa->draft_aux[i].meta & BUSTER_WF_IR_CALL_KNOWN_PURE) == 0u)
             {
-                wf_spmd_error(eng, loop, id, "unchecked call outside _Ordered");
+                // A function designator such as (*f) can still become a
+                // direct call. Require the actual destination to be checked.
+                const WfOptSymbol* const sym = &mc->mod->syms[ssa->draft_aux[i].alias_id];
+                const uint8_t* const text = (const uint8_t*)mc->mod->str_pool + sym->name_off;
+                const uint32_t id = wf_pp_intern_raw(eng, text, sym->name_len);
+                const uint32_t raw = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
+                if ((raw == 0u || eng->opt->store.fns[raw - 1u].spmd_calls != WF_SPMD_CHECKED) && !wf_spmd_known_call(mc, id))
+                {
+                    wf_spmd_error(eng, loop, id, "unchecked call outside _Ordered");
+                }
             }
         }
         else if (ins.op == WF_IR_OP_SYSCALL)

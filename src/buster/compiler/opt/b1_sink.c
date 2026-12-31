@@ -2081,6 +2081,10 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
                 }
                 const WfB1Val arg = wf_b1_make_rval(wf_b1_materialize_as(fc, args[0], wf_ty_float(true)), wf_ty_float(true), 0u);
                 out = wf_b1_emit_call(fc, cal, &arg, 1u);
+                if (wf_b1_ok(fc) && wf_b1_v_kind(out) == WF_B1_V_SSA)
+                {
+                    fc->ssa->draft_aux[wf_b1_v_id(out)].meta |= BUSTER_WF_IR_CALL_KNOWN_PURE;
+                }
             }
             else if (k >= WF_TOK_KW_ATOMIC_LOAD_N && k <= WF_TOK_KW_ATOMIC_FETCH_XOR)
             {
