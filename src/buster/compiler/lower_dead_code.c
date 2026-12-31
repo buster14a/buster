@@ -115,6 +115,7 @@ static inline void wf_clear_section(uint8_t* bytes, uint32_t from, uint32_t to)
 BUSTER_WF_COLD_END_OZ
 static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
 {
+    eng->cur_fn_name_sym = eng->cur_fn_name_sym < m->sym_count ? eng->cur_fn_name_sym : 0u; // the function's `__func__`
     wf_rodata_rewind(eng, m->rodata_used);
     wf_clear_section(eng->data_sec, m->data_used, eng->data_used);
     wf_clear_section(eng->tdata, m->tdata_used, eng->tdata_used);
@@ -165,7 +166,6 @@ static void wf_obj_rewind(WfEngine* eng, const WfObjMark* m)
     eng->init_other.used = m->other_used;
     eng->init_other.reloc_count = m->other_reloc_count;
     eng->init_other.reloc_max_off = m->other_reloc_max_off;
-    eng->cur_fn_name_sym = eng->cur_fn_name_sym < m->sym_count ? eng->cur_fn_name_sym : 0u; // the function's `__func__`
     eng->sym_count = m->sym_count;
     eng->local_sym_count = m->local_sym_count;
     eng->tls_reloc_count = m->tls_reloc_count;
