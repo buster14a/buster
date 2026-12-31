@@ -39789,6 +39789,24 @@ static void wf_names_move_cold(WfEngine* eng, uint32_t* pos_io, uint32_t clock)
     *pos_io = pos;
 }
 
+// Fills WfEngine.late_least, for the held-back bodies that are read next.
+BUSTER_WF_COLD
+static void wf_least_late_ids_cold(WfEngine* eng)
+{
+    const uint32_t count = eng->late_name_count;
+    const uint32_t* const ids = eng->late_ids;
+    const __m512i none = _mm512_set1_epi32(-1);
+    for (uint32_t from = 0u; from < count; from += 64u)
+    {
+        __m512i least = none;
+        for (uint32_t row = from; row < count && row < from + 64u; row += 16u)
+        {
+            least = _mm512_mask_min_epu32(least, wf_first_rows(count - row), least, _mm512_loadu_si512((const void*)(ids + row)));
+        }
+        eng->late_least[from / 64u] = _mm512_reduce_min_epu32(least);
+    }
+}
+
 // The names that the file declares behind held-back function HELD, whose identifiers go up to LAST_NAME, are hidden while its body is read: those of them that can stand in it. ROW_IO is
 // the first name behind the body that was read last, and becomes the first one behind this. They are few, where all names behind a body can be thousands. Lists their rows in
 // WfEngine.late_hidden, and returns how many they are.
@@ -39810,18 +39828,19 @@ static uint32_t wf_hide_names_behind_cold(WfEngine* eng, uint32_t* row_io, uint3
     }
     *row_io = row;
     const __m512i last = _mm512_set1_epi32((int)last_name);
-    for (uint32_t from = row; from < count; from += 64u)
+    const uint32_t blocks = (count + 63u) / 64u;
+    for (uint32_t first = row / 64u; first < blocks; first += 16u)
     {
-        const __m512i a = _mm512_loadu_si512((const void*)(ids + from));
-        const __m512i b = _mm512_loadu_si512((const void*)(ids + from + 16u));
-        const __m512i c = _mm512_loadu_si512((const void*)(ids + from + 32u));
-        const __m512i d = _mm512_loadu_si512((const void*)(ids + from + 48u));
-        const __m512i least = _mm512_min_epu32(_mm512_min_epu32(a, b), _mm512_min_epu32(c, d));
-        if (BUSTER_UNLIKELY(_mm512_cmple_epu32_mask(least, last) != 0u))
+        const __mmask16 has = _mm512_mask_cmple_epu32_mask(wf_first_rows(blocks - first), _mm512_loadu_si512((const void*)(eng->late_least + first)), last);
+        for (uint32_t some = has; some != 0u; some &= some - 1u)
         {
-            const uint64_t low = _mm512_kunpackw(_mm512_cmple_epu32_mask(b, last), _mm512_cmple_epu32_mask(a, last));
-            const uint64_t high = _mm512_kunpackw(_mm512_cmple_epu32_mask(d, last), _mm512_cmple_epu32_mask(c, last));
-            for (uint64_t left = _bzhi_u64(high << 32 | low, count - from < 64u ? count - from : 64u); left != 0u; left &= left - 1u)
+            const uint32_t from = (first + (uint32_t)__builtin_ctz(some)) * 64u;
+            const uint64_t a = _mm512_cmple_epu32_mask(_mm512_loadu_si512((const void*)(ids + from)), last);
+            const uint64_t b = _mm512_cmple_epu32_mask(_mm512_loadu_si512((const void*)(ids + from + 16u)), last);
+            const uint64_t c = _mm512_cmple_epu32_mask(_mm512_loadu_si512((const void*)(ids + from + 32u)), last);
+            const uint64_t d = _mm512_cmple_epu32_mask(_mm512_loadu_si512((const void*)(ids + from + 48u)), last);
+            const uint64_t rows = ~UINT64_C(0) << (row > from ? row - from : 0u) & _bzhi_u64(~UINT64_C(0), count - from < 64u ? count - from : 64u);
+            for (uint64_t left = (d << 48 | c << 32 | b << 16 | a) & rows; left != 0u; left &= left - 1u)
             {
                 const uint32_t at = from + (uint32_t)__builtin_ctzll(left);
                 const uint32_t id = ids[at];
@@ -40413,6 +40432,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
 #endif
         uint32_t names_pos = eng->redeclared_count;
         uint32_t late_row = 0u; // of late_names, the first one behind the body that was read last
+        wf_least_late_ids_cold(eng);
         uint32_t* const names_cur = names_change ? &names_pos : NULL;
         // For large deferred pools (e.g. 5,050+ `<immintrin.h>` + static fns), index the names (WfKeptIndex) inside the dead,
         // pre-populated tile->buf1_data buffer (no page faults of its own) and walk only ready bitset words in exact pass order (#6506).

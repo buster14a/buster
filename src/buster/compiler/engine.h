@@ -4251,6 +4251,7 @@ struct WfEngine
     WfLateName* late_names; // in the file's order
     uint32_t* late_ids;     // whose names they are
     uint32_t* late_hidden;  // the rows that the body being read hides
+    uint32_t* late_least;   // of each 64 of late_ids, the least, while the held-back bodies are read. It has a byte for each row.
     uint32_t late_name_count;
     uint32_t late_name_cap;
     uint32_t late_name_moves; // how often rows have got other places, or the names of a unit began

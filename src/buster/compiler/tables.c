@@ -178,6 +178,7 @@ typedef enum WfPlan
     X(LATE_NAME, late_names, sizeof(WfLateName), DENSE, 6)                       \
     X(LATE_NAME, late_ids, sizeof(uint32_t), DENSE, 6)                           \
     X(LATE_NAME, late_hidden, sizeof(uint32_t), DENSE, 6)                        \
+    X(LATE_NAME, late_least, sizeof(uint8_t), DENSE, 6)                          \
     X(STRUCT, structs, sizeof(WfStructInfo), DENSE, 6)                           \
     X(F64, f64_pool, sizeof(uint64_t), DENSE, 6)                                 \
     X(F64, f64_src, sizeof(uint64_t), DENSE, 6)                                  \
@@ -447,6 +448,7 @@ enum
     X(LATE_NAME, late_names)         \
     X(LATE_NAME, late_ids)           \
     X(LATE_NAME, late_hidden)        \
+    X(LATE_NAME, late_least)         \
     X(FN_SIG, fn_sigs)               \
     X(LAZY_PROTO, lazy_protos)       \
     X(INL_DEF, inl_defs)             \
