@@ -481,9 +481,15 @@ static WfB1Val wf_sink_answered_builtin(WfB1SinkCtx* sink, WfNamedBuiltin which,
     else if (wf_choose_split_cold(eng, lparen, rparen, &s, &e, &other_s, &other_e))
     {
         // What the other operand declares is in scope behind it.
-        wf_declare_operand(eng, other_s, other_s < s ? other_e : other_s);
+        if (other_s < s)
+        {
+            wf_type_operand(eng, other_s, other_e);
+        }
         out = wf_sink_eval_part(sink, s, e);
-        wf_declare_operand(eng, other_s, other_s > s ? other_e : other_s);
+        if (other_s > s)
+        {
+            wf_type_operand(eng, other_s, other_e);
+        }
     }
     return out;
 }
@@ -620,7 +626,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 wf_b1_emit_x86_sys(fc, WF_X86_PREFETCHNTA + (uint32_t)(locality & 3), words[0]);
             }
             break;
-            case WF_BUILTIN_ASSUME: wf_declare_operand(eng, lparen + 1u, behind); break;
+            case WF_BUILTIN_ASSUME: wf_type_operand(eng, lparen + 1u, behind - 1u); break;
             case WF_BUILTIN_CONSTANT_P:
             case WF_BUILTIN_TYPES_COMPATIBLE_P:
             case WF_BUILTIN_CHOOSE_EXPR: break; // wf_sink_answered_builtin has them
@@ -7784,6 +7790,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         bool any_agg_param = false;
         const uint32_t np = nparams > BUSTER_WF_MAX_PARAMS ? BUSTER_WF_MAX_PARAMS : nparams;
         const bool old_style = (fn->flags & BUSTER_WF_OPT_FN_OLD_STYLE) != 0u;
+        eng->fn_ret_type = fc.ret_wf_ty; // for what isn't evaluated (wf_type_return_cold)
         wf_check_half_float(eng, fc.ret_wf_ty);
         (void)wf_b1_refuse_type(&fc, fc.ret_wf_ty);
         if (BUSTER_UNLIKELY((fc.ret_wf_ty & BUSTER_WF_TY_STRUCT) != 0u))

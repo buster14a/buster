@@ -836,7 +836,7 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
         else if (wf_checks_on(eng))
         {
             // A definition's or a call's (C17 6.5.2.2p1 and p4, 6.7.6.3p4, 6.9.1p3). A declaration may name one.
-            wf_fail_cold(eng, "a function takes or returns an incomplete type");
+            wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_CALL);
         }
     }
     return result;
@@ -9140,7 +9140,14 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static int32_t wf_builtin_answer_cold(WfEngine* eng, WfNamedBuiltin which, uint32_t lparen, uint32_t rparen)
 {
     const WfConst c = wf_const_expr_cold(eng, lparen - 1u, rparen + 1u);
-    wf_declare_operand(eng, lparen + 1u, rparen);
+    if (which == WF_BUILTIN_CONSTANT_P)
+    {
+        wf_type_operand(eng, lparen + 1u, rparen);
+    }
+    else
+    {
+        wf_declare_operand(eng, lparen + 1u, rparen);
+    }
     if (BUSTER_UNLIKELY(which == WF_BUILTIN_TYPES_COMPATIBLE_P && !wf_const_is_integer(&c)) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, "__builtin_types_compatible_p takes two type names");
@@ -9319,7 +9326,7 @@ static bool wf_eval_named_builtin_cold(
             }
         }
         break;
-        case WF_BUILTIN_ASSUME: wf_declare_operand(eng, lparen + 1u, rparen); break; // its argument isn't evaluated
+        case WF_BUILTIN_ASSUME: wf_type_operand(eng, lparen + 1u, rparen); break; // its argument isn't evaluated
         case WF_BUILTIN_CONSTANT_P:
         case WF_BUILTIN_TYPES_COMPATIBLE_P:
             *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), wf_builtin_answer_cold(eng, which, lparen, rparen));
@@ -9333,12 +9340,12 @@ static bool wf_eval_named_builtin_cold(
             const bool picked = wf_choose_split_cold(eng, lparen, rparen, &s, &e, &other_s, &other_e);
             if (picked && other_s < s)
             {
-                wf_declare_unread_cold(eng, other_s, other_e, wf_walk_type());
+                wf_type_operand(eng, other_s, other_e);
             }
             *out_val = picked ? wf_lower_expr_complex(eng, s, e, dst_reg, outer_live) : wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
             if (picked && other_s > s)
             {
-                wf_declare_unread_cold(eng, other_s, other_e, wf_walk_type());
+                wf_type_operand(eng, other_s, other_e);
             }
         }
         break;

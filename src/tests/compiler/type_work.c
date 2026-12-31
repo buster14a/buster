@@ -85,6 +85,10 @@ static bool wf_type_work_levels(char* text, WfTypeWorkCompile compile, const cha
         { "overloaded calls", "(int)sizeof(ov(", "))", BUSTER_WF_BESIDE, true, false },
         { "overloaded calls in parentheses", "(int)sizeof((ov)(", "))", BUSTER_WF_BESIDE, false, false },
         { "overloaded calls that run", "ov(", ")", BUSTER_WF_BESIDE, true, false },
+        { "lists that nobody reads", "(int)sizeof((int[]){ 1, (int)(", ") })", BUSTER_WF_BESIDE, false, false },
+        { "statements that nobody reads", "(int)sizeof(({ if (1) { int k = (int)(", "); (void)k; } 1; }))", BUSTER_WF_BESIDE, true, false },
+        { "values without a place", "(int)sizeof((int[1]){ 1, (int)(", ") })", BUSTER_WF_BESIDE, true, false },
+        { "what __builtin_choose_expr leaves out", "(int)sizeof(__builtin_choose_expr(1, 2, (int)(", ")))", BUSTER_WF_BESIDE, false, false },
     };
     static const uint32_t besides[] = { 0u, 1u, 7u, 70u };
     bool ok = true;
@@ -392,12 +396,67 @@ static bool wf_type_work_scopes(char* text, WfTypeWorkCompile compile)
     return ok;
 }
 
+// Statements inside one another, with and without braces, in an operand that isn't evaluated: none is looked at twice for the end of the one around it, so
+// twice the levels take twice as many steps.
+static bool wf_type_work_statements(char* text, WfTypeWorkCompile compile)
+{
+    static const struct
+    {
+        const char* name;
+        const char* open;
+        const char* close;
+    } cases[] = {
+        { "while", "while (a) ", "" },
+        { "for", "for (int i = 0; i < a; i++) ", "" },
+        { "switch", "switch (a) case 1: ", "" },
+        { "if", "if (a) ", "" },
+        { "if with an else each", "if (a) ", " else a = 2;" },
+        { "else if", "if (a) a = 1; else ", "" },
+        { "do", "do ", " while (a);" },
+        { "blocks", "{ int b = a; ", " }" },
+        { "if and blocks", "if (a) { ", " }" },
+        { "while and if", "while (a) if (a) ; else ", "" },
+        { "do and while", "do while (a) ", " while (a);" },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        uint32_t steps[2] = { 0u, 0u };
+        bool right = true;
+        for (uint32_t k = 0u; k < 2u && right; k += 1u)
+        {
+            const WfEngine* eng = NULL;
+            const uint32_t levels = 100u << k; // half of what brace_depth holds
+            size_t at = 0u;
+            right = wf_type_work_put(text, &at, "int f(int a) { return sizeof(({ ");
+            for (uint32_t n = 0u; n < levels; n += 1u)
+            {
+                right = right && wf_type_work_put(text, &at, cases[i].open);
+            }
+            right = right && wf_type_work_put(text, &at, "a = 1;");
+            for (uint32_t n = 0u; n < levels; n += 1u)
+            {
+                right = right && wf_type_work_put(text, &at, cases[i].close);
+            }
+            right = right && wf_type_work_put(text, &at, " 1; })); }\n") && compile(text, at, &eng);
+            steps[k] = eng != NULL ? eng->jumps.stmt_steps : 0u;
+        }
+        if (!right || steps[0] < 100u || steps[1] > 2u * steps[0] + 16u)
+        {
+            fprintf(stderr, "FAIL: %s inside itself where nobody evaluates it: %s, %u steps for 100 levels and %u for 200\n", cases[i].name, right ? "compiled" : "refused", steps[0], steps[1]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 static bool wf_test_type_work(WfTypeWorkCompile compile)
 {
     char* const text = (char*)malloc(BUSTER_WF_TYPE_WORK_TEXT);
     const bool ok = text != NULL && wf_type_work_levels(text, compile, "3", false) && wf_type_work_levels(text, compile, "nowhere", true) &&
                     wf_type_work_calls(text, compile) && wf_type_work_wide(text, compile) && wf_type_work_reasons(text, compile) && wf_type_work_places(text, compile) &&
-                    wf_type_work_definitions(text, compile) && wf_type_work_scopes(text, compile);
+                    wf_type_work_definitions(text, compile) && wf_type_work_scopes(text, compile) &&
+                    wf_type_work_statements(text, compile);
     free(text);
     if (ok)
     {

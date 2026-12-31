@@ -8074,6 +8074,10 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     else
                     {
+                        if (BUSTER_UNLIKELY(wf_ty_is_incomplete(fc->eng, pty)))
+                        {
+                            wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_CALL);
+                        }
                         aid = wf_b1_materialize_rval(fc, av);
                         passed_ty = wf_ty_is_vector(fc->eng, pty) ? pty : passed_ty;
                     }
