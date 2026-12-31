@@ -4912,9 +4912,18 @@ static bool b1_run_in_place_globals(void)
                      wf_b1_mod_ctx_init(&mc, &b1_eng, &in_place_mod, &ssa) && wf_b1_import_symbols(&mc);
                 if (ok)
                 {
+                    // A .tdata relocation can refer to anonymous .data even if .data has no relocations itself.
+                    uint32_t anon = BUSTER_WF_IR_SYM_NONE;
+                    const uint32_t count = in_place_mod.sym_count;
+                    ok = wf_b1_snapshot_anon(&in_place_mod, &anon, NULL, 8u) == BUSTER_WF_IR_SYM_NONE &&
+                         anon == BUSTER_WF_IR_SYM_NONE && in_place_mod.sym_count == count;
+                    if (!ok)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: published anonymous data without its bytes\n");
+                    }
                     in_place_mod.data_cap = in_place_mod.data_used;
                     in_place_mod.arena.cap = in_place_mod.arena.used;
-                    ok = !wf_b1_snapshot_relocs(&mc) && in_place_mod.reloc_count == 0u;
+                    ok = ok && !wf_b1_snapshot_relocs(&mc) && in_place_mod.reloc_count == 0u;
                 }
                 if (!ok)
                 {

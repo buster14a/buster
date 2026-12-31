@@ -2226,7 +2226,8 @@ static bool wf_b1_import_symbols(WfB1ModuleCtx* mc)
 // In standalone IR either end of a relocation can be in anonymous .data. Both use the same section symbol.
 static uint32_t wf_b1_snapshot_anon(WfOptModule* mod, uint32_t* sym, const uint8_t* bytes, uint32_t size)
 {
-    if (*sym == BUSTER_WF_IR_SYM_NONE)
+    // A null initializer would reserve space without copying the target of a .tdata relocation.
+    if (*sym == BUSTER_WF_IR_SYM_NONE && bytes != NULL)
     {
         *sym = wf_opt_mod_add_global_unique(mod, "__wf_data_anon", 14u, WF_IR_SYM_GLOBAL_DATA, 16u, bytes, size);
     }
