@@ -643,6 +643,7 @@ wf_infer_expr_type_cold
 wf_emit_referenced_inlines_cold
 wf_note_held_body
 wf_late_names_move_cold
+wf_file_view_move_cold
 wf_note_const_object_cold
 wf_stmt_done_cold
 wf_next_bit_slow
@@ -1461,8 +1462,8 @@ wf_named_builtin_find_cold
 wf_vla_total_cold
 wf_pp_skip_call_commas
 wf_pp_line_digits_cold
-wf_asm_plain_undef_matches_cold
 wf_dm_share_cold
+wf_asm_plain_undef_matches_cold
 wf_emit_bitfield_store_cold.scratch_pool
 wf_ce_object_value_cold
 wf_atomic_builtin_find_cold
@@ -1550,11 +1551,11 @@ wf_declare_param_cold
 wf_pp_string_kind
 wf_ce_string_type_cold
 wf_emit_floor_ceil_cold
-wf_tile_grow_cold
 wf_type_array_remake
+wf_tile_grow_cold
 wf_const_string_cold
-wf_req_align_expr_cold
 wf_call_reg_coerce_gp_slow_cold
+wf_req_align_expr_cold
 wf_ai_read_fn
 wf_emit_clz_ctz_bswap_cold
 wf_grow_str_pool_cold
