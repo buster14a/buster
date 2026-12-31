@@ -1014,7 +1014,7 @@ only then:
     one does, and what stands in tail position shares a frame. Not checked: whether a `case`, `break` or `continue` stands in a
     statement that has them, and whether two `case` values are equal.
 
-  The rest of a `_Generic` still only declares (`wf_declare_operand`, #6489): `_Generic(1, int: K, default: sizeof(enum { K }))`
+  The rest of a `_Generic` is read for its types behind the result (`wf_generic_check_cold`, #6489): `_Generic(1, int: K, default: sizeof(enum { K }))`
   has the outer K in front. All of these are readers, too: what the part has declared before is forgotten first.
   A tag that a part only names is declared by that, too (6.7.2.3p8): in a block behind `sizeof((int[]){ sizeof(struct S *) })`, `struct S *p;`
   means that `S`, and `struct S { int a; };` another one.
@@ -1335,8 +1335,6 @@ follows. clang has two faults there. After `.m = (S){ a }, .m.x = 0` `x` stays `
   of the corpora asks it.
 - **`T x = (T){ … };`** makes the literal beside `x` and copies it. The walk could make it in place, as it does for arrays. Ten functions
   would change, one of them in the corpora.
-- **Errors in an association that `_Generic` doesn't choose** belong to
-  [#6489](https://github.com/buster14a/buster/issues/6489). Since O2 its fix reaches both drivers, since the engine picks for both.
 
 ## Cost
 

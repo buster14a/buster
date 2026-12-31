@@ -438,7 +438,7 @@ otherwise unchanged on SQLite, Lua, musl, the RAD Debugger and c-testsuite (1,78
 0.22% of `sqlite3.c`'s user instructions and 0.18% to 0.35% of five Lua units'; wall time at four `.text`
 placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 
-- **Operands, conversions, calls and switches**: [C's constraints](wavefront-constraints.md) says which function has which rule.
+- **Operands, conversions, calls, switches and modifiable lvalues**: [C's constraints](wavefront-constraints.md) says which function has which rule.
 - **Array bounds and members of structs** (#6494, #6490): in [what waits to be read](wavefront-language.md#what-waits-to-be-read).
 - **Statements and types**: an expression statement or a local initializer whose expression ends before its `;`
   (`wf_fail_expected_semi_cold`); a block-scope object of a struct or union type with no body; `sizeof` or
@@ -460,8 +460,7 @@ was not parsed, and the assignment stored an uninitialized register (`main`'s co
 registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_decl_item_cold` reads nested
 declarators level by level, without recursion (#6041).
 
-Not yet diagnosed: the types of a direct call's arguments ([#6492](https://github.com/buster14a/buster/issues/6492)),
-assignment to a `const` object or to an rvalue, `sizeof(void)`, and what is in an `inline` function that nothing calls
+Not yet diagnosed: `sizeof(void)`, the address of a vector's element, and what is in an `inline` function that nothing calls
 ([#6501](https://github.com/buster14a/buster/issues/6501)). What clang and gcc only warn about, such as `p == 1`, has no message
 ([#6493](https://github.com/buster14a/buster/issues/6493)).
 
@@ -539,8 +538,8 @@ function pointers, and `sizeof (int){ 1 }`. `_Float16` and `__bf16`, whose vecto
 bound to an unsigned integer of their size by the header's typedefs; the type itself isn't supported
 ([#6028](https://github.com/buster14a/buster/issues/6028)).
 
-What is never read is held to the pairs alone: the body of a struct that nothing lays out, the parameter list of a
-`static inline` function that nothing calls, and the expression of an association that `_Generic` doesn't select.
+What is never read is held to the pairs alone: the body of a struct that nothing lays out, and the parameter list of a
+`static inline` function that nothing calls.
 Items past the end of a braced initializer are stepped over, as clang discards them, and an attribute's own arguments
 are read only for the attributes that change the object.
 
@@ -668,11 +667,11 @@ control: exit 0 with a fresh object and depfile.
   token that appears only in a file or directory name or before the label, a stale object and a leftover depfile
   after a refusal, a warning without a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
   candidate, and it must miss all six diagnostics and fail all six controls.
-- **Pairs by clause:** `diag/clauses.txt` has 574 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
+- **Pairs by clause:** `diag/clauses.txt` has 597 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
   pair goes. The `diag` suite has Clang (`-std=c17 -pedantic-errors`) and `buster-cc -std=c17` refuse the invalid unit and compile the valid
   one. `buster-cc` must say MESSAGE and leave no object. The `errors` suite asks the same of `buster-opt -O2`. A violation that `main` accepts
   has no pair: the issues under [#5564](https://github.com/buster14a/buster/issues/5564) add theirs.
-- **Count:** the suite prints `diagnostics: 580 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
+- **Count:** the suite prints `diagnostics: 603 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
   units of `wf_fx_diagnostics` (`gates_fixtures.c`) and `tokens-bad.txt` are required too, but don't count: some need GNU extensions, such as
   case ranges, and several test one rule.
   GNU-profile checks, optional warnings and invalid programs without a diagnostic obligation stay outside that count.

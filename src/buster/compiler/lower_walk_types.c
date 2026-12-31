@@ -453,10 +453,10 @@ static WfExprInfo wf_type_generic_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t* 
     wf_expect(eng, listed || end == close - 1u, end);
     if (listed && wf_generic_pick_cold(eng, end + 1u, close - 1u, control, &from, &to))
     {
-        wf_declare_operand(eng, end + 1u, from);
+        wf_generic_check_cold(eng, end + 1u, from);
         x = wf_type_walk_expr(eng, tw, from, 0u);
         wf_expect(eng, tw->next == to, tw->next);
-        wf_declare_operand(eng, to, close - 1u);
+        wf_generic_check_cold(eng, to, close - 1u);
     }
     else
     {
@@ -710,6 +710,7 @@ static WfExprInfo wf_type_postfix_cold(WfEngine* eng, WfTypeWalk* tw, WfExprInfo
     }
     else
     {
+        wf_check_modifiable_cold(eng, x, true);
         x = wf_expr_value(wf_type_value(eng, x.type));
         wf_expr_steps_cold(eng, x.type);
         *p_io = p + 1u;
@@ -721,7 +722,12 @@ static WfExprInfo wf_type_postfix_cold(WfEngine* eng, WfTypeWalk* tw, WfExprInfo
 BUSTER_WF_COLD
 static WfExprInfo wf_type_binary_cold(WfEngine* eng, const WfTypeWalk* tw, uint8_t tok, uint32_t at, WfExprInfo b)
 {
-    const WfExprInfo a = wf_expr_convert(eng, wf_type_settled(eng, tw->vals[at]));
+    const WfExprInfo object = wf_type_settled(eng, tw->vals[at]);
+    if (tok >= WF_TOK_ASSIGN && tok <= WF_TOK_SHR_ASSIGN)
+    {
+        wf_check_modifiable_cold(eng, object, false);
+    }
+    const WfExprInfo a = wf_expr_convert(eng, object);
     const bool chooses = tok == WF_TOK_ASSIGN && b.type.word == BUSTER_WF_TY_OV_SENTINEL;
     b = wf_expr_convert(eng, BUSTER_UNLIKELY(chooses) ? wf_type_settled_cold(eng, b, a.type) : wf_type_settled(eng, b));
     if (tok == WF_TOK_ASSIGN && (a.type.word & BUSTER_WF_TY_PTR_MASK) != 0u && wf_type_is_int(b.type))
