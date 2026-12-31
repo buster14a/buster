@@ -2691,3 +2691,31 @@ unread_assertion|static assertion failed: no||int f(void) { return sizeof(({ { _
 ok_unread_assertion|ok||int f(void) { return sizeof(({ { _Static_assert(1, "no"); } 1; })); }
 unread_range_of_unions|no member named 'c'||union U { int a; double b; }; int f(void) { return sizeof((union U[]){ [0 ... 4194304].c = 1 }) != 0; }
 ok_unread_range_of_unions|ok||union U { int a; double b; }; int f(void) { return sizeof((union U[]){ [0 ... 4194304].a = 1 }) != 0; }
+
+pointers_call_void_two|a pointer converts to one of an incompatible type only with a cast||void take(char **); void test(void **p) { take(p); }
+pointers_call_char_two|a pointer converts to one of an incompatible type only with a cast||void take(void **); void test(char **p) { take(p); }
+pointers_call_seventh|a pointer converts to one of an incompatible type only with a cast||void take(int, int, int, int, int, int, char **); void test(void **p) { take(1, 2, 3, 4, 5, 6, p); }
+pointers_call_variadic|a pointer converts to one of an incompatible type only with a cast||void take(char ***, ...); void test(void ***p) { take(p, 1); }
+pointers_call_inline|a pointer converts to one of an incompatible type only with a cast||static inline __attribute__((always_inline)) void take(char **p) { (void)p; } void test(void **p) { take(p); }
+pointers_call_function|a pointer converts to one of an incompatible type only with a cast||void take(int (**)(void)); void test(int (*p)(void)) { take(p); }
+pointers_call_function_two|a pointer converts to one of an incompatible type only with a cast||void take(int (*)(void)); void test(int (**p)(void)) { take(p); }
+pointers_assign_two|a pointer converts to one of an incompatible type only with a cast||void test(char **a, void **b) { a = b; }
+pointers_assign_function|a pointer converts to one of an incompatible type only with a cast||void test(int (**a)(void), int (*b)(void)) { a = b; }
+pointers_init_two|a pointer converts to one of an incompatible type only with a cast||void test(void **b) { char **a = b; (void)a; }
+pointers_return_two|a pointer converts to one of an incompatible type only with a cast||char **test(void **b) { return b; }
+pointers_ok_two|ok||void take(char **, void *); void test(char **p, void *q) { take(p, p); take(q, q); char **a = q; void *b = a; a = b; b = p; (void)a; }
+pointers_ok_one|ok||void take(char *, void *); char *test(char *p, void *q) { take(q, p); char *a = q; void *b = a; a = b; b = p; (void)a; return q; }
+pointers_ok_function|ok||void take(int (*)(void), int (**)(void)); int g(void); void test(int (*p)(void), int (**q)(void)) { take(g, &p); take(*q, q); take(&g, 0); p = *q; }
+generic_probe_names|ok||int a[1] = { _Generic(0, int: sizeof(enum { K = 1 }), default: K) }; int f(void) { int b[1] = { _Generic(0, int: sizeof(enum { L = 1 }), default: L) }; return a[0] + b[0]; }
+generic_probe_names_reversed|use of undeclared identifier||int a[1] = { _Generic(0, default: K, int: sizeof(enum { K = 1 })) };
+generic_probe_string|ok||char s[2][4] = { _Generic(0, int: (_Generic(sizeof(enum { K = 1 }), default: "ab", char *: K)), default: K), "c" };
+generic_probe_string_unknown|use of undeclared identifier||char s[2][4] = { _Generic(0, int: (_Generic(0, int: "ab", default: nope)), default: 1), "c" };
+choose_probe_names|ok||int a[1] = { __builtin_choose_expr(1, sizeof(enum { K = 1 }), K) };
+choose_probe_names_reversed|use of undeclared identifier||int a[1] = { __builtin_choose_expr(0, K, sizeof(enum { K = 1 })) };
+generic_no_expression|unexpected ')' after ':'||int f(void) { return _Generic(0, int: 1, default:); }
+generic_no_expression_in_front|unexpected ',' after ':'||int f(void) { return _Generic(0, char:, int: 1); }
+generic_no_expression_constant|unexpected ')' after ':'||int k = _Generic(0, int: 1, char:);
+generic_no_expression_unread|unexpected ')' after ':'||int k = sizeof(_Generic(0, int: 1, char:));
+generic_no_colon|unexpected ')' after 'char'||int f(void) { return _Generic(0, int: 1, char); }
+generic_no_colon_default|unexpected ')' after 'default'||int f(void) { return _Generic(0, int: 1, default); }
+generic_no_type|unexpected ':' after ','||int f(void) { return _Generic(0, : 1, int: 2); }
