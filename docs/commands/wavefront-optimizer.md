@@ -521,6 +521,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - musl's 1,336 units, and its run set against clang's build. 83 of their functions take `-O0`'s code, most of them
   for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `samples/compiler/opt/exec/verified.c`: valid functions that a verifier once rejected.
+- `samples/compiler/opt/exec/divmod.c` (#7153) checks both results against clang and counts divides in either order.
+  One block can share a divide through two `RESULT`s. A reloaded divisor has a new value ID.
 - `samples/compiler/opt/exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and
   `-v4`, and
   `__builtin_memset`, `__builtin_memcpy` and `__builtin_memmove` with sizes that aren't constant. A part whose

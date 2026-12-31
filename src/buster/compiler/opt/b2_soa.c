@@ -182,6 +182,8 @@ struct WfB2SoaCtx
     uint8_t last_unpack_cls;
     uint8_t agg_pref_cnt;
     uint32_t last_unpack_call_p1;
+    uint32_t div_block_p1;
+    uint32_t* div_partner;
     const uint64_t* live_bits;
     uint64_t unpacked_param_mask;
     uint8_t agg_pref_reg[32];
@@ -3068,6 +3070,106 @@ static BUSTER_B2_AGG_WARM_PMOST WfOptMop* wf_b2_soa_match_ret_agg_cold(const WfO
                                                                        uint64_t* match_bits, WfOptMop* cur_m,
                                                                        uint32_t b, uint32_t i);
 
+static inline bool wf_b2_soa_div_signed(uint8_t op)
+{
+    return op == WF_IR_OP_SDIV || op == WF_IR_OP_SREM;
+}
+
+// K-Match walks backwards. On the last variable divide in a block, find pairs in source order so the first row keeps the
+// possible #DE. Only equal value IDs match. A home is invariant until block exit, and a reload has a new ID even
+// when it uses the same address. Both tables hold row + 1, so zero means empty. The hash table has room for
+// at least twice as many rows as can occur, including when every key collides.
+static BUSTER_B2_COLD uint32_t* wf_b2_soa_div_pairs(WfOptIrArena* arena, const WfOptSoAFunc* sf, uint32_t first, uint32_t last)
+{
+    uint32_t* partner = NULL;
+    const uint32_t count = last - first + 1u;
+    const size_t slots = (size_t)2u << (32u - (uint32_t)__builtin_clz(count - 1u));
+    bool room = true;
+    for (uint32_t at = first & ~63u; at <= last && room; at += 64u)
+    {
+        const __m512i ops = _mm512_load_si512(sf->op + at);
+        const __m512i delta = _mm512_sub_epi8(ops, _mm512_set1_epi8(WF_IR_OP_SDIV));
+        uint64_t divides = _mm512_cmple_epu8_mask(delta, _mm512_set1_epi8(WF_IR_OP_UREM - WF_IR_OP_SDIV));
+        divides &= at < first ? UINT64_MAX << (first - at) : UINT64_MAX;
+        divides &= last - at < 63u ? UINT64_MAX >> (63u - (last - at)) : UINT64_MAX;
+        while (divides != 0u)
+        {
+            const uint32_t i = at + (uint32_t)__builtin_ctzll(divides);
+            divides &= divides - 1u;
+            const uint32_t a = sf->op0[i];
+            const uint32_t d = sf->op1[i];
+            if ((sf->ty[i] != WF_IR_TY_I32 && sf->ty[i] != WF_IR_TY_I64) || sf->op[d] == WF_IR_OP_ICONST)
+            {
+                continue;
+            }
+            if (partner == NULL && i < last)
+            {
+                partner = wf_b2_soa_zalloc(arena, (count + slots) * sizeof(uint32_t));
+            }
+            if (partner == NULL)
+            {
+                // This was the only divide, or scratch is full. Select ordinary single-result operations.
+                room = false;
+                break;
+            }
+            uint32_t* const pending = partner + count;
+            size_t slot = (a * UINT32_C(2654435761) + d) & (slots - 1u);
+            while (pending[slot] != 0u)
+            {
+                const uint32_t j = pending[slot] - 1u;
+                if (sf->op0[j] == a && sf->op1[j] == d && sf->ty[j] == sf->ty[i] && wf_b2_soa_div_signed(sf->op[j]) == wf_b2_soa_div_signed(sf->op[i]))
+                {
+                    break;
+                }
+                slot = (slot + 1u) & (slots - 1u);
+            }
+            const uint32_t j = pending[slot] - 1u;
+            if (j == UINT32_MAX || partner[j - first] != 0u)
+            {
+                pending[slot] = i + 1u;
+            }
+            else if (sf->op[i] != sf->op[j])
+            {
+                partner[i - first] = j + 1u;
+                partner[j - first] = i + 1u;
+            }
+        }
+    }
+    return partner;
+}
+
+static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_div(WfOptIrArena* arena, const WfOptSoAFunc* sf, WfB2SoaCtx* ctx, WfOptMop* cur_m, uint32_t b, uint32_t i, uint8_t op, uint8_t w)
+{
+    const uint32_t first = sf->base_fn->blocks[b].inst_off;
+    const bool variable = sf->op[sf->op1[i]] != WF_IR_OP_ICONST;
+    if (variable && ctx->div_block_p1 != b + 1u)
+    {
+        ctx->div_block_p1 = b + 1u;
+        ctx->div_partner = i > first ? wf_b2_soa_div_pairs(arena, sf, first, i) : NULL;
+    }
+    const uint32_t other = variable && ctx->div_partner != NULL ? ctx->div_partner[i - first] - 1u : UINT32_MAX;
+    if (other > i)
+    {
+        const uint32_t none = sf->val_count;
+        const bool quotient = op == WF_IR_OP_SDIV || op == WF_IR_OP_UDIV;
+        const uint8_t mop = wf_b2_soa_div_signed(op) ? (quotient ? WF_MOP2_IDIV : WF_MOP2_IREM) : (quotient ? WF_MOP2_UDIV : WF_MOP2_UREM);
+        const bool pair = other != UINT32_MAX;
+        if (pair)
+        {
+            // The same parallel copies as a two-register return handle spills and crossed destinations.
+            const uint8_t r0 = quotient ? BUSTER_WF_B2_GPR_RAX : BUSTER_WF_B2_GPR_RDX;
+            const uint8_t r1 = quotient ? BUSTER_WF_B2_GPR_RDX : BUSTER_WF_B2_GPR_RAX;
+            ctx->has_reg_result = true;
+            wf_b2_soa_record_agg_pref(ctx, i, r0);
+            wf_b2_soa_record_agg_pref(ctx, other, r1);
+            cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_RESULT, w, r1, 0u, other, other, none, none, none, 0, 0u);
+            cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_RESULT, w, r0, 0u, i, i, none, none, none, 0, 0u);
+        }
+        cur_m = wf_b2_soa_push_m(cur_m, mop, w, 0u, BUSTER_WF_VMOP_F_SIDE_EFFECT, i, pair ? none : i, sf->op0[i], sf->op1[i], none, 0, 0u);
+    }
+    return cur_m;
+}
+
 static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
                                                      const uint64_t* restrict live_bar_bits, uint8_t* folded,
                                                      uint64_t* match_bits, WfOptMop* cur_m, uint32_t b, uint32_t i,
@@ -3224,13 +3326,6 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
                                      sf->op2[i], sf->op1[i], ni, 0, 0u);
             cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_TEST_RR, 1u, 0u, 0u, i, ni, cond, cond, ni, 0, 0u);
         }
-    }
-    else if (op == WF_IR_OP_SDIV || op == WF_IR_OP_UDIV || op == WF_IR_OP_SREM || op == WF_IR_OP_UREM)
-    {
-        const uint8_t mop = op == WF_IR_OP_SDIV
-                                ? WF_MOP2_IDIV
-                                : (op == WF_IR_OP_UDIV ? WF_MOP2_UDIV : (op == WF_IR_OP_SREM ? WF_MOP2_IREM : WF_MOP2_UREM));
-        cur_m = wf_b2_soa_push_m(cur_m, mop, w, 0u, se_fl, i, vd, sf->op0[i], sf->op1[i], ni, 0, 0u);
     }
     else if (op == WF_IR_OP_I128_MAKE)
     {
@@ -5431,7 +5526,7 @@ static const WfB2SoaMopInfo wf_b2_soa_mop_info[WF_MOP2_OP_COUNT] __attribute__((
     [WF_MOP2_VA_COPY] = { UINT32_C(0x00000004), UINT32_C(1) },
     [WF_MOP2_WIDE] = { UINT32_C(0x00000004), UINT32_C(1) },
     [WF_MOP2_X86_SYS] = { UINT32_C(0x00000004), UINT32_C(1) },
-    [WF_MOP2_RESULT] = { 0u, 0u }, // right after its call, which has the hazard
+    [WF_MOP2_RESULT] = { 0u, 0u }, // right after its call or divide, which has the hazard
     // K-RA gives these scratch registers.
     [WF_MOP2_COPY] = { UINT32_C(0x80000001), 0u },
     [WF_MOP2_JMP_TABLE] = { UINT32_C(0x80000001), 0u },
@@ -6088,6 +6183,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
         }
 
         WfOptMop* cur_m = rev + vmop_cap;
+        const size_t scratch = work->arena.used;
         uint32_t term_tmp_used = 0u;
         for (uint32_t ri = rpo_cnt; ri > 0u; ri -= 1u)
         {
@@ -6477,6 +6573,12 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                                                          i, vd, sf->op0[i], nval, nval, at, wf_ir_aux_lo(sf->aux[i].imm_u64));
                                 break;
                             }
+                            case WF_IR_OP_SDIV:
+                            case WF_IR_OP_UDIV:
+                            case WF_IR_OP_SREM:
+                            case WF_IR_OP_UREM:
+                                cur_m = wf_b2_soa_match_div(&work->arena, sf, ctx, cur_m, b, i, op, w);
+                                break;
                             case WF_IR_OP_AGG_GET:
                             case WF_IR_OP_AGG_MAKE:
                             case WF_IR_OP_AGG_MAKE2:
@@ -6513,6 +6615,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
 
             bb_vmop_off[b] = (uint32_t)(cur_m - rev);
             bb_vmop_cnt[b] = (uint32_t)(end_m - cur_m);
+            work->arena.used = scratch; // The division index is local to this block.
         }
         const uint32_t base_off = (uint32_t)(cur_m - rev);
         BUSTER_B2_NOVEC
@@ -7862,8 +7965,9 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_div(WfB2SoaEmitCtx* ec, uint32_t j, ui
                             BUSTER_WF_B2_REG_NONE, 0, 0 };
         wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
     }
-    const uint8_t res_r =
-        (mop == WF_MOP2_IREM || mop == WF_MOP2_UREM) ? BUSTER_WF_B2_GPR_RDX : BUSTER_WF_B2_GPR_RAX;
+    const bool pair = ec->ops[j].v_dst == ec->sf->val_count;
+    const bool remainder = mop == WF_MOP2_IREM || mop == WF_MOP2_UREM;
+    const uint8_t res_r = pair ? BUSTER_WF_B2_REG_NONE : remainder ? BUSTER_WF_B2_GPR_RDX : BUSTER_WF_B2_GPR_RAX;
     WfOptPhysMop pm = { mop, mw, 0u, 0u, res_r, BUSTER_WF_B2_GPR_RAX, lr1, BUSTER_WF_B2_REG_NONE, 0, 0 };
     wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(wf_b2_soa_op_at(ec, j), BUSTER_WF_B2_SLOT_NONE));
     if (ld != BUSTER_WF_B2_REG_NONE && ld != res_r)
@@ -7871,7 +7975,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_div(WfB2SoaEmitCtx* ec, uint32_t j, ui
         WfOptPhysMop cp = { WF_MOP2_MOV_RR, mw, 0u, 0u, ld, res_r, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
         wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
     }
-    else if (ld == BUSTER_WF_B2_REG_NONE && sd_slot != BUSTER_WF_B2_SLOT_NONE)
+    else if (!pair && ld == BUSTER_WF_B2_REG_NONE && sd_slot != BUSTER_WF_B2_SLOT_NONE)
     {
         wf_b2_soa_emit_spill_store(ec, mw, res_r, sd_slot);
     }
@@ -8862,7 +8966,7 @@ static BUSTER_B2_AGG_COLD void wf_b2_soa_ra_scan_agg_prefs_overflow_cold(const W
     const WfOptMop* const vmops = out->vmops;
     const uint32_t* const bb_vmop_off = out->bb_vmop_off;
     const uint32_t* const bb_vmop_cnt = out->bb_vmop_cnt;
-    if (ctx->has_any_call)
+    if (ctx->has_reg_result)
     {
         const uint32_t M = out->vmop_count;
         for (uint32_t k = 0u; k < M; k += 1u)

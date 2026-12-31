@@ -330,6 +330,10 @@ static void b2x_gen_arith(B2xGen* g)
                     BUSTER_B2X_ARGS(divs[d], ty));
             // The divisor in rdx, where the ABI puts a third argument and the division its remainder.
             b2x_def(g, B2X_DIVIDE, "$a_$b_rdx", "$b, $b, $b", "$b", "  %3:$b = $a %1, %2\n  %4:$b = xor %3, %0\n  ret %4\n", BUSTER_B2X_ARGS(divs[d], ty));
+            // Both orders, with a use of the first result before the second row, and another after it.
+            b2x_def(g, B2X_DIVIDE, "$a_$c_$b", "$b, $b, $b", "$b",
+                    "  %3:$b = $a %1, %2\n  %4:$b = xor %3, %0\n  %5:$b = $c %1, %2\n  %6:$b = sub %4, %5\n  %7:$b = add %6, %3\n  ret %7\n",
+                    BUSTER_B2X_ARGS(divs[d], ty, divs[d ^ 2u]));
         }
     }
     static const char* const wide_by[4] = { "1", "63", "64", "100" };

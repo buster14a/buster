@@ -131,7 +131,8 @@ struct WfB2iFrame
     uint64_t written;     // registers written since the entry
     WfB2iVal kept[16];    // the callee-saved registers at the entry
     bool params_open;     // only PARAM_INs so far
-    bool results_open;    // only RESULTs since the last call
+    bool results_open;    // only RESULTs since the last call or paired divide
+    bool divided;         // before the first divide result, scratch reloads may intervene
 };
 
 // Where System V passes one argument (psABI 3.2.3): its one or two eightbytes in registers, or its SIZE bytes in memory,
@@ -180,7 +181,7 @@ struct WfB2iMachine
     // The registers the running function was entered with.
     WfB2iVal in_reg[BUSTER_WF_B2I_ARG_REGS];
 
-    // Snapshot of the return registers of the last call (rax, rdx, xmm0, xmm1, st0) for parallel RESULT reads.
+    // Snapshot of the return registers of the last call, or rax and rdx of a divide, for parallel RESULT reads.
     WfB2iVal call_res[5];
 
     // xmm0 to xmm7 whole: of the call being built, of the running function's entry, and the result of the last one to return,
@@ -1126,6 +1127,7 @@ static void wf_b2i_enter_block(WfB2iMachine* m, uint32_t b)
     fr->count = out->bb_pmop_cnt[b];
     fr->at = 0u;
     fr->results_open = false;
+    fr->divided = false;
 }
 
 // Stores N bytes among the arguments in memory of the call being built, DISP bytes from rsp. What nothing stores is
@@ -1425,7 +1427,7 @@ static void wf_b2i_call_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row
     }
 }
 
-// The aggregate that the call just before returned in registers, to its copy or directly into a register/spill slot.
+// Register results of a call or divide, to an aggregate's copy or directly into a register/spill slot.
 static void wf_b2i_result_op(WfB2iMachine* m, const WfOptPhysMop* pm)
 {
     const bool copy = (pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && (pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u;
@@ -2072,6 +2074,11 @@ static void wf_b2i_div_op(WfB2iMachine* m, const WfOptPhysMop* pm)
             };
             wf_b2i_set(m, BUSTER_WF_B2_GPR_RAX, quotient);
             wf_b2i_set(m, BUSTER_WF_B2_GPR_RDX, rest);
+            if (pm->dst_reg == BUSTER_WF_B2_REG_NONE)
+            {
+                m->call_res[WF_B2I_RAX] = quotient;
+                m->call_res[WF_B2I_RDX] = rest;
+            }
             wf_b2i_lose_flags(m);
         }
     }
@@ -3731,7 +3738,9 @@ static void wf_b2i_call(WfB2iMachine* m, uint32_t sym, const WfInterpVal* args, 
                 wf_b2i_step(m, pm, row);
             }
             fr->params_open = fr->params_open && (pm->op == WF_MOP2_PARAM_IN || pm->op == WF_MOP2_LEA_FRAME || pm->op == WF_MOP2_SPILL_STORE);
-            fr->results_open = fr->results_open && (pm->op == WF_MOP2_CALL_REL || pm->op == WF_MOP2_CALL_IND || pm->op == WF_MOP2_RESULT);
+            const bool reload = fr->divided && pm->op == WF_MOP2_RELOAD_LOAD && pm->dst_reg != BUSTER_WF_B2_GPR_RAX && pm->dst_reg != BUSTER_WF_B2_GPR_RDX;
+            fr->divided = reload || (pm->op >= WF_MOP2_IDIV && pm->op <= WF_MOP2_UREM && pm->dst_reg == BUSTER_WF_B2_REG_NONE);
+            fr->results_open = fr->divided || (fr->results_open && (pm->op == WF_MOP2_CALL_REL || pm->op == WF_MOP2_CALL_IND || pm->op == WF_MOP2_RESULT));
             m->st.steps += 1u;
             // A branch has set its own next operation; a call returns behind itself, and a return leaves its frame.
             const bool moved_on = m->st.depth < depth || fr->ops != ops || (pm->op >= WF_MOP2_JMP && pm->op <= WF_MOP2_UD2);

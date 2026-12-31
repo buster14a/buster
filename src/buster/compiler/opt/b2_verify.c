@@ -13,7 +13,7 @@
 // a right output fail, never a wrong output pass.
 //
 // What an opcode does is not checked here, only that it is the one the row asks for (#5833 executes them). K-RA leaves
-// four moves to K-Emit, and the checker assumes that it makes them and that every inserted move keeps the flags (one
+// these moves to K-Emit, and the checker assumes that it makes them and that every inserted move keeps the flags (one
 // may stand between a comparison and the operation that reads it, so xor cannot make a zero there):
 //   - RET's value from src0 to the registers its type is returned in: K-RA only prefers those registers.
 //   - A call's register arguments, which only the call follows: the ARG_MOVs read their registers and slots together, and
@@ -21,6 +21,7 @@
 //   - The parameters: the entry's PARAM_INs read where the ABI passes them together, and so do the addresses of
 //     aggregates' copies among them, which K-Emit makes last.
 //   - ATOMIC_CAS's expected value from src1 into rax, and its result from there to dst.
+//   - A call's or divide's register RESULTs, which K-Emit copies in parallel.
 // Zero recursion, single return per function, zero goto.
 #pragma once
 
@@ -3054,6 +3055,28 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     return ok;
 }
 
+// One trapping operation at I followed by both of its results. The later row may be read here only because
+// it has the same inputs and therefore cannot be the first to trap. Its result has its own IR identity.
+static bool wf_b2v_div_pair(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
+{
+    const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+    const uint32_t j = m[2].ir_id;
+    const WfOptInst* const row = &c->fn->insts[i];
+    const WfOptInst* const other = &c->fn->insts[j];
+    const uint8_t mate = row->op == WF_IR_OP_SDIV ? WF_IR_OP_SREM : row->op == WF_IR_OP_UDIV ? WF_IR_OP_UREM :
+                         row->op == WF_IR_OP_SREM ? WF_IR_OP_SDIV : WF_IR_OP_UDIV;
+    const uint8_t w = wf_b2_type_width(row->ty);
+    const bool quotient = row->op == WF_IR_OP_SDIV || row->op == WF_IR_OP_UDIV;
+    WfOptMop first = wf_b2v_want(WF_MOP2_RESULT, w, i, none, none, none);
+    WfOptMop second = wf_b2v_want(WF_MOP2_RESULT, w, j, none, none, none);
+    first.cc_scale = quotient ? BUSTER_WF_B2_GPR_RAX : BUSTER_WF_B2_GPR_RDX;
+    second.cc_scale = quotient ? BUSTER_WF_B2_GPR_RDX : BUSTER_WF_B2_GPR_RAX;
+    return (row->ty == WF_IR_TY_I32 || row->ty == WF_IR_TY_I64) && other->ty == row->ty && other->op == mate &&
+           row->op0 == other->op0 && row->op1 == other->op1 && (row->op1 >= c->fn->inst_count || c->fn->insts[row->op1].op != WF_IR_OP_ICONST) &&
+           wf_b2v_same(c, m, wf_b2v_want(wf_b2v_direct[row->op].mop, w, none, row->op0, row->op1, none)) &&
+           wf_b2v_same(c, m + 1, first) && wf_b2v_same(c, m + 2, second);
+}
+
 // Map a stream operand through the block's symbolic vreg->IR map, preserving the val_count sentinel.
 static uint32_t wf_b2v_map_vreg(uint32_t raw, uint32_t nval, const uint32_t* def_mark, const uint32_t* vreg_ir,
                                 uint32_t stamp)
@@ -3242,7 +3265,7 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                 {
                     wf_b2v_error(c, b, mi, "MOP ir_id belongs to wrong block or dead op");
                 }
-                else if (i < next_row)
+                else if (i < next_row || emitted[i] != 0u)
                 {
                     wf_b2v_error(c, b, i, "IR rows reordered");
                 }
@@ -3255,6 +3278,18 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                     uint32_t n = 1u;
                     while (mi + n < count && m[n].ir_id == i)
                     {
+                        n += 1u;
+                    }
+                    const bool pair = n == 2u && wf_ir_op_is_divrem(fn->insts[i].op) && mi + n < count;
+                    if (pair)
+                    {
+                        const uint32_t j = m[n].ir_id;
+                        if (j <= i || j >= ni || c->inst_bb[j] != b || !wf_b2v_bit(out->live_bits, j) || emitted[j] != 0u)
+                        {
+                            wf_b2v_error(c, b, i, "invalid second division result");
+                            break;
+                        }
+                        emitted[j] = 1u;
                         n += 1u;
                     }
                     const size_t t_saved = scratch->used;
@@ -3291,19 +3326,19 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                             const uint32_t vd = wf_b2v_val(c, m[q].v_dst);
                             if (vd != BUSTER_WF_IR_VAL_NONE && vd >= ni)
                             {
-                                if (nh == 0u || vd >= nvals || hw_val[vd - ni] != i)
+                                if (nh == 0u || vd >= nvals || hw_val[vd - ni] != m[q].ir_id)
                                 {
                                     wf_b2v_error(c, b, i, "MOP coalesced into wrong or unwritten home");
                                 }
                                 else
                                 {
-                                    tmp[q].v_dst = i;
+                                    tmp[q].v_dst = m[q].ir_id;
                                 }
                             }
                             flags |= m[q].flags;
                         }
                         const bool root = wf_b2v_is_root(&fn->insts[i]);
-                        if (err->ok && !wf_b2v_row(c, b, i, tmp, n))
+                        if (err->ok && !(pair ? wf_b2v_div_pair(c, i, tmp) : wf_b2v_row(c, b, i, tmp, n)))
                         {
                             wf_b2v_error(c, b, i, "selected operations do not compute their IR row");
                         }
@@ -3317,7 +3352,7 @@ static bool wf_b2_verify_match(WfOptIrArena* scratch, const WfOptFunc* fn, uint3
                             if (vd != BUSTER_WF_IR_VAL_NONE && vd < nval)
                             {
                                 def_mark[vd] = stamp;
-                                vreg_ir[vd] = i;
+                                vreg_ir[vd] = m[q].ir_id;
                             }
                         }
                     }
@@ -3611,7 +3646,8 @@ static const char* wf_b2v_fixed_regs(const WfB2vCtx* c, const WfOptMop* m, const
     }
     else if (wf_b2v_is_div(m->op))
     {
-        const uint8_t result = m->op == WF_MOP2_IDIV || m->op == WF_MOP2_UDIV ? rax : rdx;
+        const bool quotient = m->op == WF_MOP2_IDIV || m->op == WF_MOP2_UDIV;
+        const uint8_t result = m->v_dst == c->val_count ? BUSTER_WF_B2_REG_NONE : quotient ? rax : rdx;
         const bool right = pm->src0_reg == rax && pm->src1_reg != rax && pm->src1_reg != rdx && pm->dst_reg == result;
         bad = right ? NULL : "division outside its fixed rax and rdx";
     }
@@ -3865,7 +3901,8 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st, uint
     const uint32_t v_end = v_first + out->bb_vmop_cnt[b];
     uint32_t next = v_first;
     bool params_open = b == 0u;
-    bool results_open = false;                   // a call just returned; its RESULT ops must follow with nothing between
+    bool results_open = false;                   // a call or the first of a pair of results
+    bool divided = false;                        // both divide outputs are still in their fixed registers
     bool ended = false;
     bool arguments = false;                      // an ARG_MOV has read its register, and the call is still to come
     bool home_mov_open = false;                  // inside the lowered physical moves for a WF_MOP2_HOME_MOV batch
@@ -3882,6 +3919,7 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st, uint
         if (bad == NULL && pc->vmop == BUSTER_WF_B2_VMOP_NONE && (pm->flags & BUSTER_WF_PMOP_F_EDGE_MOVE) != 0u)
         {
             results_open = false;
+            divided = false;
             if (!home_mov_open)
             {
                 while (next < v_end && wf_b2v_droppable(c, &out->vmops[next]))
@@ -3913,6 +3951,8 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st, uint
         {
             home_mov_open = false;
             results_open = false;
+            // A divider may restore borrowed scratch registers before its two parallel copies.
+            divided = divided && pm->op == WF_MOP2_RELOAD_LOAD && pm->dst_reg != BUSTER_WF_B2_GPR_RAX && pm->dst_reg != BUSTER_WF_B2_GPR_RDX;
             // Among the parameters only the address of an aggregate's copy may go to its slot at once. Among a call's
             // arguments only the callee's address may be made, in r11, which passes nothing.
             const bool address = pm->op == WF_MOP2_SPILL_STORE && address_reg != BUSTER_WF_B2_REG_NONE && pm->src0_reg == address_reg;
@@ -3956,9 +3996,9 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st, uint
             {
                 bad = "parameter read after another operation";
             }
-            if (bad == NULL && m->op == WF_MOP2_RESULT && !results_open)
+            if (bad == NULL && m->op == WF_MOP2_RESULT && !results_open && !divided)
             {
-                bad = "call result read after another operation";
+                bad = "result read after another operation";
             }
             const bool call = m->op == WF_MOP2_CALL_REL || m->op == WF_MOP2_CALL_IND;
             if (bad == NULL && arguments && m->op != WF_MOP2_ARG_MOV && !call)
@@ -3966,7 +4006,8 @@ static void wf_b2v_run_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st, uint
                 bad = "operation between a call's arguments and the call";
             }
             arguments = m->op == WF_MOP2_ARG_MOV;
-            results_open = call || (results_open && m->op == WF_MOP2_RESULT);
+            results_open = call || ((results_open || divided) && m->op == WF_MOP2_RESULT);
+            divided = wf_b2v_is_div(m->op) && m->v_dst == c->val_count;
             bad = bad == NULL ? wf_b2v_step_selected(c, m, pm, pc->slot, st) : bad;
             ended = (m->op >= WF_MOP2_JMP && m->op <= WF_MOP2_UD2);
         }

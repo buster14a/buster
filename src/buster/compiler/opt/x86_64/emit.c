@@ -992,7 +992,7 @@ static void wf_ke_result(WfEmit* e, WfOptPhysMop m)
     }
 }
 
-// A contiguous run of 1-2 register-mode WF_MOP2_RESULT ops right after a call: spill stores first, then parallel register copies.
+// A run of 1-2 register-mode RESULTs after a call or divide. Spill stores first, then parallel register copies.
 static BUSTER_WF_EMIT_PROMO_COLD uint32_t wf_ke_results(WfEmit* e, const WfOptPhysMop* m, uint32_t i, uint32_t count)
 {
     WfEmitCopies c;
