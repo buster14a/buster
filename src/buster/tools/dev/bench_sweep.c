@@ -3329,7 +3329,7 @@ static bool wfs_test_live_schedule_case(const char* work, const char* tag, int c
                 (char*)"main", (char*)tracer, (char*)":::",
                 (char*)"head", (char*)tracer, (char*)":::",
                 (char*)"head-again", (char*)tracer, (char*)":::",
-                (char*)"main-again", (char*)tracer,
+                (char*)"main-again", (char*)tracer, NULL,
             };
             const WfbPairConfig cfg = {
                 .cpu = 0,
@@ -3342,7 +3342,7 @@ static bool wfs_test_live_schedule_case(const char* work, const char* tag, int c
                 .sibling = -1,
                 .sib_max = 100.0,
             };
-            _exit(wfb_pair_main(groups, (int)(sizeof(groups) / sizeof(groups[0])), &cfg));
+            _exit(wfb_pair_main(groups, (int)(sizeof(groups) / sizeof(groups[0])) - 1, &cfg));
         }
         int status = 0;
         ok = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
@@ -3505,7 +3505,7 @@ static bool wfs_test_alt_refusals(const char* work)
                 (char*)"main", (char*)"/bin/true", (char*)":::",
                 (char*)"head", (char*)"/bin/true", (char*)":::",
                 (char*)"head-again", (char*)"/bin/true", (char*)":::",
-                (char*)"main-again", (char*)"/bin/true",
+                (char*)"main-again", (char*)"/bin/true", NULL,
             };
             const WfbPairConfig cfg = {
                 .cpu = 0,
@@ -3518,7 +3518,7 @@ static bool wfs_test_alt_refusals(const char* work)
                 .sibling = -1,
                 .sib_max = 100.0,
             };
-            _exit(wfb_pair_main(groups, (int)(sizeof(groups) / sizeof(groups[0])), &cfg));
+            _exit(wfb_pair_main(groups, (int)(sizeof(groups) / sizeof(groups[0])) - 1, &cfg));
         }
         int status = 0;
         const bool ran = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
