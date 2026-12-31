@@ -10953,7 +10953,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             }
                                             continue;
                                         }
-                                        while (q < end && (src[q] == ' ' || src[q] == '\t'))
+                                        while (q < end && (src[q] == ' ' || src[q] == '\t' || src[q] == '\v' || src[q] == '\f'))
                                         {
                                             q += 1u;
                                         }
@@ -11052,7 +11052,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     if (c == '#' && wf_skip_hash_line_start(src, start, p, &skip_line))
                                     {
                                         uint32_t q = p + 1u;
-                                        while (q < end && (src[q] == ' ' || src[q] == '\t'))
+                                        while (q < end && (src[q] == ' ' || src[q] == '\t' || src[q] == '\v' || src[q] == '\f'))
                                         {
                                             q += 1u;
                                         }
@@ -11129,7 +11129,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
 
 static inline const uint8_t* wf_cond_skip_hws(const uint8_t* p, const uint8_t* e)
 {
-    while (p < e && (*p == ' ' || *p == '\t'))
+    while (p < e && (*p == ' ' || *p == '\t' || *p == '\v' || *p == '\f'))
     {
         p += 1u;
     }
@@ -11143,7 +11143,7 @@ static inline bool wf_cond_has_non_ws(const uint8_t* p, const uint8_t* e)
     while (p < e)
     {
         const uint8_t c = *p++;
-        if (c != ' ' && c != '\t' && c != '\r' && c != '\n')
+        if (c != ' ' && c != '\t' && c != '\v' && c != '\f' && c != '\r' && c != '\n')
         {
             result = true;
             done = true;
@@ -11479,7 +11479,7 @@ static void wf_cond_hdr_build_cold(
             {
                 const uint8_t c0 = src[i];
                 const uint8_t c1 = src[i + 1u];
-                if ((c0 == '?' && c1 == '?') || (c0 == '\\' && (c1 == '\n' || c1 == '\r' || wf_nl_tail_lut[c1] != 0u)) || (c0 == '/' && c1 == '*'))
+                if (c0 == '\v' || c0 == '\f' || (c0 == '?' && c1 == '?') || (c0 == '\\' && (c1 == '\n' || c1 == '\r' || wf_nl_tail_lut[c1] != 0u)) || (c0 == '/' && c1 == '*'))
                 {
                     ok = false;
                 }

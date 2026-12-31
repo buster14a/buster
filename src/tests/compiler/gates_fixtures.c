@@ -1294,6 +1294,83 @@ static void wf_fx_cond_wrapper(WfFx* fx)
     }
 }
 
+// Form feed and vertical tab before or after '#' start a real directive in the ordinary reader.
+// Check that cold and warm batch objects agree and keep the initialized value on both drivers.
+static void wf_fx_cond_whitespace(WfFx* fx)
+{
+    static const struct
+    {
+        const char* name;
+        const char* alt;
+        const char* second_def;
+    } cases[] = {
+        { "ff_before_elifndef", "\f#elifndef WARM_0", "" },
+        { "vt_before_elifdef", "\v#elifdef KEY", "#define KEY 1\n" },
+        { "ff_after_elifndef", "#\felifndef WARM_0", "" },
+        { "vt_after_elifdef", "#\velifdef KEY", "#define KEY 1\n" },
+    };
+    char dir[BUSTER_WF_FX_PATH], hdr[BUSTER_WF_FX_PATH], first[BUSTER_WF_FX_PATH], second[BUSTER_WF_FX_PATH];
+    char first_o[BUSTER_WF_FX_PATH], second_o[BUSTER_WF_FX_PATH], cold_o[BUSTER_WF_FX_PATH];
+    char main_c[BUSTER_WF_FX_PATH], exe[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, dir, "wscond");
+    wf_fx_out(fx, hdr, "wscond/h.h");
+    wf_fx_out(fx, first, "wscond/first.c");
+    wf_fx_out(fx, second, "wscond/second.c");
+    wf_fx_out(fx, first_o, "wscond/first.o");
+    wf_fx_out(fx, second_o, "wscond/second.o");
+    wf_fx_out(fx, cold_o, "wscond/cold.o");
+    wf_fx_out(fx, main_c, "wscond/main.c");
+    wf_fx_out(fx, exe, "wscond/run");
+    const bool ready = wf_mkdir_p(dir) &&
+                       wf_write_text(first, "#define WARM_0 1\n#include \"h.h\"\nint selected;\n") &&
+                       wf_write_text(main_c, "extern int selected;\nint main(void) { return selected; }\n");
+    if (wf_fx_need(fx, ready ? 0 : 1, "writing wscond/"))
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(cases); c += 1u)
+        {
+            char text[1024];
+            char sec_src[128];
+            snprintf(text, sizeof(text), "#ifdef WARM_0\nint item_0;%112s\n%s\nint selected = 42;\n#endif\n", "", cases[c].alt);
+            for (uint32_t i = 1u; i < 4u; i += 1u)
+            {
+                const size_t used = strlen(text);
+                snprintf(text + used, sizeof(text) - used, "#ifdef WARM_%u\nint item_%u;%112s\n#endif\n", i, i, "");
+            }
+            snprintf(sec_src, sizeof(sec_src), "%s#include \"h.h\"\nint selected;\n", cases[c].second_def);
+            if (wf_fx_need(fx, wf_write_text(hdr, text) && wf_write_text(second, sec_src) ? 0 : 1, cases[c].name))
+            {
+                (void)unlink(first_o);
+                (void)unlink(second_o);
+                (void)unlink(cold_o);
+                if (wf_fx_need(fx, BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-std=gnu17", "-c", second, "-o", cold_o), "wscond cold") &&
+                    wf_fx_need(fx, BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-std=gnu17", "-c", first, second), "wscond warm"))
+                {
+                    if (!wf_files_equal(cold_o, second_o))
+                    {
+                        wf_fx_fail(fx, "wscond %s: warm second.o differs from cold.o", cases[c].name);
+                    }
+                    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(dir, fx->log, fx->clang, main_c, first_o, "-o", exe), "link first"))
+                    {
+                        const int rc = BUSTER_WF_FX_RUN(dir, fx->log, exe);
+                        if (rc != 0)
+                        {
+                            wf_fx_fail(fx, "wscond %s first: expected selected==0, got %d", cases[c].name, rc);
+                        }
+                    }
+                    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(dir, fx->log, fx->clang, main_c, second_o, "-o", exe), "link second"))
+                    {
+                        const int rc = BUSTER_WF_FX_RUN(dir, fx->log, exe);
+                        if (rc != 42)
+                        {
+                            wf_fx_fail(fx, "wscond %s second: expected selected==42, got %d", cases[c].name, rc);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void wf_fx_cond(WfFx* fx)
 {
     static const char* const units[4] = { "good_deep", "good_skip", "good_skip_crlf", "good_long" };
@@ -1310,6 +1387,7 @@ static void wf_fx_cond(WfFx* fx)
         wf_fx_cond_malformed(fx);
         wf_fx_cond_trailing(fx);
         wf_fx_cond_wrapper(fx);
+        wf_fx_cond_whitespace(fx);
         for (uint32_t i = 0u; i < 4u; i += 1u)
         {
             char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
