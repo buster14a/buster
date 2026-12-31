@@ -2939,6 +2939,13 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 6u,
         .units = { "d1.c", "d2.c", "d3.c", "d4.c", "d5.c", "d6.c" },
     },
+    // Labeled pack frames cross include boundaries and must survive repeated reads of the guardless pop header (#6809).
+    {
+        .name = "pack",
+        .object_text = "pack right",
+        .unit_count = 6u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c" },
+    },
     // An #include right behind a comment, whose header has only directives up to types.h, which each unit takes by its conditions: the
     // lexer comes back from the directive to an empty text, which says nothing of the comment.
     {

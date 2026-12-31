@@ -992,6 +992,8 @@ static bool test_opt1_body_pragmas(void)
         { "closes", WF_OPT_FP_CONTRACT_ON, 0u, 1u },
         { "sets", WF_OPT_FP_CONTRACT_ON, 0u, 0u },
         { "under", WF_OPT_FP_CONTRACT_ON, 0u, 2u },
+        { "lbl_in_body", WF_OPT_FP_CONTRACT_ON, 0u, 2u },
+        { "lbl_after", WF_OPT_FP_CONTRACT_ON, 0u, 0u },
         { "hides", WF_OPT_FP_CONTRACT_ON, 0u, 0u },
     };
     // A long body, whose pragma is past its first 64 tokens.
@@ -1012,6 +1014,10 @@ static bool test_opt1_body_pragmas(void)
         "int sets(void) {\n#pragma pack(2)\n return 1; }\n"
         "struct Set { char c; double d; };\n_Static_assert(sizeof(struct Set) == 10, \"a pack in a body\");\n"
         "int under(void) { struct S { char c; double d; }; return sizeof(struct S); }\n#pragma pack()\n"
+        "#pragma pack(push, opt_outer, 2)\n"
+        "int lbl_in_body(void) {\n#pragma pack(push, opt_inner, 1)\n struct A { char c; int i; };\n#pragma pack(pop, opt_outer)\n struct B { char c; double d; }; return (int)(sizeof(struct A) * 100 + sizeof(struct B)); }\n"
+        "struct LblRestored { char c; double d; };\n_Static_assert(sizeof(struct LblRestored) == 16, \"labelled pop in a body\");\n"
+        "int lbl_after(void) { struct S { char c; double d; }; return sizeof(struct S); }\n"
         "int hides(void) {\n#pragma GCC visibility push(hidden)\n return 1; }\nint hidden(void) { return 2; }\n#pragma GCC visibility pop\n";
     WfOptCfg cfg = wf_opt_test_default_cfg();
     cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;

@@ -2869,6 +2869,81 @@ static bool wf_test_attr_memo_renumbered(void)
     return ok;
 }
 
+// Verify `#pragma pack` push/pop/set preserve high bits (5..7) of eng->pragma_pack and save only the 5-bit packing
+// field on the stack, including max 19-bit label ids (#6809).
+static bool wf_test_pragma_pack_high_bits(void)
+{
+    static WfEngine eng;
+    memset(&eng, 0, sizeof(eng));
+    const uint32_t max_lbl = BUSTER_WF_PRAGMA_PACK_LBL_MASK;
+    const uint32_t mid_lbl = BUSTER_WF_MAX_IDENTS - 1u;
+    const uint32_t push_outer = (BUSTER_WF_PRAGMA_PACK_PUSH << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) |
+                                (max_lbl << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) | 4u;
+    const uint32_t push_plain = (BUSTER_WF_PRAGMA_PACK_PUSH << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) |
+                                BUSTER_WF_PRAGMA_PACK_NO_VAL;
+    const uint32_t push_inner = (BUSTER_WF_PRAGMA_PACK_PUSH << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) |
+                                (mid_lbl << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) | 1u;
+    const uint32_t pop_missing = (BUSTER_WF_PRAGMA_PACK_POP << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) |
+                                 (999u << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) | BUSTER_WF_PRAGMA_PACK_NO_VAL;
+    const uint32_t pop_missing_val = (BUSTER_WF_PRAGMA_PACK_POP << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) |
+                                     (999u << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) | 8u;
+    const uint32_t pop_outer = (BUSTER_WF_PRAGMA_PACK_POP << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) |
+                               (max_lbl << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) | BUSTER_WF_PRAGMA_PACK_NO_VAL;
+    const uint32_t pop_plain = (BUSTER_WF_PRAGMA_PACK_POP << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) |
+                               BUSTER_WF_PRAGMA_PACK_NO_VAL;
+    const uint32_t high_bits = UINT32_C(0xfc000000);
+    bool ok = ((push_outer | push_plain | push_inner | pop_missing | pop_missing_val | pop_outer | pop_plain) & high_bits) == 0u;
+
+    eng.pragma_pack = 0xa0u;
+    ok = ok && wf_packing(&eng) == 0u;
+    wf_apply_pragma_pack(&eng, 2u);
+    ok = ok && eng.pragma_pack == 0xa2u && wf_packing(&eng) == 2u;
+
+    wf_apply_pragma_pack(&eng, push_outer);
+    ok = ok && eng.pragma_pack_sp == 1u && eng.pragma_pack_stk[0] == 2u && eng.pragma_pack_lbl[0] == max_lbl && eng.pragma_pack == 0xa4u;
+
+    eng.pragma_pack = (uint8_t)((eng.pragma_pack & BUSTER_WF_PRAGMA_PACK_VAL_MASK) | 0x60u);
+    wf_apply_pragma_pack(&eng, push_plain);
+    ok = ok && eng.pragma_pack_sp == 2u && eng.pragma_pack_stk[1] == 4u && eng.pragma_pack_lbl[1] == 0u && eng.pragma_pack == 0x64u;
+
+    wf_apply_pragma_pack(&eng, push_inner);
+    ok = ok && eng.pragma_pack_sp == 3u && eng.pragma_pack_stk[2] == 4u && eng.pragma_pack_lbl[2] == mid_lbl && eng.pragma_pack == 0x61u;
+
+    wf_apply_pragma_pack(&eng, pop_missing);
+    ok = ok && eng.pragma_pack_sp == 3u && eng.pragma_pack == 0x61u;
+
+    wf_apply_pragma_pack(&eng, pop_missing_val);
+    ok = ok && eng.pragma_pack_sp == 3u && eng.pragma_pack == 0x68u;
+
+    eng.pragma_pack = (uint8_t)((eng.pragma_pack & BUSTER_WF_PRAGMA_PACK_VAL_MASK) | 0xe0u);
+    wf_apply_pragma_pack(&eng, pop_outer);
+    ok = ok && eng.pragma_pack_sp == 0u && eng.pragma_pack == 0xe2u && wf_packing(&eng) == 2u;
+
+    wf_apply_pragma_pack(&eng, pop_plain);
+    ok = ok && eng.pragma_pack_sp == 0u && eng.pragma_pack == 0xe2u;
+
+    wf_apply_pragma_pack(&eng, (BUSTER_WF_PRAGMA_PACK_PUSH << BUSTER_WF_PRAGMA_PACK_OP_SHIFT) | 1u);
+    ok = ok && eng.pragma_pack_sp == 1u && eng.pragma_pack_stk[0] == 2u && eng.pragma_pack == 0xe1u;
+    eng.pragma_pack = (uint8_t)((eng.pragma_pack & BUSTER_WF_PRAGMA_PACK_VAL_MASK) | 0x40u);
+    wf_apply_pragma_pack(&eng, pop_plain);
+    ok = ok && eng.pragma_pack_sp == 0u && eng.pragma_pack == 0x42u && wf_packing(&eng) == 2u;
+
+    wf_apply_pragma_pack(&eng, 16u);
+    ok = ok && eng.pragma_pack == 0x50u && wf_packing(&eng) == 16u;
+
+    wf_apply_pragma_pack(&eng, 0u);
+    ok = ok && eng.pragma_pack == 0x40u && wf_packing(&eng) == 0u;
+
+    wf_set_packing(&eng, 32u);
+    ok = ok && eng.pragma_pack == 0x40u && wf_packing(&eng) == 0u;
+
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: pragma pack high-bit preservation (sp=%u pack=0x%02x)\n", eng.pragma_pack_sp, eng.pragma_pack);
+    }
+    return ok;
+}
+
 // Force every token boundary independently of how the lexer batches this source.
 // The first declaration must be delivered, the following definition kept whole (#6486).
 static bool wf_test_kr_tiles(void)
@@ -4214,7 +4289,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_depth_scan() || !wf_test_kr_tiles() || !wf_test_qualified_type_tables())
+                                            if (!wf_test_pragma_pack_high_bits() || !wf_test_depth_scan() || !wf_test_kr_tiles() || !wf_test_qualified_type_tables())
                                             {
                                                 result = 1;
                                                 done = true;
