@@ -582,7 +582,14 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         }
         else if (!vectors && params[k] >= WF_BT_BOOL && params[k] <= WF_BT_POINTER)
         {
-            words[k] = wf_b1_materialize_as(fc, args[k], wf_builtin_type_cold(eng, params[k]).word);
+            if (which >= WF_BUILTIN_CLRSB && which <= WF_BUILTIN_CLRSBLL && wf_ty_is_vector(eng, arg_ty))
+            {
+                wf_b1_invalid(eng, BUSTER_WF_VEC_CAST_ERROR);
+            }
+            else
+            {
+                words[k] = wf_b1_materialize_as(fc, args[k], wf_builtin_type_cold(eng, params[k]).word);
+            }
         }
     }
     const bool is64 = params[0] == WF_BT_ULONG || params[0] == WF_BT_ULLONG;
@@ -604,6 +611,11 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_PARITYLL: *out = wf_b1_emit_binop(fc, WF_TOK_AMP, wf_b1_emit_popcount(fc, words[0], is64), wf_b1_make_imm_i(1, rty)); break;
             case WF_BUILTIN_CLZL: *out = wf_b1_emit_bitscan(fc, WF_TOK_KW_BUILTIN_CLZLL, args[0]); break;
             case WF_BUILTIN_CTZL: *out = wf_b1_emit_bitscan(fc, WF_TOK_KW_BUILTIN_CTZLL, args[0]); break;
+            case WF_BUILTIN_CLRSB:
+            case WF_BUILTIN_CLRSBL:
+            case WF_BUILTIN_CLRSBLL:
+                *out = wf_b1_emit_clrsb(fc, words[0], params[0] == WF_BT_LLONG || (params[0] == WF_BT_LONG && BUSTER_WF_TARGET_LONG_BYTES == 8u));
+                break;
             case WF_BUILTIN_FFS:
             case WF_BUILTIN_FFSL:
             case WF_BUILTIN_FFSLL: *out = wf_b1_emit_ffs(fc, words[0], params[0] != WF_BT_INT); break;

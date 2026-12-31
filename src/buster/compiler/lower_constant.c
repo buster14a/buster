@@ -2272,7 +2272,7 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "ffsll", WF_CE_BUILTIN_FFS, WF_BT_LONG, WF_BT_INT, 1u },
     { "clrsb", WF_CE_BUILTIN_CLRSB, WF_BT_INT, WF_BT_INT, 1u },
     { "clrsbl", WF_CE_BUILTIN_CLRSB, WF_BT_LONG, WF_BT_INT, 1u },
-    { "clrsbll", WF_CE_BUILTIN_CLRSB, WF_BT_LONG, WF_BT_INT, 1u },
+    { "clrsbll", WF_CE_BUILTIN_CLRSB, WF_BT_LLONG, WF_BT_INT, 1u },
     { "abs", WF_CE_BUILTIN_ABS, WF_BT_INT, WF_BT_INT, 1u },
     { "labs", WF_CE_BUILTIN_ABS, WF_BT_LONG, WF_BT_LONG, 1u },
     { "llabs", WF_CE_BUILTIN_ABS, WF_BT_LLONG, WF_BT_LLONG, 1u },
@@ -2814,7 +2814,18 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "incompatible argument type for atomic builtin");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        if (row->builtin == WF_CE_BUILTIN_CLRSB && wf_ty_is_vector(eng, x.c.type.word))
+        {
+            if (wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+            }
+            x = wf_ce_value(wf_const_lose(x.c, wf_ce_builtin_type(eng, row->param), WF_REASON_OPERANDS));
+        }
+        else if (row->builtin != WF_CE_BUILTIN_STRLEN && row->builtin != WF_CE_BUILTIN_COMPLEX)
+        {
+            x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        }
         frame.args += 1u;
         if (frame.args < row->args)
         {
