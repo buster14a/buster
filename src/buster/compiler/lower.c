@@ -23890,7 +23890,12 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
                 const bool is_member = i > init_s && (kinds[i - 1u] == WF_TOK_DOT || kinds[i - 1u] == WF_TOK_ARROW);
                 const bool is_tag = i > init_s && (kinds[i - 1u] == WF_TOK_KW_STRUCT || kinds[i - 1u] == WF_TOK_KW_UNION ||
                                                    kinds[i - 1u] == WF_TOK_KW_ENUM);
-                const bool is_label_ref = i > init_s && (kinds[i - 1u] == WF_TOK_KW_GOTO || kinds[i - 1u] == WF_TOK_LAND);
+                // In an unchosen association the expression reader need not visit x in `0 && x`.
+                // Only a unary && names a label. A preceding cast ends a type, not a value.
+                const bool after_and = i > init_s && kinds[i - 1u] == WF_TOK_LAND;
+                const bool binary = after_and && i > init_s + 1u && wf_tok_ends_value(kinds[i - 2u]) &&
+                                    !(kinds[i - 2u] == WF_TOK_RPAREN && wf_ends_type_cold(eng, i - 2u));
+                const bool is_label_ref = (i > init_s && kinds[i - 1u] == WF_TOK_KW_GOTO) || (after_and && !binary);
                 const bool is_label_def = bdepths[i] > decl_bd && i + 1u < init_e && kinds[i + 1u] == WF_TOK_COLON &&
                                           i > init_s && (kinds[i - 1u] == WF_TOK_LBRACE || kinds[i - 1u] == WF_TOK_RBRACE ||
                                                          kinds[i - 1u] == WF_TOK_SEMI || kinds[i - 1u] == WF_TOK_COLON);
