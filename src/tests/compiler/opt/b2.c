@@ -2646,6 +2646,88 @@ static bool b2_emit_groups(void)
     return e.refused == NULL && e.op_count == 6u && memcmp(ops, wanted, sizeof(wanted)) == 0;
 }
 
+// Check the actual block tail sent to the encoder, including counts which a C shift can't exercise (#7132).
+// The first add writes eax. If the next op writes another register, its flags must not stand for that sum.
+static bool b2_emit_zero_branch(WfOptPhysMop last, WfOptPhysMop test, uint8_t cc, bool reuse)
+{
+    WfOptPhysMop input[] = {
+        wf_ke_mop(WF_MOP2_ADD_RR, 4u, 0u, 0u, 1u),
+        last,
+        test,
+        { .op = WF_MOP2_JCC, .cc_scale = cc },
+    };
+    WfOptBlock blocks[3] = { { .succ_count = 2u } };
+    uint32_t succs[] = { 1u, 2u };
+    const WfOptFunc fn = { .blocks = blocks, .succs = succs };
+    uint32_t off = 0u, count = 4u, label = 0u;
+    const WfOptB2FuncOut b2 = { .pmops = input, .bb_pmop_off = &off, .bb_pmop_cnt = &count };
+    WfOptEmitOut out = { .label_op = &label };
+    WfOptPhysMop ops[8];
+    WfEmit e = { .fn = &fn, .b2 = &b2, .out = &out, .ops = ops, .op_cap = 8u, .next_label = 2u, .isa = BUSTER_WF_B2_ISA_ALL };
+    wf_ke_block(&e, NULL, 0u, 0u);
+    const uint32_t j = reuse ? 2u : 3u;
+    const bool ok = e.refused == NULL && e.op_count == j + 1u && memcmp(ops, input, j * sizeof(*ops)) == 0 &&
+                    ops[j].op == WF_MOP2_JCC && ops[j].cc_scale == cc && ops[j].disp == 1;
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [K-Emit]: op %u width %u imm %d, test %u width %u, cc %u, expected %s\n",
+                last.op, last.width, last.disp, test.op, test.width, cc, reuse ? "direct branch" : "explicit test");
+    }
+    return ok;
+}
+
+static bool b2_run_zero_branches(void)
+{
+    const uint8_t eq = BUSTER_WF_EMIT_CC_E, ne = BUSTER_WF_EMIT_CC_NE, none = BUSTER_WF_B2_REG_NONE;
+    const WfOptPhysMop add = wf_ke_mop(WF_MOP2_ADD_RR, 4u, 0u, 0u, 1u);
+    const WfOptPhysMop test = wf_ke_mop(WF_MOP2_TEST_RR, 4u, none, 0u, 0u);
+    WfOptPhysMop cmp = wf_ke_mop(WF_MOP2_CMP_RI, 4u, none, 0u, none);
+    cmp.flags = BUSTER_WF_PMOP_F_HAS_IMM;
+    bool ok = b2_emit_zero_branch(add, test, eq, true) && b2_emit_zero_branch(add, cmp, ne, true) &&
+              b2_emit_zero_branch(wf_ke_mop(WF_MOP2_SUB_RR, 4u, 0u, 0u, 1u), test, ne, true) &&
+              b2_emit_zero_branch(wf_ke_mop(WF_MOP2_AND_RR, 4u, 0u, 0u, 1u), test, eq, true) &&
+              b2_emit_zero_branch(wf_ke_mop(WF_MOP2_OR_RR, 4u, 0u, 0u, 1u), test, ne, true) &&
+              b2_emit_zero_branch(wf_ke_mop(WF_MOP2_NEG, 4u, 0u, 0u, none), test, eq, true) &&
+              b2_emit_zero_branch(add, cmp, BUSTER_WF_EMIT_CC_L, false) &&
+              b2_emit_zero_branch(wf_ke_mop(WF_MOP2_SUB_RR, 4u, 1u, 1u, 2u), test, ne, false) &&
+              b2_emit_zero_branch(wf_ke_mop(WF_MOP2_MUL_RR, 4u, 0u, 0u, 1u), test, eq, false) &&
+              b2_emit_zero_branch(wf_ke_mop(WF_MOP2_SHLX, 4u, 0u, 0u, 1u), test, eq, false) &&
+              b2_emit_zero_branch(add, wf_ke_mop(WF_MOP2_TEST_RR, 4u, none, 0u, 1u), eq, false);
+    WfOptPhysMop imm = wf_ke_mop(WF_MOP2_ADD_RI, 4u, 0u, 0u, none);
+    imm.flags = BUSTER_WF_PMOP_F_HAS_IMM;
+    imm.disp = 3;
+    ok = ok && b2_emit_zero_branch(imm, test, eq, true);
+    imm.op = WF_MOP2_MUL_RI;
+    ok = ok && b2_emit_zero_branch(imm, test, eq, false);
+    WfOptPhysMop load = wf_ke_mop(WF_MOP2_ADD_RM, 4u, 0u, 0u, 1u);
+    load.flags = BUSTER_WF_PMOP_F_HAS_MEM;
+    ok = ok && b2_emit_zero_branch(load, test, ne, true);
+    cmp.disp = 1;
+    ok = ok && b2_emit_zero_branch(add, cmp, ne, false);
+    cmp.disp = 0;
+    cmp.flags |= BUSTER_WF_PMOP_F_HAS_MEM;
+    ok = ok && b2_emit_zero_branch(add, cmp, ne, false);
+    for (uint8_t w = 1u; ok && w <= 8u; w *= 2u)
+    {
+        const WfOptPhysMop check = wf_ke_mop(WF_MOP2_TEST_RR, w, none, 0u, 0u);
+        ok = b2_emit_zero_branch(add, check, ne, w == 4u) &&
+             b2_emit_zero_branch(wf_ke_mop(WF_MOP2_XOR_RR, w, 0u, 0u, 1u), check, eq, w >= 4u);
+        for (uint8_t op = WF_MOP2_SHL_RI; ok && op <= WF_MOP2_SAR_RI; op += 1u)
+        {
+            WfOptPhysMop shift = wf_ke_mop(op, w, 0u, 0u, none);
+            shift.flags = BUSTER_WF_PMOP_F_HAS_IMM;
+            ok = b2_emit_zero_branch(shift, check, eq, false);
+            shift.disp = 32;
+            ok = ok && b2_emit_zero_branch(shift, check, ne, w == 8u);
+            shift.disp = 64;
+            ok = ok && b2_emit_zero_branch(shift, check, ne, false);
+            shift.disp = 3;
+            ok = ok && b2_emit_zero_branch(shift, check, eq, w >= 4u || op != WF_MOP2_SHL_RI);
+        }
+    }
+    return ok;
+}
+
 // An unused fixed local takes no frame space but its alignment still constrains K-Emit.
 static bool b2_run_emit_needs(bool quiet)
 {
@@ -6102,7 +6184,7 @@ int main(int argc, char** argv)
               b2_run_float_conditions(quiet) && b2_run_fcmp_barrier_controls(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_frame_placement(quiet) && b2_run_operand_symbols(quiet) &&
-              b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
+              b2_run_emit_needs(quiet) && b2_run_zero_branches() && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
               b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_branch_slots(quiet) && b2_run_home_match(quiet) && b2_run_vec_shift_imm(quiet) &&
               b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_chained_addr_and_rot2(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
               b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet) && b2_run_agg_undef_ret_checker(quiet) &&

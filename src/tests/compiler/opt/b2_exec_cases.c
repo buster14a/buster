@@ -477,6 +477,40 @@ static void b2x_gen_compare(B2xGen* g)
     static const char* const types[5] = { "i8", "i16", "i32", "i64", "ptr" };
     static const char* const picks[8] = { "i8", "i16", "i32", "i64", "f32", "f64", "ptr", "i1" };
 #define BUSTER_B2X_ARMS "bb1:\n  %50:i32 = iconst 1\n  ret %50\nbb2:\n  %51:i32 = iconst 2\n  ret %51\n"
+    // Branch on the result, including widths which the ALU computes in a wider register (#7132).
+    for (uint32_t t = 0u; t < 4u; t += 1u)
+    {
+        const char* const ty = types[t];
+        // Return the live result in one arm so a swapped subtraction is observable even though its zero test is unchanged.
+        static const char* const ops[] = { "add", "sub", "and", "or", "xor", "mul" };
+        for (uint32_t i = 0u; i < BUSTER_B2X_COUNT(ops); i += 1u)
+        {
+            b2x_def(g, B2X_ANY, "zero_$a_$b", "$b, $b", "$b",
+                    "  %2:$b = $a %0, %1\n  %3:$b = iconst 0\n  %4:i1 = icmp eq %2, %3\n  cond_br %4, bb1, bb2\nbb1:\n  %5:$b = iconst 11\n  ret %5\nbb2:\n  ret %2\n",
+                    BUSTER_B2X_ARGS(ops[i], ty));
+        }
+        static const char* const shifts[] = { "shl", "lshr", "ashr" };
+        for (uint32_t i = 0u; i < BUSTER_B2X_COUNT(shifts); i += 1u)
+        {
+            b2x_def(g, B2X_ANY, "zero_$a_$b", "$b", "i32",
+                    "  %1:$b = iconst 3\n  %2:$b = $a %0, %1\n  %3:$b = iconst 0\n  %4:i1 = icmp eq %2, %3\n  cond_br %4, bb1, bb2\n" BUSTER_B2X_ARMS,
+                    BUSTER_B2X_ARGS(shifts[i], ty));
+        }
+        b2x_def(g, B2X_ANY, "nonzero_neg_$a", "$a", "i32",
+                "  %1:$a = neg %0\n  %2:$a = iconst 0\n  %3:i1 = icmp ne %2, %1\n  cond_br %3, bb1, bb2\n" BUSTER_B2X_ARMS, BUSTER_B2X_ARGS(ty));
+        // A count of zero preserves the flags of the subtraction, which tests another value.
+        b2x_def(g, B2X_ANY, "zero_shift_$a", "$a, $a", "$a",
+                "  %2:$a = sub %1, %0\n  %3:$a = iconst 0\n  %4:$a = shl %0, %3\n  %5:i1 = icmp eq %4, %3\n  cond_br %5, bb1, bb2\nbb1:\n  ret %0\nbb2:\n  ret %2\n", BUSTER_B2X_ARGS(ty));
+        if (t >= 2u)
+        {
+            b2x_def(g, B2X_SHIFT, "zero_variable_$a", "$a, $a", "i32",
+                    "  %2:$a = shl %0, %1\n  %3:$a = iconst 0\n  %4:i1 = icmp ne %2, %3\n  cond_br %4, bb1, bb2\n" BUSTER_B2X_ARMS, BUSTER_B2X_ARGS(ty));
+        }
+    }
+    b2x_def(g, B2X_ANY, "zero_clobbered", "i32, i32", "i32",
+            "  %2:i32 = iconst 1\n  %3:i32 = sub %0, %2\n  %4:i32 = add %1, %2\n  %5:i32 = iconst 0\n  %6:i1 = icmp ne %3, %5\n  cond_br %6, bb1, bb2\nbb1:\n  ret %3\nbb2:\n  ret %4\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "zero_truncated", "i64", "i32",
+            "  %1:i64 = iconst 1\n  %2:i64 = add %0, %1\n  %3:i32 = trunc %2\n  %4:i32 = iconst 0\n  %5:i1 = icmp eq %3, %4\n  cond_br %5, bb1, bb2\n" BUSTER_B2X_ARMS, BUSTER_B2X_ARGS(""));
     for (uint32_t p = 0u; p < WF_IR_ICMP_COUNT; p += 1u)
     {
         for (uint32_t t = 0u; t < 5u; t += 1u)
