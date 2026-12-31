@@ -1944,7 +1944,10 @@ static bool wfs_test_run_hold(const char* directory, const char* self, const cha
 // All files are the manifest's, so nothing else stops it. In place of wf_bench a script records the flag env vars it received for --sweep time.
 static bool wfs_test_holds(const char* work)
 {
-    static const char* const stub_cmd = "printf '#!/bin/sh\\nprintf \"base_set=%%s\\\\nbase=%%s\\\\nhead_set=%%s\\\\nhead=%%s\\\\n\" \"${BENCH_WAVEFRONT_BASE_FLAGS+1}\" \"${BENCH_WAVEFRONT_BASE_FLAGS-}\" \"${BENCH_WAVEFRONT_FLAGS+1}\" \"${BENCH_WAVEFRONT_FLAGS-}\" > \"${0%%%%/*}/timed\"\\nexit 1\\n' > wf_bench && chmod +x wf_bench";
+    static const char* const stub_script =
+        "#!/bin/sh\n"
+        "printf 'base_set=%s\\nbase=%s\\nhead_set=%s\\nhead=%s\\n' \"${BENCH_WAVEFRONT_BASE_FLAGS+1}\" \"${BENCH_WAVEFRONT_BASE_FLAGS-}\" \"${BENCH_WAVEFRONT_FLAGS+1}\" \"${BENCH_WAVEFRONT_FLAGS-}\" > \"${0%/*}/timed\"\n"
+        "exit 1\n";
     static const struct
     {
         WfsMode mode;
@@ -1973,8 +1976,9 @@ static bool wfs_test_holds(const char* work)
     {
         const char* const only = cases[c].mode == WFS_MODE_CXX ? BUSTER_WFB_HEADERS : "sqlite3";
         const bool made = wfs_test_drivers_mode(directory, cases[c].mode, cases[c].kind, false) &&
-                          wfs_shell("cd '%s' && %s && echo x > wavefront-inputs/x && { echo '%s aaaa bbbb' && %s; } > manifest",
-                                    directory, stub_cmd, cases[c].settings, wfs_hashes(only)) == 0;
+                          wfs_test_file(self, stub_script) && chmod(self, 0755) == 0 &&
+                          wfs_shell("cd '%s' && echo x > wavefront-inputs/x && { echo '%s aaaa bbbb' && %s; } > manifest",
+                                    directory, cases[c].settings, wfs_hashes(only)) == 0;
         bool failed = false;
         bool timed = false;
         const bool ran = made && wfs_test_run_hold(directory, self, diag_path, &failed, &timed);
@@ -2018,8 +2022,9 @@ static bool wfs_test_holds(const char* work)
     for (size_t c = 0u; c < sizeof(mixed) / sizeof(mixed[0]); c += 1u)
     {
         const bool made = wfs_test_pair_drivers(directory, mixed[c].base_kind, mixed[c].head_kind) &&
-                          wfs_shell("cd '%s' && %s && echo x > wavefront-inputs/x && { echo '%s' && %s; } > manifest",
-                                    directory, stub_cmd, mixed[c].header, wfs_hashes("sqlite3")) == 0;
+                          wfs_test_file(self, stub_script) && chmod(self, 0755) == 0 &&
+                          wfs_shell("cd '%s' && echo x > wavefront-inputs/x && { echo '%s' && %s; } > manifest",
+                                    directory, mixed[c].header, wfs_hashes("sqlite3")) == 0;
         bool failed = false;
         bool timed = false;
         const bool ran = made && wfs_test_run_hold(directory, self, diag_path, &failed, &timed);
