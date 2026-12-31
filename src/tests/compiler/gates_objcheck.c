@@ -450,11 +450,11 @@ static bool wf_oc_rows_control(WfOcRow* made, WfOcRow* seen, uint32_t count)
 }
 
 // Joins the records of the RUNS runs' -O2 objects, which buster-opt wrote, with wf_objcheck's.
-static bool wf_oc_join(const WfOptPool* pool, uint32_t runs)
+static bool wf_oc_join(const WfOptPool* pool, uint32_t runs, char why[512])
 {
-    char path[PATH_MAX], why[512];
+    char path[PATH_MAX];
     WfOcRow* const made = (WfOcRow*)calloc(2u * BUSTER_WF_OC_UNITS, sizeof(*made));
-    WfOcRow* const seen = made + BUSTER_WF_OC_UNITS;
+    WfOcRow* const seen = made != NULL ? made + BUSTER_WF_OC_UNITS : NULL;
     uint32_t made_count = 0u;
     uint32_t seen_count = 0u;
     uint32_t functions = 0u;
@@ -473,10 +473,6 @@ static bool wf_oc_join(const WfOptPool* pool, uint32_t runs)
         snprintf(path, sizeof(path), "%.3000s/%s.jsonl", pool->dir, wf_oc_modes[1]);
         seen_count = wf_oc_rows(path, seen, 0u);
         ok = wf_oc_rows_fit(made, made_count, seen, seen_count, why);
-        if (!ok)
-        {
-            fprintf(stderr, "[objcheck] FAIL: %s\n", why);
-        }
     }
     ok = ok && wf_oc_rows_control(made, seen, made_count);
     for (uint32_t i = 0u; i < made_count; i += 1u)
@@ -496,6 +492,32 @@ static bool wf_oc_join(const WfOptPool* pool, uint32_t runs)
                made_count, checked, functions);
     }
     free(made);
+    return ok;
+}
+
+// A byte comparison is evidence only after the object and fault checks and the join of the two records pass.
+static bool wf_oc_finish(const WfOptPool* pool, uint32_t runs, bool checked, FILE* report, char why[512])
+{
+    const bool ok = checked && wf_oc_join(pool, runs, why);
+    if (report != NULL)
+    {
+        fputs(ok ? "evidence end\n" : "evidence void objcheck failed after comparing the objects\n", report);
+    }
+    return ok;
+}
+
+// Keep the checker's records but omit buster-opt's. Even with all the checkers passing, the report must be void.
+static bool wf_oc_finish_control(const WfOptPool* pool)
+{
+    char line[128] = "", why[512] = "";
+    FILE* const file = fmemopen(line, sizeof(line), "w");
+    bool ok = file != NULL && !wf_oc_finish(pool, 0u, true, file, why);
+    ok = (file == NULL || fclose(file) == 0) && ok;
+    ok = ok && strstr(why, "has no record from buster-opt") != NULL && strcmp(line, "evidence void objcheck failed after comparing the objects\n") == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "[objcheck] FAIL: missing producer records didn't void the report\n");
+    }
     return ok;
 }
 
@@ -980,7 +1002,6 @@ static void wf_oc_same_drivers(const WfGateCfg* cfg)
         printf("  [objcheck]   %s\n", version);
         printf("evidence toolchain clang %s\n", strlen(version) > 16u ? version + strlen(version) - 16u : "unknown");
     }
-    printf("evidence end\n");
 }
 
 // The objects of both revisions' drivers, at both levels.
@@ -1055,7 +1076,13 @@ static bool wf_gate_objcheck(const WfGateCfg* cfg)
             snprintf(what, sizeof(what), "objcheck %s", m < BUSTER_WF_OC_MODES ? wf_oc_modes[m] : "faults");
             ok = wf_oc_wait(pid[m], what, log[m]) && ok;
         }
-        ok = ok && wf_oc_join(&pool, pool.count);
+        char why[512] = "";
+        ok = ok && wf_oc_finish_control(&pool);
+        ok = wf_oc_finish(&pool, pool.count, ok, parent ? stdout : NULL, why);
+        if (!ok && why[0] != '\0')
+        {
+            fprintf(stderr, "[objcheck] FAIL: %s\n", why);
+        }
     }
     wf_opt_pool_close(&pool);
     for (uint32_t i = 0u; i < wf_oc_count; i += 1u)
