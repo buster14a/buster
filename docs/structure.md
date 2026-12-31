@@ -325,7 +325,7 @@ Each step changes its guides in the same pull request. Every new check first fai
   under old and new names until the backlog is past the move.
 
 **`wf_bench --sweep` needs more than that,** and the steps are measured with it. It builds both revisions itself, from
-`drivers.flags`, `app/cc.c`, `app/opt.c`, `tools/dev/pad.c` and the optimizer's flags, and knows eight hot functions by
+`drivers.flags`, `app/cc.c`, `app/opt.c`, `tools/dev/pad.c` and the optimizer's flags, and knows the hot functions by
 name. So it learns with each step:
 
 | Step | What the sweep learns |
