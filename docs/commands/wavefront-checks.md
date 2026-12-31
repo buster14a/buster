@@ -322,7 +322,7 @@ build/wf_gates --fixture errors build/buster-cc clang build/buster-opt # or name
   driver, including the 20-error limit, and checks for stale objects and depfiles. The driver suite checks a refusal
   that completing the input would hide and the report of a failed manifest request with two errors. The next
   request stays unstarted until a new invocation runs it with a separate report.
-- **Errors beside refusals:** `diag/error-bodies.txt` has 38 bodies, one for each place in `-O0`'s lowering of a body whose
+- **Errors beside refusals:** `diag/error-bodies.txt` has examples for each place in `-O0`'s lowering whose
   error `buster-opt` lost when nothing but B1 read it. Each goes into eight functions (`wf_er_functions`): alone, held back until
   something names it, and in six that B1, K-Emit or the last step refuse. The error comes first, with `--opt-strict` too. A valid
   body in each shows that the function is still refused, for the reason that its row gives.
@@ -543,8 +543,8 @@ What is never read is held to the pairs alone: the body of a struct that nothing
 Items past the end of a braced initializer are stepped over, as clang discards them, and an attribute's own arguments
 are read only for the attributes that change the object.
 
-- **Fixtures:** `src/samples/compiler/diag/tokens-bad.txt` has 288 invalid one-line units, each refused by clang and
-  gcc, and `tokens-ok.txt` 108 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the
+- **Fixtures:** `src/samples/compiler/diag/tokens-bad.txt` has invalid one-line units, each refused by clang and
+  gcc, and `tokens-ok.txt` has valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the
   declarators'
   values with clang's.
 - **Cost** on the 9700X against `47ced26bf`: 0.49% more user instructions on `sqlite3.c`, 0.39% on `shell.c`, 0.53% on
@@ -621,6 +621,9 @@ values with has [a test of its own](#floating-constants-wf_number_test-6274).
   fails if clang gives one answer to everything.
 
 ## C17 diagnostic pairs (#5636)
+
+For the count at your revision, run the diagnostic fixture below. The [C compatibility matrix](../c-compatibility.md)
+records the count at its pinned revision. Compare the same set of pairs when checking a change over time.
 
 C17 5.1.1.3 requires a diagnostic for every syntax-rule or constraint violation. `src/samples/compiler/diag/` checks
 that requirement in reviewed shards of pairs: each id has a `-bad` unit with one violation and a minimally changed
