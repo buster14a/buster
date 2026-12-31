@@ -460,22 +460,20 @@ was not parsed, and the assignment stored an uninitialized register (`main`'s co
 registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_decl_item_cold` reads nested
 declarators level by level, without recursion (#6041).
 
-Not yet diagnosed: the types of a direct call's arguments ([#6492](https://github.com/buster14a/buster/issues/6492)),
-assignment to a `const` object or to an rvalue, and what is in an `inline` function that nothing calls
-([#6501](https://github.com/buster14a/buster/issues/6501)). Comparisons such as `p == 1` still have no message.
+Gaps include direct call argument types ([#6492](https://github.com/buster14a/buster/issues/6492)), assignment to
+const objects or rvalues, unused inline bodies ([#6501](https://github.com/buster14a/buster/issues/6501)) and `p == 1`.
 
 <a id="pedantic"></a>
-For `sizeof(void)` and `sizeof` on void expressions, `-pedantic` warns and keeps the object and dependency files.
-`-pedantic-errors` rejects the unit and removes stale outputs ([#6493](https://github.com/buster14a/buster/issues/6493)).
-System headers and `__extension__` suppress these diagnostics. Warnings appear in source order within each file, starting
-with the main file and then each included header. A full buffer or failed allocation stops compilation.
+For `sizeof(void)` and void expressions, `-pedantic` warns and keeps object and dependency files.
+`-pedantic-errors` removes stale outputs and rejects the unit ([#6493](https://github.com/buster14a/buster/issues/6493)).
+System headers and `__extension__` suppress these diagnostics. Warnings follow source order per file, main first.
+Buffer exhaustion or allocation failure stops compilation.
 
-- **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' suite runs
-  after the pairs (`wf_gates`' `self` gate; `--fixture errors` has `buster-opt` say the same): each unit with a message
-  (one per rule above) must be refused by clang and by `buster-cc` with that message and no object; each unit without,
-  a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
-  named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
-  values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
+The `self` gate runs `wf_gates --fixture required BUSTER_WF_CC [CLANG]` after the diagnostic pairs. Clang and
+`buster-cc` must reject each invalid unit with the expected message and no object. The `errors` fixture checks
+`buster-opt` too. Both compilers must accept the controls for `offsetof`, `sizeof`, self-reference, `__func__`,
+typedef-like members, parenthesized declarators, nested `continue`, labels, distinct promoted cases, skipped
+`#bogus`, `#warning` and a void return expression.
 
 ## Multiple errors in a C unit (#6533)
 
