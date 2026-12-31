@@ -9,6 +9,8 @@ Part of [the wavefront guide](wavefront.md).
 ./build/wf_gates --fixture values build/buster-cc clang
 ```
 
+- `math_rel.c` and `math_rel_atomic.c` ([#6742](https://github.com/buster14a/buster/issues/6742)) check the six
+  `<math.h>` comparisons, quiet NaNs, constant folding and single evaluation of wide atomic operands.
 - `long_double.c` ([#5559](https://github.com/buster14a/buster/issues/5559)): `l`/`L` floating constants have
   type `long double` in `sizeof`, `_Generic`, usual arithmetic conversions and prototyped calls; their 80-bit
   x87 values (including `0.1L`, `1.0L / 3`, `1e4000L`, a denormal, `LDBL_MAX`, `LDBL_MIN` and `LDBL_EPSILON`)

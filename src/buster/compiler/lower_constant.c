@@ -2232,6 +2232,12 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+    WF_CE_BUILTIN_ISGREATER,
+    WF_CE_BUILTIN_ISGREATEREQUAL,
+    WF_CE_BUILTIN_ISLESS,
+    WF_CE_BUILTIN_ISLESSEQUAL,
+    WF_CE_BUILTIN_ISLESSGREATER,
+    WF_CE_BUILTIN_ISUNORDERED,
     WF_CE_BUILTIN_ALWAYS_LOCK_FREE,
     WF_CE_BUILTIN_C11_LOCK_FREE,
 } WfCeBuiltin;
@@ -2288,6 +2294,12 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateright64", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_ULONG, WF_BT_ULONG, 2u },
     { "strlen", WF_CE_BUILTIN_STRLEN, WF_BT_NONE, WF_BT_ULONG, 1u },
+    { "isgreater", WF_CE_BUILTIN_ISGREATER, WF_BT_ANY, WF_BT_INT, 2u },
+    { "isgreaterequal", WF_CE_BUILTIN_ISGREATEREQUAL, WF_BT_ANY, WF_BT_INT, 2u },
+    { "isless", WF_CE_BUILTIN_ISLESS, WF_BT_ANY, WF_BT_INT, 2u },
+    { "islessequal", WF_CE_BUILTIN_ISLESSEQUAL, WF_BT_ANY, WF_BT_INT, 2u },
+    { "islessgreater", WF_CE_BUILTIN_ISLESSGREATER, WF_BT_ANY, WF_BT_INT, 2u },
+    { "isunordered", WF_CE_BUILTIN_ISUNORDERED, WF_BT_ANY, WF_BT_INT, 2u },
 };
 
 // The same for those that have a keyword.
@@ -2418,6 +2430,37 @@ static WfConst wf_ce_complex_cold(WfEngine* eng, const WfConst* re, const WfCons
     return r;
 }
 
+// __builtin_isgreater..__builtin_isunordered on two real operands with at least one real floating type (#6742).
+BUSTER_WF_COLD
+static WfConst wf_ce_fp_rel_cold(WfEngine* eng, WfCeBuiltin which, const WfConst* a, const WfConst* b)
+{
+    static const uint8_t masks[6] = {
+        WF_REAL_GREATER,
+        WF_REAL_GREATER | WF_REAL_EQUAL,
+        WF_REAL_LESS,
+        WF_REAL_LESS | WF_REAL_EQUAL,
+        WF_REAL_LESS | WF_REAL_GREATER,
+        WF_REAL_UNORDERED,
+    };
+    const WfType type = wf_type_int(WF_RANK_INT, false);
+    const uint8_t facts = wf_facts_both(a->facts, b->facts);
+    WfConst r = wf_const_lose(wf_const_known(a) ? *b : *a, type, WF_REASON_OPERANDS);
+    if (!eng->failed && !wf_fp_rel_invalid_cold(eng, a->type.word, b->type.word))
+    {
+        const WfType common = wf_type_arithmetic(eng, a->type, b->type);
+        const WfConst ca = wf_const_cast(eng, *a, common);
+        const WfConst cb = wf_const_cast(eng, *b, common);
+        if (wf_const_known(&ca) && ca.kind == WF_CONST_FLOAT && wf_const_known(&cb) && cb.kind == WF_CONST_FLOAT)
+        {
+            const WfRealFormat format = wf_type_real_format(common);
+            const WfRealOrder order = wf_real_compare(format, ca.real.re, cb.real.re);
+            const bool holds = ((uint32_t)order & (uint32_t)masks[which - WF_CE_BUILTIN_ISGREATER]) != 0u;
+            r = wf_const_builtin(holds ? 1 : 0, type, facts);
+        }
+    }
+    return r;
+}
+
 // The value of a builtin for the operands a and b, which have their parameters' types; b is a again where there is one.
 BUSTER_WF_COLD
 static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a, WfConst b)
@@ -2432,6 +2475,10 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     else if (row->builtin == WF_CE_BUILTIN_COMPLEX)
     {
         r = wf_ce_complex_cold(eng, &a, &b);
+    }
+    else if (row->builtin >= WF_CE_BUILTIN_ISGREATER && row->builtin <= WF_CE_BUILTIN_ISUNORDERED)
+    {
+        r = wf_ce_fp_rel_cold(eng, (WfCeBuiltin)row->builtin, &a, &b);
     }
     else if (row->builtin == WF_CE_BUILTIN_C11_LOCK_FREE)
     {
@@ -2814,7 +2861,8 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "incompatible argument type for atomic builtin");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        const bool fp_rel = row->builtin >= WF_CE_BUILTIN_ISGREATER && row->builtin <= WF_CE_BUILTIN_ISUNORDERED;
+        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX || fp_rel ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
         frame.args += 1u;
         if (frame.args < row->args)
         {

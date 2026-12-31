@@ -86,6 +86,8 @@ struct F128One f128_one(struct F128One s);
 struct F128Pair f128_pair(struct F128Pair p);
 Q f128_callers(int k);
 Q f128_callers_ext(int k);
+int f128_rel(Q a, Q b);
+int f128_rel_mix(Q a, double d, long double ld, int i, F128S128 s128, int* ca, int* cb);
 
 Q f128_h_mixed(int a, Q b, double c, Q d, long e, float f, Q g)
 {
@@ -167,9 +169,9 @@ int main(void)
             pq(name, f128_mul(vals[i], vals[j]));
             snprintf(name, sizeof(name), "div %u %u", i, j);
             pq(name, f128_div(vals[i], vals[j]));
-            printf("cmp %u %u %d%d%d%d%d%d %d%d\n", i, j, f128_eq(vals[i], vals[j]), f128_ne(vals[i], vals[j]),
+            printf("cmp %u %u %d%d%d%d%d%d %d%d %d\n", i, j, f128_eq(vals[i], vals[j]), f128_ne(vals[i], vals[j]),
                    f128_lt(vals[i], vals[j]), f128_le(vals[i], vals[j]), f128_gt(vals[i], vals[j]), f128_ge(vals[i], vals[j]),
-                   f128_and(vals[i], vals[j]), f128_or(vals[i], vals[j]));
+                   f128_and(vals[i], vals[j]), f128_or(vals[i], vals[j]), f128_rel(vals[i], vals[j]));
         }
         snprintf(name, sizeof(name), "neg %u", i);
         pq(name, f128_neg(vals[i]));
@@ -288,5 +290,10 @@ int main(void)
     printf("pair %d %g\n", pr.tag, pr.d);
     pq("callers", f128_callers(11));
     pq("callers_ext", f128_callers_ext(11));
+    int rca = 0;
+    int rcb = 0;
+    const int rm0 = f128_rel_mix(1.0q / 3, 1.0 / 3, 1.0L / 3, 0, -((F128S128)1 << 80), &rca, &rcb);
+    const int rm1 = f128_rel_mix(0.0q / 0.0q, 1.0, 1.0L, 1, 1, &rca, &rcb);
+    printf("relmix %d %d %d %d\n", rm0, rm1, rca, rcb);
     return 0;
 }
