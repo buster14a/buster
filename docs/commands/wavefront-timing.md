@@ -128,15 +128,20 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   Only `report` decides completeness and the gate from samples and receipts. Neither clocks nor a successful
   controller exit establish either.
 
-  - **Order.** Each round runs main, head, head and main, two fresh copies an arm, so four a build. An arm's place in
-    the round alone reads up to 0.7%: c-testsuite's `main-again` was 1.0075 of `main` in the order main, head, main-again
-    (#6214).
-  - **The gate** reads the slowest placement. A corpus over 1.01 at a pad is timed there again for all 25 rounds with
-    eight copies a build, and that ratio decides. The report gives both, and the second one's own control and copy spread.
+  - **Order (#7192).** Each round runs two fresh sets of four files on the first pass (four sets on a retest), each
+    copy twice in a row with only the second run counted after warm-up round 0. Even sets (0, 2) run `main`, `head`,
+    `head-again`, `main-again`; odd sets (1, 3) run `head-again`, `main-again`, `main`, `head`, so any slow place in
+    the quartet hits main and head equally without extra runs. Earlier fixed-order sweeps ran every set in the even
+    order, where slow ends could hide a loss (`#6214` saw up to 0.7% by position). Standalone `--pair`, `--both-orders`,
+    `--linker` and `--build-times` keep their existing schedules.
+  - **The gate** reads the slowest placement (exact `1.01` passes). A corpus over 1.01 at a pad is timed there again
+    for all 25 rounds with eight copies a build, and that ratio decides. The report gives both, and the second one's
+    own control and copy spread.
   - **Clear passes.** The first pass takes up to 25 rounds at every placement. After odd rounds 13 through 23, a cell can
-    finish if every possible completion would put the 25-round ratio strictly below 1.0075 and within 0.5 percentage
-    points of the current estimate. This leaves 0.25 percentage points clear of the 1% limit. Otherwise the same copies
-    keep running. Standalone `--pair` and `--corpora` still use the requested round count.
+    finish if every possible completion would put the 25-round ratio strictly below 1.0075 (equality at 1.0075 refuses,
+    so any ratio >= 1.0075 runs all 25 rounds) and within 0.5 percentage points of the current estimate. This leaves
+    0.25 percentage points clear of the 1% limit. Otherwise the same copies keep running; retests always run all 25
+    rounds. Standalone `--pair` and `--corpora` still use the requested round count.
 
     For each copy, the median of 25 after-itself times is both the 13th smallest and the 13th largest. Its smallest
     possible final value is the 13th largest time so far, and its largest possible value is the 13th smallest. Divide
@@ -188,7 +193,11 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     `--perf-stages` or `wf_memtrace` to attribute a difference.
   - **What counts.** `DIR/manifest` has the corpora, the driver's flag (or a `sweep-v2` header naming both sides), both revisions and the hashes of `wf_bench`, the drivers
     and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
-    count only with every run of every recorded round once, in order. Use the current `wf_bench` for `report`. It checks
+    count only with every run of every recorded round once, in order. New receipts carry `order=alternating-sets` before
+    `rounds=` and validate `first`, `warmup` and `sample` arm/copy/predecessor sequences against the alternating-sets
+    schedule; legacy receipts without `order=` (ordinary or `sweep-v2`) read as fixed order and reproduce archived
+    reports byte for byte. Unknown, malformed or mismatched order tokens fail closed, and one sweep cannot mix legacy
+    and alternating-sets cells. Use the current `wf_bench` for `report`. It checks
     the receipt's `rounds=` against the samples and recomputes both bounds for short runs. Earlier 25-round receipts
     still count. For tools that include `tools/dev/bench.c`, check `wfs_ratio`'s `read` flag and use that cell's
     `rounds` for
