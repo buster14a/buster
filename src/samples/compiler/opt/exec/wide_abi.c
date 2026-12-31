@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// System V x86-64's calling convention for vectors wider than 16 bytes with an AVX target (#5849). Like abi.c, this file is
-// compiled twice, once with -DSIDE=a -DOTHER=b and once the other way round, by any two compilers and one -march of
-// x86-64-v3 or x86-64-v4, and abi_main.c links the two. Each side passes the other vectors, and structs and unions that hold
+// System V x86-64's calling convention for vectors wider than 16 bytes with an AVX target (#5849, #7194). Like abi.c, this file
+// is compiled twice, once with -DSIDE=a -DOTHER=b and once the other way round, by any two compilers with an explicit width
+// selector (-DWIDE=32 for x86-64-v3, -DWIDE=64 for x86-64-v4) so both sides always select the same interface regardless of
+// compiler predefined macros, and abi_main.c links the two. Each side passes the other vectors, and structs and unions that hold
 // one, in and out of ymm and zmm registers, past the eighth register, unnamed, without a prototype and through a pointer.
 // With -DPSABI it also passes what clang alone passes in another way than the psABI says, for a pair without clang, and with
-// -DCLEAN it asks its own compiler for clear upper halves wherever it calls something without such a vector.
+// -DCLEAN it asks its own compiler for clear upper halves wherever it calls something without such a vector. Each side also
+// exports probe entry points that abi_main.c's SysV assembly stubs call to observe exact register vs memory passing locations.
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+
+#if !defined(WIDE) || (WIDE != 32 && WIDE != 64)
+#error "wide_abi.c requires -DWIDE=32 or -DWIDE=64"
+#endif
 
 #define CAT2(a, b) a##b
 #define CAT(a, b) CAT2(a, b)
@@ -50,6 +56,7 @@ typedef struct { struct { Float32 v; } in; } Nested32;
 typedef struct { V32 v[1]; } Array32;
 typedef struct { V32 v; int : 0; } ZeroBits32;
 typedef struct __attribute__((packed)) { Double32 v; } Packed32;
+typedef union { V32 v; float f; } WithFloat;
 typedef union { V32 v; double d; } WithDouble;
 typedef union { V32 v; float f[2]; } WithTwoFloats;
 typedef union { V32 v; struct { float a, b; } s; } WithFloats;
@@ -113,7 +120,7 @@ typedef struct { int none[0]; V32 v; } NoneFirst;
 #endif
 
 // What has a register is returned too. A result in memory is aligned_results_caller.c's subject.
-#ifdef __AVX512F__
+#if WIDE == 64
 #define EACH_RETURNED_TYPE(X) EACH_REGISTER_TYPE(X) EACH_SPLIT_TYPE(X) EACH_64_TYPE(X)
 #define EACH_ARGUMENT_TYPE(X) EACH_MEMORY_TYPE(X) EACH_SPLIT_MEMORY_TYPE(X)
 #else
@@ -360,7 +367,7 @@ static V64 local_scoped64(V64 v)
     return v + k;
 }
 
-#ifdef __AVX512F__
+#if WIDE == 64
 V64 THEIRS(scoped64)(V64 v);
 V64 MINE(scoped64)(V64 v)
 {
@@ -387,7 +394,7 @@ int upper_halves(void);
 #define IS_CLEAN 0
 #endif
 #define CHECK_CLEAN() CHECK(!IS_CLEAN || upper_halves() == 0)
-#ifdef __AVX512F__
+#if WIDE == 64
 #define EACH_HALVED_TYPE(X) X(V32) X(V64)
 #else
 #define EACH_HALVED_TYPE(X) X(V32)
@@ -460,7 +467,7 @@ int CAT(run_, SIDE)(void)
     const V64 v64 = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
     const V64 l64 = local_scoped64(v64);
     CHECK(l64[0] == 12 && l64[8] == 20 && l64[15] == 27);
-#ifdef __AVX512F__
+#if WIDE == 64
     const V64 s64 = THEIRS(scoped64)(v64);
     CHECK(s64[0] == 12 && s64[8] == 20 && s64[15] == 27);
     const Double64 d64 = { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 };
@@ -468,4 +475,48 @@ int CAT(run_, SIDE)(void)
     CHECK(t64.v[0][0] == 14.0 && t64.v[0][4] == 18.0 && t64.v[0][7] == 21.0);
 #endif
     return wrong;
+}
+
+// ABI location probe entry points (#7194). abi_main.c's SysV assembly stubs call these (callee direction) or are called by
+// them (caller direction) so each compiler's actual argument and result placement is observed directly without relying on
+// mixed-compiler execution or crashes.
+int wf_probe_classify_arg(const void* bytes, unsigned long size);
+void wf_probe_fill_ret(void* out, unsigned long size);
+int wf_probe_classify_caller_ret(const void* bytes, unsigned long size);
+
+#define EACH_PROBE_TYPE(X) X(V32) X(One32) X(WithFloat) X(V64) X(One64) X(WithInts) X(WithNothing) X(NoneFirst)
+#define DEFINE_PROBE_TYPE(T)                                                                                                 \
+    int MINE(probe_callee_arg_##T)(T v)                                                                                      \
+    {                                                                                                                        \
+        return wf_probe_classify_arg(&v, sizeof(T));                                                                         \
+    }                                                                                                                        \
+    void MINE(probe_caller_arg_##T)(void (*stub)(long, long, long, long, long, long, long, T, long),                         \
+                                    const T* p, long before, long after)                                                     \
+    {                                                                                                                        \
+        stub(0x101L, 0x202L, 0x303L, 0x404L, 0x505L, 0x606L, before, *p, after);                                             \
+    }                                                                                                                        \
+    T MINE(probe_callee_ret_##T)(void)                                                                                       \
+    {                                                                                                                        \
+        T v;                                                                                                                 \
+        wf_probe_fill_ret(&v, sizeof(T));                                                                                    \
+        return v;                                                                                                            \
+    }                                                                                                                        \
+    int MINE(probe_caller_ret_##T)(T (*stub)(void*), void* scratch)                                                          \
+    {                                                                                                                        \
+        T got = stub(scratch);                                                                                               \
+        return wf_probe_classify_caller_ret(&got, sizeof(T));                                                                \
+    }
+EACH_PROBE_TYPE(DEFINE_PROBE_TYPE)
+
+// Documented clang exception: a variadic function's named 32-byte vector is in a register for psABI/gcc/wavefront and in memory
+// for clang. Defined unconditionally so both psABI and clang compilers can be probed directly.
+int MINE(probe_callee_arg_NamedVarV32)(V32 v, ...)
+{
+    return wf_probe_classify_arg(&v, sizeof(V32));
+}
+
+void MINE(probe_caller_arg_NamedVarV32)(void (*stub)(long, long, long, long, long, long, long, V32, long, ...),
+                                        const V32* p, long before, long after)
+{
+    stub(0x101L, 0x202L, 0x303L, 0x404L, 0x505L, 0x606L, before, *p, after, 0);
 }
