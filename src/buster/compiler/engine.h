@@ -5401,7 +5401,7 @@ static inline bool wf_opt_changes_later(const WfEngine* eng, uint32_t id);
 static inline uint32_t wf_opt_stored_functions(const WfEngine* eng);
 static inline uint32_t wf_opt_reading_function(const WfEngine* eng);
 static inline bool wf_opt_should_capture(const WfEngine* eng);
-BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
+BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng, WfOptPredefKey key);
 BUSTER_WF_COLD static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_array);
 BUSTER_WF_COLD static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code);
 BUSTER_WF_COLD static bool wf_opt_rename_fn_cold(WfEngine* eng, uint32_t old_id, uint32_t new_id);

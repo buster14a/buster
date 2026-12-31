@@ -78,6 +78,36 @@ struct WfOptCfg
     const char* record_path; // --opt-verify=FILE's, which the driver writes, or NULL
 };
 
+// Every setting of WfOptCfg that decides predefined macros (#7193). Both wf_predef_cfg_hash_cold and
+// wf_opt_seed_predefs_cold consume only this value so a macro cannot read a setting that the key omits.
+typedef struct WfOptPredefKey WfOptPredefKey;
+struct WfOptPredefKey
+{
+    uint64_t isa_mask;
+    uint8_t opt_level;
+    uint8_t arch;
+    bool no_inline;
+    bool fast_math;
+    bool no_math_errno;
+    bool pic;
+    bool pie;
+};
+
+static inline WfOptPredefKey wf_opt_predef_key(const WfOptCfg* cfg)
+{
+    const WfOptPredefKey key = {
+        .isa_mask = cfg->isa_mask,
+        .opt_level = cfg->opt_level,
+        .arch = cfg->arch,
+        .no_inline = cfg->no_inline,
+        .fast_math = cfg->fast_math,
+        .no_math_errno = cfg->no_math_errno,
+        .pic = cfg->pic,
+        .pie = cfg->pie,
+    };
+    return key;
+}
+
 typedef struct WfOptIdentMeta WfOptIdentMeta;
 struct WfOptIdentMeta
 {
