@@ -1191,6 +1191,8 @@ static void wf_cli_write_warnings_cold(FILE* out, const WfEngine* eng, const cha
     {
         const WfDiagSrcMap* const sm = eng->diag_src;
         const uint32_t n = buf->count;
+        // Publication ends this unit's warning collection. Sorting invalidates the indices in ht.
+        // Before adding or rewinding warnings again, the next unit or diagnostic replay resets the table.
         wf_diag_heapsort_cold(buf->msgs, n);
         int32_t cur_file = -2;
         uint32_t cur_off = 0u;
