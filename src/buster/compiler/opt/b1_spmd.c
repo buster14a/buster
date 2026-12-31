@@ -1058,7 +1058,92 @@ static void wf_spmd_apply(WfSpmdBody* body, uint32_t fi, uint32_t open, bool gua
     }
 }
 
-static uint32_t wf_spmd_param_list_end(const WfEngine* eng, uint32_t pos, uint32_t end, bool require_param_opener)
+static bool wf_spmd_is_decl_prefix(const WfB1FnCtx* fc, const uint8_t* k, const uint32_t* d, const uint32_t* bindings,
+                                   const WfSpmdLoop* loop, uint32_t pos, uint32_t limit)
+{
+    uint32_t before = pos;
+    while (before > 0u)
+    {
+        if (k[before] == WF_TOK_STAR || k[before] == WF_TOK_LPAREN)
+        {
+            before -= 1u;
+        }
+        else if ((k[before] == WF_TOK_KW_CONST || k[before] == WF_TOK_KW_VOLATILE ||
+                  k[before] == WF_TOK_KW_RESTRICT) &&
+                 before > 1u &&
+                 (k[before - 1u] == WF_TOK_STAR || k[before - 1u] == WF_TOK_KW_CONST ||
+                  k[before - 1u] == WF_TOK_KW_VOLATILE || k[before - 1u] == WF_TOK_KW_RESTRICT))
+        {
+            before -= 1u;
+        }
+        else
+        {
+            break;
+        }
+    }
+    bool decl = false;
+    if (k[before] == WF_TOK_RBRACE)
+    {
+        const uint32_t open = wf_group_start(k, before);
+        const uint32_t kw = open > 1u && k[open - 1u] == WF_TOK_IDENT ? open - 2u : (open > 0u ? open - 1u : 0u);
+        decl = open > 0u && (k[kw] == WF_TOK_KW_STRUCT || k[kw] == WF_TOK_KW_UNION || k[kw] == WF_TOK_KW_ENUM);
+    }
+    else
+    {
+        const bool tag_type = k[before] == WF_TOK_IDENT && before > 0u &&
+                              (k[before - 1u] == WF_TOK_KW_STRUCT || k[before - 1u] == WF_TOK_KW_UNION ||
+                               k[before - 1u] == WF_TOK_KW_ENUM);
+        decl = tag_type ||
+               (k[before] == WF_TOK_IDENT && bindings[before] != 0u
+                    ? loop->storage[bindings[before]] == WF_TOK_KW_TYPEDEF
+                    : wf_b1d_is_decl_stmt_start(fc, k, d, before, limit));
+    }
+    if (!decl && k[before] == WF_TOK_COMMA)
+    {
+        for (uint32_t p = before; p > 1u && !decl;)
+        {
+            p -= 1u;
+            if (k[p] == WF_TOK_LPAREN || k[p] == WF_TOK_LBRACE || k[p] == WF_TOK_SEMI || k[p] == WF_TOK_COMMA)
+            {
+                break;
+            }
+            if (k[p] == WF_TOK_RPAREN || k[p] == WF_TOK_RBRACKET || k[p] == WF_TOK_RBRACE)
+            {
+                p = wf_group_start(k, p);
+            }
+            decl = bindings[p] == p;
+        }
+    }
+    return decl;
+}
+
+static bool wf_spmd_is_param_list_open(const WfB1FnCtx* fc, const uint8_t* k, const uint32_t* d, const uint32_t* bindings,
+                                       const WfSpmdLoop* loop, uint32_t lp)
+{
+    bool is_param = false;
+    uint32_t cur = lp - 1u;
+    if (k[cur] == WF_TOK_RPAREN || k[cur] == WF_TOK_IDENT)
+    {
+        while (cur > 1u && (k[cur] == WF_TOK_RPAREN || k[cur] == WF_TOK_RBRACKET))
+        {
+            const uint32_t start = wf_group_start(k, cur);
+            if (start >= cur)
+            {
+                break;
+            }
+            cur = start - 1u;
+        }
+        if (k[cur] == WF_TOK_IDENT && cur > 1u)
+        {
+            cur -= 1u;
+        }
+        is_param = cur > 0u && wf_spmd_is_decl_prefix(fc, k, d, bindings, loop, cur, lp);
+    }
+    return is_param;
+}
+
+static uint32_t wf_spmd_param_list_end(const WfB1FnCtx* fc, const WfEngine* eng, const uint32_t* bindings,
+                                       const WfSpmdLoop* loop, uint32_t pos, uint32_t end)
 {
     const uint8_t* const k = eng->tok_kind;
     uint32_t limit = end;
@@ -1085,16 +1170,19 @@ static uint32_t wf_spmd_param_list_end(const WfEngine* eng, uint32_t pos, uint32
             {
                 const bool is_for = k[lp - 1u] == WF_TOK_KW_FOR;
                 const bool is_stmt_expr = lp + 1u < end && k[lp + 1u] == WF_TOK_LBRACE;
-                const bool param_opener = !require_param_opener || k[lp - 1u] == WF_TOK_RPAREN || k[lp - 1u] == WF_TOK_IDENT;
-                if (!is_for && !is_stmt_expr && param_opener)
+                if (is_for || is_stmt_expr)
+                {
+                    break;
+                }
+                if (wf_spmd_is_param_list_open(fc, k, eng->tok_data, bindings, loop, lp))
                 {
                     const uint32_t param_end = wf_group_end(k, lp, end);
-                    if (param_end < limit)
+                    if (param_end < limit && (param_end >= end || k[param_end] != WF_TOK_LBRACE))
                     {
                         limit = param_end;
                     }
+                    break;
                 }
-                break;
             }
         }
     }
@@ -1246,7 +1334,7 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
                     const uint32_t eend = wf_group_end(k, ep, end);
                     const uint8_t edepth = ep + 1u < eend ? eng->tile->brace_depth[ep + 1u] : 0u;
                     const uint32_t stmt_limit = stmt_sp > 0u && stmt_end_stk[stmt_sp - 1u] < end ? stmt_end_stk[stmt_sp - 1u] : end;
-                    const uint32_t enum_limit = wf_spmd_param_list_end(eng, i, stmt_limit, true);
+                    const uint32_t enum_limit = wf_spmd_param_list_end(fc, eng, bindings, loop, i, stmt_limit);
                     for (uint32_t ei = ep + 1u; ei < eend; ei += 1u)
                     {
                         if (k[ei] == WF_TOK_IDENT && eng->tile->brace_depth[ei] == edepth &&
@@ -1342,7 +1430,7 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
                 // A for initializer's name expires with the statement, even if its enclosing block continues.
                 // A prototype parameter name expires at the end of its enclosing parameter list (C17 6.2.1p4).
                 const uint32_t stmt_limit = i < header_end && scope_end < end ? scope_end : end;
-                const uint32_t limit = wf_spmd_param_list_end(eng, before, stmt_limit, false);
+                const uint32_t limit = wf_spmd_param_list_end(fc, eng, bindings, loop, before, stmt_limit);
                 wf_spmd_bind_name(eng, bindings, i, i, limit);
             }
         }
