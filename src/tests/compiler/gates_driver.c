@@ -2114,7 +2114,7 @@ static void wf_dr_c23_keywords(WfFx* fx)
           "    r += (WK(c ? p : (const void *)false) == 3) << 5;\n"
           "    r += (WK(c ? p : (const void *)(false)) == 3) << 6;\n"
           "    r += (WK(c ? p : (volatile void *)false) == 4) << 7;\n"
-          "    r += (WK(c ? p : (cvp)false) == 3) << 8;\n"
+          "    r += (WK(c ? p : (cvp)false) == 3 && WK(c ? p : (const cvp)false) == 3) << 8;\n"
           "    r += (WK(c ? p : (void *)(x, false)) == 2) << 9;\n"
           "    r += (WK(c ? p : (const void *)+false) == 3) << 10;\n"
           "    r += (WK(c ? p : (const void *)!true) == 3) << 11;\n"
@@ -2146,7 +2146,8 @@ static void wf_dr_c23_keywords(WfFx* fx)
           "    r += ((char *)((cond ? p : (const void *)false) + 1) - (char *)a == 1) << 6;\n"
           "    r += ((char *)((cond ? p : (const void *)(false)) + 1) - (char *)a == 1) << 7;\n"
           "    r += ((char *)((cond ? p : (volatile void *)false) + 1) - (char *)a == 1) << 8;\n"
-          "    r += ((char *)((cond ? p : (cvp)false) + 1) - (char *)a == 1) << 9;\n"
+          "    r += ((char *)((cond ? p : (cvp)false) + 1) - (char *)a == 1 &&\n"
+          "          (char *)((cond ? p : (const cvp)false) + 1) - (char *)a == 1) << 9;\n"
           "    r += ((char *)((cond ? p : (void *)(x, false)) + 1) - (char *)a == 1) << 10;\n"
           "    r += ((char *)((cond ? p : (const void *)+false) + 1) - (char *)a == 1) << 11;\n"
           "    r += ((char *)((cond ? p : (const void *)!true) + 1) - (char *)a == 1) << 12;\n"
@@ -3074,6 +3075,9 @@ static void wf_dr_c23_typeof(WfFx* fx)
 static void wf_dr_c23_auto(WfFx* fx)
 {
     static const WfDrFile files[] = {
+        { "auto_labels.c",
+          "int f(void) { auto x = &&x; x: return x != 0; }\n"
+          "int g(void) { auto x = (void *)&&x; x: return x != 0; }\n" },
         { "auto_repro.c",
           "int main(void)\n"
           "{\n"
@@ -3561,6 +3565,11 @@ static void wf_dr_c23_auto(WfFx* fx)
         { "self_comp_lit", "-std=c23", "cannot appear in its own initializer", "struct S { double a; }; double x = 2.5; int f(void) { auto x = (struct S){ x }; return (int)x.a; }\n" },
         { "self_ternary", "-std=c23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = x ? 1L : 2L; return (int)x; }\n" },
         { "self_short_circ", "-std=c23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = 0 && x; return x; }\n" },
+        { "self_land_generic", "-std=c23", "cannot appear in its own initializer",
+          "int f(void) { auto x = _Generic(0, int: 1, default: 0 && x); return x; }\n" },
+        { "self_land_choose", "-std=gnu23", "cannot appear in its own initializer",
+          "int f(void) { auto x = __builtin_choose_expr(1, 1, sizeof(int) && x); return x; }\n" },
+        { "explicit_auto_file", "-std=c17", "a storage class or function specifier where C allows none", "auto int g = 1;\n" },
         { "self_generic", "-std=c23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = _Generic(1, int: 2L, float: x); return (int)x; }\n" },
         { "self_stmt_expr", "-std=gnu23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = ({ x + 1L; }); return (int)x; }\n" },
         { "self_nested_auto", "-std=gnu23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = ({ auto x = x; x; }); return (int)x; }\n" },
@@ -3620,6 +3629,9 @@ static void wf_dr_c23_auto(WfFx* fx)
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
     wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    wf_dr_need(fx, "GNU label in an auto initializer", fx->cc, "", "-std=gnu23 -c auto_labels.c -o run/auto_labels.o");
+    wf_dr_need(fx, "GNU label in an auto initializer", opt_driver, "", "-std=gnu23 -O2 -c auto_labels.c -o run/auto_labels_opt.o");
 
     // Exact #6763 reproducer: buster-cc, clang -std=c23, and buster-opt -O2 --opt-list --opt-strict --opt-verify.
     (void)unlink(wf_dr_at(fx, "run/repro_cc.o"));

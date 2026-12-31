@@ -4332,7 +4332,7 @@ static bool wf_b1_is_addr_taken_in_scope_cold(const WfB1FnCtx* fc, uint32_t id, 
                 {
                     const uint8_t pk = kinds[ai - 1u];
                     const bool is_bin_amp =
-                        (pk == WF_TOK_IDENT || pk == WF_TOK_INT || pk == WF_TOK_INT64 ||
+                        (pk == WF_TOK_IDENT || pk == WF_TOK_INT || pk == WF_TOK_INT64 || pk == WF_TOK_KW_TRUE || pk == WF_TOK_KW_FALSE ||
                          pk == WF_TOK_RBRACKET || pk == WF_TOK_INC || pk == WF_TOK_DEC);
                     if (!is_bin_amp)
                     {
