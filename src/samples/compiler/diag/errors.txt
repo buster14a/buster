@@ -344,6 +344,8 @@ offsetof_without_comma|unexpected 'a' after 'S'||struct S { int a; }; int f(void
 cleanup_without_function|cleanup attribute takes a function name||int f(void) { int t __attribute__((cleanup())) = 1; return t; }
 vector_size_by_variable|not a constant in an integer constant expression: 'n'||int f(int n) { int t __attribute__((vector_size(n))); return 1; }
 mode_of_float|the mode attribute applies only to integer types||int f(void) { typedef float T __attribute__((mode(QI))); T t = 1; return t; }
+mode_unwind_word_unknown|mode attribute is supported only for the integer modes QI, HI, SI, DI, TI, byte, word, pointer and unwind_word||int f(void) { typedef int T __attribute__((mode(unwind_word2))); T t = 1; return t; }
+mode_unwind_word_of_float|the mode attribute applies only to integer types||int f(void) { typedef float T __attribute__((mode(unwind_word))); T t = 1; return t; }
 constructor_by_variable|not a constant in an integer constant expression: 'n'||int f(int n) { extern void t(void) __attribute__((constructor(n))); t(); return 1; }
 ifunc_without_resolver|ifunc attribute takes a resolver name||int f(void) { extern int t(void) __attribute__((ifunc)); return t(); }
 inlined_void_returns_value|void function should not return a value||static inline __attribute__((always_inline)) void f(int a) { return a; } void g(int t) { f(t); }
