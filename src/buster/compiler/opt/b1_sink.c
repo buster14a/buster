@@ -167,6 +167,58 @@ static void wf_sink_push_block_ctrl(WfB1SinkCtx* sink, uint32_t csp, uint8_t nbd
     sink->sctrl[csp].loc_mark = fc->loc_undo_count;
 }
 
+// Whether what stands in front of token END may be changed by a store or by `x++` (HOW), where four tokens nearly always say so.
+BUSTER_WF_PRESERVE_WARM
+static void wf_sink_check_short_warm(WfEngine* eng, uint32_t end, uint32_t how)
+{
+    if (!wf_place_is_short(eng, end, how))
+    {
+        wf_place_check_cold(eng, end, how);
+    }
+}
+
+// The same for the statement at token P: `x = 1`, `x->y = 1`, `x++` or `x--`.
+BUSTER_WF_PRESERVE_WARM
+static void wf_sink_check_plain_warm(WfEngine* eng, uint32_t p)
+{
+    const uint8_t next = eng->tok_kind[p + 1u];
+    if (next == WF_TOK_ARROW)
+    {
+        // Which members have a `const` is known once the body of the struct has been read.
+        wf_ensure_struct_parsed(eng, wf_val_struct_id(eng->binds[eng->tok_data[p]]));
+    }
+    wf_sink_check_short_warm(eng, next == WF_TOK_ARROW ? p + 3u : p + 1u, wf_place_is_step(next) ? BUSTER_WF_PLACE_POSTFIX : BUSTER_WF_PLACE_STORE);
+}
+
+// The same for the store to LHS, whose operand ends in front of token END.
+BUSTER_WF_PRESERVE_WARM
+static void wf_sink_check_store_warm(WfEngine* eng, WfB1Val lhs, uint32_t end)
+{
+    if (BUSTER_UNLIKELY(wf_place_is_whole(lhs.wf_ty)))
+    {
+        wf_place_check_whole_cold(eng, lhs.wf_ty, false);
+    }
+    if (!wf_place_is_short(eng, end, BUSTER_WF_PLACE_STORE))
+    {
+        wf_place_mark_members(eng);
+        wf_place_check_long_store_warm(eng, wf_val_pack(0u, wf_b1_has_place(lhs) ? BUSTER_WF_VAL_LVAL : 0u, wf_ty_strip_bitfield(lhs.wf_ty), 0), end);
+    }
+}
+
+// Whether `&` in front of V, the operand that ends in front of WfEngine.place_end, has an object.
+BUSTER_WF_PRESERVE_WARM
+static void wf_sink_check_address_warm(WfEngine* eng, WfB1Val v)
+{
+    const uint8_t kind = wf_b1_v_kind(v);
+    const bool value = kind == WF_B1_V_IMM_I || kind == WF_B1_V_IMM_F || kind == WF_B1_V_SSA || kind == WF_B1_V_SSA_I1;
+    // What is no value here is an object, but for that of a `,`, a cast, an assignment, a `?:` or a block, and a structure that a call returned.
+    const bool odd = (eng->place_mark & BUSTER_WF_PLACE_ODD) != 0u || eng->place_value_end == eng->place_end;
+    if (BUSTER_UNLIKELY(value || (odd && wf_place_is_behind_value(eng, eng->place_end - 1u))))
+    {
+        wf_place_ask_address_cold(eng, value);
+    }
+}
+
 BUSTER_WF_OPT_B1_HOT
 static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t body_end)
 {
@@ -300,6 +352,10 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
                 {
                     const WfB1Val mv =
                         wf_b1_emit_member(fc, (WfB1Val){ (uint64_t)lvar, lwty, lf.meta_fast }, true, datas[p + 2u]);
+                    if (BUSTER_UNLIKELY(wf_place_is_whole(mv.wf_ty)))
+                    {
+                        wf_place_check_whole_cold(eng, mv.wf_ty, false);
+                    }
                     (void)wf_b1_store_to_lval(fc, mv, rv);
                     if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_COMMA && wf_b1_ok(fc)))
                     {
@@ -2216,6 +2272,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                                 ep += 1u;
                             }
                             res = wf_sink_eval_expr_val(sink, ep, 0x40u, &ep);
+                            eng->place_mark |= BUSTER_WF_PLACE_ODD | BUSTER_WF_PLACE_CAST; // its statements have begun anew
                             if (wf_b1_v_kind(res) == WF_B1_V_IMM_I)
                             {
                                 wf_sink_no_constant_cold(sink, inner_end + 1u);
@@ -2380,6 +2437,7 @@ static WfB1Val wf_sink_eval_postfix_slow(WfB1SinkCtx* sink, WfB1Val base, uint32
     }
     else if (pk == WF_TOK_INC || pk == WF_TOK_DEC)
     {
+        wf_sink_check_short_warm(fc->eng, p, BUSTER_WF_PLACE_POSTFIX);
         p += 1u;
         out = wf_b1_emit_incdec(fc, base, pk == WF_TOK_INC, true);
     }
@@ -2903,6 +2961,10 @@ static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Va
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfB1Val out;
+    if (uop != WF_TOK_STAR && uop != WF_TOK_AMP)
+    {
+        wf_place_mark_prefixed(fc->eng, BUSTER_WF_VAL_LVAL);
+    }
     if (uop == 0xfeu && wf_b1_is_void(cty))
     {
         wf_sink_discard(sink, v, ccode, UINT32_MAX);
@@ -2914,6 +2976,7 @@ static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Va
     }
     else if (uop == WF_TOK_INC || uop == WF_TOK_DEC)
     {
+        wf_place_ask_prefix_cold(fc->eng);
         out = wf_b1_emit_incdec(fc, v, uop == WF_TOK_INC, false);
     }
     else if (uop == WF_TOK_LNOT && wf_sink_is_join(sink, v))
@@ -2922,6 +2985,10 @@ static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Va
     }
     else
     {
+        if (uop == WF_TOK_AMP)
+        {
+            wf_sink_check_address_warm(fc->eng, v);
+        }
         out = wf_b1_emit_unary(fc, uop, v);
     }
     return out;
@@ -3120,6 +3187,7 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry e, WfB1Val vtop)
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
+    fc->eng->place_mark |= BUSTER_WF_PLACE_ODD;
     WfOptSsaBuilder* const ssa = fc->ssa;
     WfEngine* const eng = fc->eng;
     WfB1Val out = vtop;
@@ -3511,6 +3579,7 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
     if (sc_kind == 5u)
     {
         // Comma `,`: discard already-evaluated LHS vtop and parse RHS!
+        eng->place_mark |= BUSTER_WF_PLACE_ODD;
         if (BUSTER_UNLIKELY(wf_b1_v_kind(vtop) >= WF_B1_V_VAR && wf_b1_v_kind(vtop) <= WF_B1_V_BF_VAR))
         {
             const uint32_t comma = *p_io - 1u;
@@ -8004,9 +8073,12 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         const uint32_t saved_fn_name_sym = eng->cur_fn_name_sym;
         const uint32_t saved_fn_name_ty = eng->cur_fn_name_ty;
         const uint32_t saved_ov_lim = eng->ov_visible_limit;
+        const uint32_t saved_start = eng->place_start;
+        const uint32_t saved_place_fn = eng->place_fn;
         eng->pragma_pack = fn->pragma_pack;
         eng->pragma_visibility = fn->pragma_visibility;
         eng->cur_fn_name_id = fn->name_id;
+        wf_place_begin_function(eng, fn->name_id);
         eng->cur_fn_name_sym = 0u;
         eng->cur_fn_name_ty = 0u;
         eng->constants->text_types.count = 0u;
@@ -8033,6 +8105,8 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->cur_fn_name_sym = saved_fn_name_sym;
         eng->cur_fn_name_ty = saved_fn_name_ty;
         eng->ov_visible_limit = saved_ov_lim;
+        eng->place_start = saved_start;
+        eng->place_fn = saved_place_fn;
         eng->opt->b1_sink = NULL;
         eng->b1_refused = NULL;
         eng->pragma_pack = saved_pack;

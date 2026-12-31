@@ -768,6 +768,7 @@ static void wf_read_kept_list_cold(WfEngine* eng, uint32_t fn, uint32_t p, uint3
     out->has_palign = false;
     eng->list_declares = false;
     (void)wf_parse_fn_params_cold(eng, p, limit, result, out);
+    wf_place_note_registers_cold(eng, fn, out->dst_pids, &out->registers);
     if (BUSTER_UNLIKELY(out->has_palign))
     {
         wf_record_param_aligns_cold(eng, fn, palign, out->nparams);
