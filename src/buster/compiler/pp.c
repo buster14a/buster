@@ -10864,6 +10864,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
 
                             const __m512i v_nl = _mm512_set1_epi8('\n');
                             const __m512i v_bs = _mm512_set1_epi8('\\');
+                            const __m512i v_slash = _mm512_set1_epi8('/');
 
                             // Keep in_bc on the fast path (zero slow-path exits across multiline /*...*/ comments!).
                             while (!done && p + 65u <= end && depth > 0u)
@@ -10873,6 +10874,13 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                 const __m512i flags = wf_skip_events(cur, next);
                                 const uint64_t opens = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(1));
                                 const uint64_t closes = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(2));
+                                const uint64_t bs_cur = (uint64_t)_mm512_cmpeq_epi8_mask(cur, v_bs);
+                                const uint64_t bs_next = (uint64_t)_mm512_cmpeq_epi8_mask(next, v_bs);
+                                const uint64_t slash_bs = (uint64_t)_mm512_cmpeq_epi8_mask(cur, v_slash) & bs_next;
+                                if (BUSTER_UNLIKELY((((in_bc || opens != 0u) && (bs_cur | bs_next) != 0u) || slash_bs != 0u)))
+                                {
+                                    break;
+                                }
                                 const uint64_t pairs = opens | closes;
                                 const uint64_t stops = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(4 | 8 | 16 | 32));
                                 const uint64_t overlaps = pairs & ((pairs >> 1) | (UINT64_C(1) << 63));
@@ -11079,6 +11087,12 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     {
                                         p = wf_guard_skip_line(src, p + 2u, end);
                                         continue;
+                                    }
+                                    if (c == '/' && p + 1u < end && src[p + 1u] == '\\')
+                                    {
+                                        result = 0u;
+                                        done = true;
+                                        break;
                                     }
                                     if (c == '"' || c == '\'')
                                     {

@@ -1392,6 +1392,9 @@ static void wf_fx_cond_guard_reentry(WfFx* fx)
         { "splice_eli_elifdef", "#eli\\\nfdef KEY" },
         { "splice_elifde_elifdef", "#elifde\\\nf KEY" },
         { "splice_elifn_elifndef", "#elifn\\\ndef UNSET" },
+        { "splice_bc_close_elifdef", "/* *\\\n/\n#elifdef KEY /**/" },
+        { "splice_bc_close_elifndef", "/* *\\\n/\n#elifndef UNSET /**/" },
+        { "splice_bc_open_elifdef", "/\\\n* c *\\\n/\n#elifdef KEY /**/" },
     };
     char dir[BUSTER_WF_FX_PATH], hdr[BUSTER_WF_FX_PATH], unit[BUSTER_WF_FX_PATH];
     char unit_o[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH], exe[BUSTER_WF_FX_PATH];
