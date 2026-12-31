@@ -639,7 +639,25 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         {
             if (!wf_builtin_is_vector_cold(eng, params[k], arg_ty))
             {
-                wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a builtin's argument that is no vector of its size");
+                if (wf_builtin_is_sse_dword_shift(which))
+                {
+                    wf_b1_invalid(eng, "a builtin's argument is no vector of its parameter's size");
+                }
+                else
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a builtin's argument that is no vector of its size");
+                }
+            }
+        }
+        else if (wf_builtin_is_sse_dword_shift(which) && k == 1u)
+        {
+            if (wf_ty_is_vector(eng, arg_ty))
+            {
+                wf_b1_invalid(eng, BUSTER_WF_VEC_CAST_ERROR);
+            }
+            else if (wf_b1_v_kind(args[k]) == WF_B1_V_FN_SYM || (arg_ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != 0u || wf_ty_is_fn_type(arg_ty))
+            {
+                wf_b1_invalid(eng, BUSTER_WF_VEC_SHIFT_COUNT_ERROR);
             }
         }
         else if (!vectors && params[k] >= WF_BT_BOOL && params[k] <= WF_BT_POINTER)
@@ -770,11 +788,18 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_PALIGNR128: insn = WF_VEC_PALIGNR; break;
             case WF_BUILTIN_PSHUFB128: insn = WF_VEC_PSHUFB; break;
             case WF_BUILTIN_PMULUDQ128: insn = WF_VEC_PMULUDQ; break;
+            case WF_BUILTIN_PSLLDI128:
+            case WF_BUILTIN_PSRLDI128:
+            case WF_BUILTIN_PSRADI128:
             case WF_BUILTIN_PSLLQI128:
             case WF_BUILTIN_PSRLQI128:
             {
                 what = WF_B1_VB_SHIFT;
-                insn = which == WF_BUILTIN_PSLLQI128 ? WF_VEC_PSLLQ : WF_VEC_PSRLQ;
+                insn = which == WF_BUILTIN_PSLLDI128 ? WF_VEC_PSLLD
+                     : which == WF_BUILTIN_PSRLDI128 ? WF_VEC_PSRLD
+                     : which == WF_BUILTIN_PSRADI128 ? WF_VEC_PSRAD
+                     : which == WF_BUILTIN_PSLLQI128 ? WF_VEC_PSLLQ
+                                                     : WF_VEC_PSRLQ;
             }
             break;
             case WF_BUILTIN_SHA1MSG1: insn = WF_VEC_SHA1MSG1; break;

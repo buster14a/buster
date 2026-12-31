@@ -2238,6 +2238,9 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_ISLESSEQUAL,
     WF_CE_BUILTIN_ISLESSGREATER,
     WF_CE_BUILTIN_ISUNORDERED,
+    WF_CE_BUILTIN_PSLLDI128,
+    WF_CE_BUILTIN_PSRLDI128,
+    WF_CE_BUILTIN_PSRADI128,
     WF_CE_BUILTIN_ALWAYS_LOCK_FREE,
     WF_CE_BUILTIN_C11_LOCK_FREE,
 } WfCeBuiltin;
@@ -2300,6 +2303,9 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "islessequal", WF_CE_BUILTIN_ISLESSEQUAL, WF_BT_ANY, WF_BT_INT, 2u },
     { "islessgreater", WF_CE_BUILTIN_ISLESSGREATER, WF_BT_ANY, WF_BT_INT, 2u },
     { "isunordered", WF_CE_BUILTIN_ISUNORDERED, WF_BT_ANY, WF_BT_INT, 2u },
+    { "ia32_pslldi128", WF_CE_BUILTIN_PSLLDI128, WF_BT_V4SI, WF_BT_V4SI, 2u },
+    { "ia32_psrldi128", WF_CE_BUILTIN_PSRLDI128, WF_BT_V4SI, WF_BT_V4SI, 2u },
+    { "ia32_psradi128", WF_CE_BUILTIN_PSRADI128, WF_BT_V4SI, WF_BT_V4SI, 2u },
 };
 
 // The same for those that have a keyword.
@@ -2461,6 +2467,64 @@ static WfConst wf_ce_fp_rel_cold(WfEngine* eng, WfCeBuiltin which, const WfConst
     return r;
 }
 
+// SSE2 scalar-count packed 32-bit shift in static initializers (#6787): reads and validates all four 32-bit lanes
+// through wf_ce_lane_cold before allocating output lanes, preserving unknown reasons for non-integer or relocated lanes.
+BUSTER_WF_COLD
+static WfConst wf_ce_sse_shift_d_cold(WfEngine* eng, uint8_t builtin, const WfConst* a, const WfConst* b, WfType type)
+{
+    WfConst r = wf_const_lose(wf_const_known(a) ? *b : *a, type, WF_REASON_OPERANDS);
+    if (wf_const_known(a) && a->kind == WF_CONST_BYTES && wf_const_is_integer(b))
+    {
+        const uint32_t lane_ty = wf_ty_scalar(2u, false);
+        uint32_t vals[4] = { 0u, 0u, 0u, 0u };
+        bool ok = true;
+        for (uint32_t i = 0u; i < 4u && ok; i += 1u)
+        {
+            const WfConst lane = wf_ce_lane_cold(eng, a, lane_ty, i);
+            if (wf_const_is_integer(&lane))
+            {
+                vals[i] = (uint32_t)(int32_t)lane.integer;
+            }
+            else
+            {
+                r = wf_const_lose(lane, type, WF_REASON_OPERANDS);
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            uint8_t* lanes = NULL;
+            const WfConst out = wf_ce_lanes_cold(eng, type.word, &lanes);
+            if (lanes != NULL)
+            {
+                const uint32_t cnt = (uint32_t)(int32_t)b->integer;
+                for (uint32_t i = 0u; i < 4u; i += 1u)
+                {
+                    const uint32_t u = vals[i];
+                    uint32_t shifted = 0u;
+                    if (builtin == WF_CE_BUILTIN_PSLLDI128)
+                    {
+                        shifted = cnt < 32u ? u << cnt : 0u;
+                    }
+                    else if (builtin == WF_CE_BUILTIN_PSRLDI128)
+                    {
+                        shifted = cnt < 32u ? u >> cnt : 0u;
+                    }
+                    else
+                    {
+                        const uint32_t sign = (u & UINT32_C(0x80000000)) != 0u ? UINT32_MAX : 0u;
+                        shifted = cnt == 0u ? u : cnt < 32u ? (u >> cnt) | (sign << (32u - cnt)) : sign;
+                    }
+                    const WfConst v = wf_const_integer((int32_t)shifted, wf_type_of_word(lane_ty));
+                    wf_ce_put_lane(eng, lanes, lane_ty, i, &v);
+                }
+            }
+            r = out;
+        }
+    }
+    return r;
+}
+
 // The value of a builtin for the operands a and b, which have their parameters' types; b is a again where there is one.
 BUSTER_WF_COLD
 static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a, WfConst b)
@@ -2479,6 +2543,10 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     else if (row->builtin >= WF_CE_BUILTIN_ISGREATER && row->builtin <= WF_CE_BUILTIN_ISUNORDERED)
     {
         r = wf_ce_fp_rel_cold(eng, (WfCeBuiltin)row->builtin, &a, &b);
+    }
+    else if (row->builtin >= WF_CE_BUILTIN_PSLLDI128 && row->builtin <= WF_CE_BUILTIN_PSRADI128)
+    {
+        r = wf_ce_sse_shift_d_cold(eng, row->builtin, &a, &b, type);
     }
     else if (row->builtin == WF_CE_BUILTIN_C11_LOCK_FREE)
     {
@@ -2862,7 +2930,33 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
             wf_fail_cold(eng, "incompatible argument type for atomic builtin");
         }
         const bool fp_rel = row->builtin >= WF_CE_BUILTIN_ISGREATER && row->builtin <= WF_CE_BUILTIN_ISUNORDERED;
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX || fp_rel ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        if (row->builtin >= WF_CE_BUILTIN_PSLLDI128 && row->builtin <= WF_CE_BUILTIN_PSRADI128)
+        {
+            if (frame.args == 0u)
+            {
+                if (!wf_builtin_is_vector_cold(eng, WF_BT_V4SI, x.c.type.word))
+                {
+                    wf_builtin_check_vector_cold(eng, WF_BT_V4SI, x.c.type.word);
+                    x = wf_ce_value(wf_const_lose(x.c, wf_ce_builtin_type(eng, WF_BT_V4SI), WF_REASON_OPERANDS));
+                }
+                else
+                {
+                    x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, WF_BT_V4SI).word);
+                }
+            }
+            else if (wf_builtin_shift_count_invalid_cold(eng, x.c.type.word))
+            {
+                x = wf_ce_value(wf_const_lose(x.c, wf_type_int(WF_RANK_INT, false), WF_REASON_OPERANDS));
+            }
+            else
+            {
+                x = wf_ce_cast_cold(eng, x, wf_ty_scalar(2u, false));
+            }
+        }
+        else if (!fp_rel && row->builtin != WF_CE_BUILTIN_STRLEN && row->builtin != WF_CE_BUILTIN_COMPLEX)
+        {
+            x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        }
         frame.args += 1u;
         if (frame.args < row->args)
         {

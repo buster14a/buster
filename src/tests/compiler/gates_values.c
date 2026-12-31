@@ -791,6 +791,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "splice_token", true },
     { "splice_token_crlf", true },
     { "splice_token_blank", true },
+    { "sse_shift", true },
     { "stack_args_dense", true },
     { "static_int128", false },
     { "static_linkage", true },
