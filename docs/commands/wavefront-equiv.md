@@ -39,7 +39,9 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
   make another text of the file.
 - **Paths.** Registers, memory and what each call leaves are unknown numbers. `wf_equiv` follows clang's code down one path
   after another, and at the end of each our code along every path that is possible there. Any two pointers may be equal. A
-  function of the file that our code inlined is followed on clang's side too.
+  function of the file that our code inlined is followed on clang's side too. For a computed goto, the checker can use
+  clang's list of destinations when it can match the only indirect jump to that goto and recover all its labels. Otherwise
+  the path must rule out any other destination. An indirect jump that might leave the function makes the result undecided.
 - **Loops.** One whose number of turns is fixed runs in full, up to 40 turns that are alike and up to 12 that aren't. Any other
   is cut after 3, and a path after 255 calls or 20,000 instructions. What it does up to its last call is compared, too, so a wrong
   call in a loop that never ends shows.

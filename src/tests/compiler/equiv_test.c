@@ -510,7 +510,7 @@ static bool eq_test_rules(uint32_t jobs)
 // Two functions of one name, the second compiled as ours are. EXPECTED: '=' equal, '3' as far as 3 turns of its loops go, 'p' in
 // part, '!' different, '?' at least not proved, 'c' equal with reads in another order that C leaves open, 'o' equal only if stores
 // or calls leave alone what is read around them, 'w' equal but for the rest of a bit-field's unit, 'd' but for the first value of a
-// static object, 'u' undefined on every path, and 'n' not known: neither equal nor different.
+// static object, 'u' undefined on every path, 'n' not known, 'j' not known because of an indirect jump.
 typedef struct EqPair EqPair;
 struct EqPair
 {
@@ -940,6 +940,9 @@ static const EqPair eq_pairs[] = {
       "int labels_null(int i) { static void* const t[4] = { &&a, &&b }; void* const p = t[i]; if (p == 0) return 3; goto *p; a: return 1; b: return 2; }" },
     { "labels_null_bad", '!', "int labels_null_bad(int i) { static void* const t[4] = { &&a, &&b }; if (t[i] == 0) return 3; goto *t[i]; a: return 1; b: return 2; }",
       "int labels_null_bad(int i) { static void* const t[4] = { &&a, &&b }; void* const p = t[i]; if (p == 0) return i; goto *p; a: return 1; b: return 2; }" },
+    // Unlike a constant table, the load alone doesn't tell us that these are the only two destinations.
+    { "labels_volatile", '=', "int labels_volatile(unsigned i) { static void* volatile t[2] = { &&a, &&b }; goto *t[i & 1]; a: return 1; b: return 2; }",
+      "int labels_volatile(unsigned i) { static void* volatile t[2] = { &&a, &&b }; goto *t[i & 1]; a: return 1; b: return 2; }" },
     // And the first values of objects by themselves, with all that they lead to.
     { "data_literal", '=', "int* data_literal = (int[]){ 1, 2, 3 };", "int* data_literal = (int[]){ 1, 2, 3 };" },
     { "data_literal_bad", '!', "int* data_literal_bad = (int[]){ 1, 2, 3 };", "int* data_literal_bad = (int[]){ 1, 2, 4 };" },
@@ -1180,6 +1183,7 @@ static const EqPair eq_pairs[] = {
 
 // Two versions of a kernel, both from clang. The second one is built for AVX2.
 static const char eq_version_head[] = "typedef unsigned long ul; typedef unsigned char V __attribute__((vector_size(32), aligned(1), may_alias));\n"
+                                      "extern unsigned (*action)(unsigned);\n"
                                       "typedef int L __attribute__((vector_size(64))); typedef int U __attribute__((vector_size(64), aligned(4), may_alias));\n"
                                       "typedef double D __attribute__((vector_size(16), aligned(8), may_alias));\n"
                                       "#define E4(i) (i) ^ (i) >> 1, (i) + 1 ^ (i) + 1 >> 1, (i) + 2 ^ (i) + 2 >> 1, (i) + 3 ^ (i) + 3 >> 1\n"
@@ -1189,6 +1193,19 @@ static const char eq_version_head[] = "typedef unsigned long ul; typedef unsigne
                                       "#define E2048 E256(0), E256(256), E256(512), E256(768), E256(1024), E256(1280), E256(1536), E256(1792)\n";
 
 static const EqPair eq_versions[] = {
+    // With action(n) = n + 1, choose(1) returns 2 in the first version and 9 in the second (#7178).
+    { "choose", 'j', "unsigned choose(unsigned n) { if (n == 0) return 7; __attribute__((musttail)) return action(n); }",
+      "unsigned choose(unsigned n) { return n ? 9 : 7; }" },
+    { "choose_call", '!', "unsigned choose_call(unsigned n) { if (n == 0) return 7; return action(n); }",
+      "unsigned choose_call(unsigned n) { return n ? 9 : 7; }" },
+    { "choose_zero", '!', "unsigned choose_zero(unsigned n) { if (n == 0) return 7; __attribute__((musttail)) return action(n); }",
+      "unsigned choose_zero(unsigned n) { return n ? 9 : 8; }" },
+    // The last table entry is tried first. Check that the local jump reaches zero before the other path's tail call
+    // leaves the result undecided. Stopping at the local jump would miss the changed return in choose_mixed_zero.
+    { "choose_mixed", 'j', "unsigned choose_mixed(unsigned n) { static void* const t[] = { &&call, &&zero }; goto *t[n == 0]; zero: return 7; call: { __attribute__((musttail)) return action(n); } }",
+      "unsigned choose_mixed(unsigned n) { return n ? 9 : 7; }" },
+    { "choose_mixed_zero", '!', "unsigned choose_mixed_zero(unsigned n) { static void* const t[] = { &&call, &&zero }; goto *t[n == 0]; zero: return 7; call: { __attribute__((musttail)) return action(n); } }",
+      "unsigned choose_mixed_zero(unsigned n) { return n ? 9 : 8; }" },
     // The second version may read another byte only from a page that the first one uses.
     { "page_block", '=', "int page_block(const unsigned char* p) { return p[0]; }", "int page_block(const unsigned char* p) { (void)*(const volatile V*)((ul)p & ~31ul); return p[0]; }" },
     { "page_next_bad", '!', "int page_next_bad(const unsigned char* p) { return p[0]; }", "int page_next_bad(const unsigned char* p) { (void)*(const volatile unsigned char*)(p + 1); return p[0]; }" },
@@ -1684,7 +1701,7 @@ struct EqPairWork
 
 static void eq_work_pair(void* of, uint32_t number)
 {
-    static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
+    static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED, ['j'] = EQ_UNDECIDED };
     const EqPairWork* const w = (const EqPairWork*)of;
     EqLoaded* const l = w->loaded;
     const EqPair* const p = &w->pairs[number];
@@ -1711,7 +1728,8 @@ static void eq_work_pair(void* of, uint32_t number)
         }
     }
     const char e = p->expected;
-    const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
+    const bool reason = e != 'j' || strcmp(r.why, "an indirect jump may leave the function or reach an unknown label") == 0;
+    const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered && reason;
     const bool equal = (e == '=' || e == '3') && a < l->clang.function_count;
     const bool few = !equal || eq_judge_with_few_steps(w->run, l, a, p->name, &found->unsettled);
     found->refused = e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right;

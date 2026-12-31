@@ -363,8 +363,10 @@ static void eq_read_code(EqObject* ob)
             }
             ob->insn_count += 1u;
             fn->count += 1u;
+            fn->indirect_jumps += in->op == EQ_X_JMP && eq_is_indirect(in) ? 1u : 0u;
         }
         fn->count = alias ? ob->functions[f - 1u].count : fn->count;
+        fn->indirect_jumps = alias ? ob->functions[f - 1u].indirect_jumps : fn->indirect_jumps;
         // Where jumps lead, among the function's instructions.
         for (uint32_t k = 0u; k < fn->count && !alias; k += 1u)
         {

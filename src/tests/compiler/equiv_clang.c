@@ -104,7 +104,8 @@ struct EqIrFunction
     uint32_t slot_count;
     uint32_t local_first;
     uint32_t local_count;
-    uint32_t labels; // whose address it takes
+    uint32_t labels; // distinct destinations of the indirectbr
+    uint32_t jump_sites; // indirectbr, tail calls and inline assembly can each emit an indirect jump
     uint8_t features; // bit 0: +avx, bit 1: +avx512f
     bool noreturn;
     bool bit_fields; // it reads or writes some
@@ -933,7 +934,7 @@ static void eq_note_variable(EqFacts* f, const EqIrFunction* fn, const char* lin
     }
 }
 
-// A line inside a function: a call or a division.
+// A line inside a function: a local, a jump, a call or a division.
 static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, const char* end)
 {
     // Values have names, and that of a call's result is often %call.
@@ -942,8 +943,12 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
     const char* const divide = (const char*)memmem(line, (size_t)(end - line), " sdiv ", 6u);
     const char* const rest = (const char*)memmem(line, (size_t)(end - line), " srem ", 6u);
     const char* const syscall = eq_find_syscall(line, end);
-    const char* const jump = (const char*)memmem(line, (size_t)(end - line), "indirectbr ", 11u);
-    const char* const list = jump != NULL ? (const char*)memchr(jump, '[', (size_t)(end - jump)) : NULL;
+    const char* const start = line + strspn(line, " ");
+    const bool jump = strncmp(start, "indirectbr ", 11u) == 0;
+    const char* const list = jump ? (const char*)memchr(start, '[', (size_t)(end - start)) : NULL;
+    const bool tail = call != NULL && ((call - line >= 6 && memcmp(call - 6, " tail ", 6u) == 0) || (call - line >= 10 && memcmp(call - 10, " musttail ", 10u) == 0));
+    const bool assembly = memmem(line, (size_t)(end - line), " asm ", 5u) != NULL;
+    fn->jump_sites += jump || tail || assembly ? 1u : 0u;
     fn->bit_fields = fn->bit_fields || memmem(line, (size_t)(end - line), "%bf.load", 8u) != NULL;
     fn->labels = list != NULL ? 0u : fn->labels;
     const char* const local = (const char*)memmem(line, (size_t)(end - line), " = alloca ", 10u);
@@ -992,7 +997,7 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
             fn->call_count += 1u;
         }
     }
-    else if (call != NULL && call > line && call[-1] == ' ' && memmem(line, (size_t)(end - line), " asm ", 5u) == NULL)
+    else if (call != NULL && call > line && call[-1] == ' ' && !assembly)
     {
         EqIrCall c = { 0 };
         const char* const open = eq_find_callee(call + 4, end, &c.callee, &c.length);
@@ -1194,6 +1199,7 @@ static void eq_read_ir(EqFacts* f, char* ir)
                 fn.division_count = 0u;
                 fn.bit_fields = false;
                 fn.labels = 0u;
+                fn.jump_sites = 0u;
                 fn.grows = false;
                 for (const char* at = line; defines && at != NULL;)
                 {
