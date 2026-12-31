@@ -5125,6 +5125,12 @@ struct WfEngine
     uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
     uint64_t inc_dir_absent[BUSTER_WF_MAX_INC_DIRS]; // a first part of headers' paths that isn't there (wf_pp_path_part)
     uint64_t inc_dir_missed[BUSTER_WF_MAX_INC_DIRS]; // the first part of the last header missed there, UINT64_MAX when one was found to exist
+    // The names behind waiting functions: the table's columns, where there is room.
+    WfLateName* late_names; // in the file's order
+    uint32_t* late_ids;     // whose names they are
+    uint32_t* late_behind;  // HELD above BUSTER_WF_LATE_FNS_BITS bits for FNS
+    uint32_t* late_hidden;  // the rows that the body being read hides
+    uint32_t* late_least;   // of each 64 of late_ids, the least, while the held-back bodies are read. It has a byte for each row.
     WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
     WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
@@ -5224,16 +5230,11 @@ struct WfEngine
     uint32_t place_whole[BUSTER_WF_PLACE_WHOLES]; // structs and unions that are known to have no `const` member, by the last bits of their numbers
     uint32_t place_fields; // so many of struct_fields have been looked at for it
     uint32_t place_member[BUSTER_WF_PLACE_MEMBERS / 16u] __attribute__((aligned(64))); // BUSTER_WF_PLACE_OWN and _BELOW, two bits for each name (wf_place_member_bits)
-    // The names behind waiting functions, at the tail so that no other field moves.
+    // The names behind waiting functions (late_names), at the tail so that no other field moves.
     uint32_t late_watch __attribute__((aligned(64))); // the names up to this identifier are noted when they are declared: all while functions are queued, else those up to held_ident, and none of a body's
     uint32_t late_name_moves; // how often rows have got other places, or the names of a unit began
     uint32_t held_ident; // the last identifier, by number, in the held-back functions: they are numbered as they appear, so what appears behind those bodies has a higher number
     uint32_t last_held;  // the last identifier, by number, in the function that was held back last
-    WfLateName* late_names; // in the file's order
-    uint32_t* late_ids;     // whose names they are
-    uint32_t* late_behind;  // HELD above BUSTER_WF_LATE_FNS_BITS bits for FNS
-    uint32_t* late_hidden;  // the rows that the body being read hides
-    uint32_t* late_least;   // of each 64 of late_ids, the least, while the held-back bodies are read. It has a byte for each row.
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
