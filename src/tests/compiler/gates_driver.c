@@ -1971,6 +1971,8 @@ static void wf_dr_c23_auto(WfFx* fx)
           "int f(void) { auto x = __builtin_choose_expr(1, 1, sizeof(int) && x); return x; }\n" },
         { "explicit_auto_file", "-std=c17", "a storage class or function specifier where C allows none", "auto int g = 1;\n" },
         { "self_generic", "-std=c23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = _Generic(1, int: 2L, float: x); return (int)x; }\n" },
+        { "self_typeof_generic", "-std=c23", "cannot appear in its own initializer", "int f(void) { auto x = _Generic(1, int: 2L, default: (typeof(x))0); return (int)sizeof(x); }\n" },
+        { "self_typeof_proto", "-std=c23", "cannot appear in its own initializer", "int f(void) { auto x = _Generic(1, int: 2L, default: (int)sizeof(int (*)(typeof(x)))); return (int)x; }\n" },
         { "self_stmt_expr", "-std=gnu23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = ({ x + 1L; }); return (int)x; }\n" },
         { "self_nested_auto", "-std=gnu23", "cannot appear in its own initializer", "int x = 1; int f(void) { auto x = ({ auto x = x; x; }); return (int)x; }\n" },
         { "for_self_ref", "-std=c23", "cannot appear in its own initializer", "int f(void) { int i = 1; for (auto i = i; i < 2; i += 1) {} return i; }\n" },

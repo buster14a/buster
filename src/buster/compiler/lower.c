@@ -23332,6 +23332,12 @@ static bool wf_c23_auto_is_param_name_cold(const WfEngine* eng, uint32_t init_s,
         while (q > init_s)
         {
             const uint8_t pk = kinds[q - 1u];
+            if (pk == WF_TOK_LPAREN && q >= init_s + 2u &&
+                (kinds[q - 2u] == WF_TOK_KW_TYPEOF || wf_tok_is_atomic_kw(kinds[q - 2u], datas[q - 2u])))
+            {
+                q = init_s;
+                break;
+            }
             if (pk == WF_TOK_STAR || pk == WF_TOK_LPAREN || pk == WF_TOK_KW_CONST ||
                 pk == WF_TOK_KW_VOLATILE || pk == WF_TOK_KW_RESTRICT || wf_tok_is_atomic_kw(pk, datas[q - 1u]))
             {
