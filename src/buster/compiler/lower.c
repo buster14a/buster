@@ -3062,6 +3062,17 @@ static inline void wf_declare_operand(WfEngine* eng, uint32_t p, uint32_t end)
     }
 }
 
+// The same for the expression [p, end), which is checked, too (compiler/lower_unread.c).
+static inline void wf_type_operand(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    (void)wf_infer_expr_type_cold(eng, p, end, NULL);
+}
+BUSTER_WF_COLD static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uint32_t end, bool is_static);
+BUSTER_WF_COLD static void wf_type_values_cold(WfEngine* eng, uint32_t p, uint32_t end);
+BUSTER_WF_COLD static void wf_type_label_cold(WfEngine* eng, uint32_t id, bool defines);
+BUSTER_WF_PRESERVE_COLD static void wf_fail_return_cold(WfEngine* eng, bool has_value);
+BUSTER_WF_COLD static uint32_t wf_type_statement_cold(WfEngine* eng, uint32_t p, uint32_t end);
+
 BUSTER_WF_COLD static WfExprInfo wf_unary_expr_type_cold(WfEngine* eng, uint32_t p, uint32_t limit, bool aligned, uint32_t* next);
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_infer_expr_word_cold(WfEngine* eng, uint32_t s, uint32_t e);
 BUSTER_WF_PRESERVE_TAIL_COLD static WfType wf_str_array_type_cold(WfEngine* eng, WfType pointer, uint32_t bytes);
@@ -5208,6 +5219,9 @@ static inline bool wf_checks_on(const WfEngine* eng)
 #define BUSTER_WF_INCOMPLETE_VALUE "an incomplete struct or union has no value"
 #define BUSTER_WF_INCOMPLETE_STEP "arithmetic on a pointer to an incomplete struct or union"
 #define BUSTER_WF_INCOMPLETE_SIZE "sizeof or _Alignof of an incomplete struct or union type"
+#define BUSTER_WF_SWITCH_KEY_ERROR "a switch on a value that is no integer"
+#define BUSTER_WF_VLA_INITIALIZER "an array of variable length cannot be initialized"
+#define BUSTER_WF_INCOMPLETE_CALL "a function takes or returns an incomplete type"
 
 // Whether TY is a struct, a union or an enum that has no body yet (C17 6.2.5p22). A struct's size is 0 then, as that of GNU C's empty one.
 BUSTER_WF_COLD
@@ -6120,7 +6134,8 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
     {
         // GNU C: an enum may be used before its body (#6225). `enum E;` declares one in its own scope, as for a struct.
         const bool local = eng->local_scope_depth != 0u;
-        const uint32_t existing = wf_tag_enum_number(eng->tag_struct_id[tag_id]);
+        const uint32_t val = eng->tag_struct_id[tag_id];
+        const uint32_t existing = val != 0u && wf_tag_is_later(eng, tag_id, val) ? 0u : wf_tag_enum_number(val);
         const bool declares = local && p < limit && kinds[p] == WF_TOK_SEMI && !wf_tag_is_here(eng, tag_id, tag_tok, wf_tag_scope_at(eng, tag_tok));
         wf_meet_tag(eng, tag_id, tag_tok, BUSTER_WF_TAG_ENUM_BIT, !declares, false);
         uint32_t number = existing;
@@ -11335,7 +11350,8 @@ static WfStmtKind wf_stmt_kind_cold(const WfEngine* eng, uint32_t p, uint32_t en
     const bool other = k == WF_TOK_SEMI || k == WF_TOK_LBRACE || k == WF_TOK_KW_IF || k == WF_TOK_KW_ELSE || k == WF_TOK_KW_WHILE ||
                        k == WF_TOK_KW_FOR || k == WF_TOK_KW_DO || k == WF_TOK_KW_SWITCH || k == WF_TOK_KW_CASE ||
                        k == WF_TOK_KW_DEFAULT || k == WF_TOK_KW_GOTO || k == WF_TOK_KW_RETURN || k == WF_TOK_KW_BREAK ||
-                       k == WF_TOK_KW_CONTINUE || k == WF_TOK_KW_ASM || k == WF_TOK_KW_STATIC_ASSERT || k == WF_TOK_PRAGMA_PACK;
+                       k == WF_TOK_KW_CONTINUE || k == WF_TOK_KW_ASM || k == WF_TOK_KW_STATIC_ASSERT || k == WF_TOK_PRAGMA_PACK ||
+                       (k == WF_TOK_KW_ATTRIBUTE && kinds[wf_group_end(kinds, p + 1u, end)] == WF_TOK_SEMI); // `fallthrough`
     WfStmtKind result = other ? WF_STMT_NO_VALUE : WF_STMT_EXPRESSION;
     if (!other && wf_can_start_type(eng, k, eng->tile->data[p]))
     {
@@ -22555,7 +22571,7 @@ static WfType wf_builtin_result_type_cold(WfEngine* eng, uint32_t p, uint32_t en
     if (kinds[p] == WF_TOK_KW_BUILTIN_VA_ARG)
     {
         const uint32_t comma = wf_find_comma(kinds, p + 2u, end - 1u);
-        wf_declare_operand(eng, p + 2u, comma);
+        wf_type_values_cold(eng, p + 2u, comma);
         if (wf_parse_type_name_cold(eng, comma + 1u, end, walk, &result) != end && wf_checks_on(eng))
         {
             wf_fail_cold(eng, BUSTER_WF_VA_ARG_TYPE_ERROR);
@@ -22578,7 +22594,7 @@ static WfType wf_builtin_result_type_cold(WfEngine* eng, uint32_t p, uint32_t en
         }
         else
         {
-            wf_declare_operand(eng, p + 2u, end - 1u);
+            wf_type_values_cold(eng, p + 2u, end - 1u);
         }
     }
     return result;
@@ -22730,6 +22746,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
             WfDeclItem item;
             dp = wf_parse_decl_item_cold(eng, dp, end, base, WF_DECL_MODE_BLOCK, wf_walk_type(), &item);
             const uint32_t name_id = item.ok ? item.name_id : 0u;
+            uint32_t initialized = 0u; // the type of an object
             if (name_id != 0u)
             {
                 WfType t = wf_decl_item_type(eng, &item, end);
@@ -22787,10 +22804,26 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                     t = is_typedef ? wf_type_of_typedef(eng, t, eng->decl_req_align) : t;
                     eng->fn_has_typedefs = eng->fn_has_typedefs || is_typedef;
                     wf_declare_local(eng, name_id, is_typedef ? wf_bind_typedef(eng, t, eng->decl_req_align) : wf_bind_local_stack(0, t.word), t.code, dp - 1u);
+                    if (!is_typedef && !is_extern)
+                    {
+                        wf_check_object_type(eng, t.word, "a variable has an incomplete struct or union type");
+                    }
+                    initialized = is_typedef ? 0u : t.word;
                 }
             }
             const uint32_t comma = wf_find_comma(kinds, dp, end);
-            wf_declare_operand(eng, dp, comma); // its initializer
+            if (initialized != 0u && dp + 1u < comma && kinds[dp] == WF_TOK_ASSIGN)
+            {
+                if (wf_ty_is_vla(eng, initialized) && wf_checks_on(eng))
+                {
+                    wf_fail_cold(eng, BUSTER_WF_VLA_INITIALIZER);
+                }
+                wf_type_initializer_cold(eng, initialized, dp + 1u, comma, is_static);
+            }
+            else
+            {
+                wf_declare_operand(eng, dp, comma);
+            }
             dp = comma + 1u;
         }
     }
@@ -22815,17 +22848,22 @@ static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, 
         while (p < end && (kinds[p] == WF_TOK_PRAGMA_PACK ||
                            (p + 1u < end && kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_COLON)))
         {
-            p += kinds[p] == WF_TOK_PRAGMA_PACK ? 1u : 2u;
+            const bool label = kinds[p] == WF_TOK_IDENT;
+            if (label)
+            {
+                wf_type_label_cold(eng, eng->tile->data[p], true);
+            }
+            p += label ? 2u : 1u;
         }
-        const uint32_t next = wf_stmt_end_cold(kinds, p, end);
-        const WfStmtKind kind = wf_stmt_kind_cold(eng, p, next);
+        const WfStmtKind kind = wf_stmt_kind_cold(eng, p, end);
+        const uint32_t next = kind == WF_STMT_NO_VALUE ? wf_type_statement_cold(eng, p, end) : wf_stmt_end_cold(kinds, p, end);
         if (kind == WF_STMT_DECLARATION && next < end)
         {
             wf_stmt_expr_declare_cold(eng, p, next - 1u);
         }
         else if (kind == WF_STMT_EXPRESSION && next < end)
         {
-            wf_declare_operand(eng, p, next - 1u);
+            wf_type_operand(eng, p, next - 1u);
         }
         if (kind == WF_STMT_EXPRESSION && next >= end && kinds[end - 1u] == WF_TOK_SEMI)
         {
@@ -23716,35 +23754,6 @@ static uint32_t wf_init_find_elem_end_cold(
     return result;
 }
 
-// Reads what stands at [P, END) in an initializer list without an object for it. Only its types and names count: it isn't evaluated.
-BUSTER_WF_PRESERVE_COLD
-static void wf_init_check_dropped_cold(WfEngine* eng, uint32_t p, uint32_t end)
-{
-    const WfTile* const tile = eng->tile;
-    const uint8_t* const kinds = tile->kind;
-    while (p < end && !eng->failed)
-    {
-        const uint8_t k = kinds[p];
-        if (k == WF_TOK_DOT || k == WF_TOK_LBRACKET)
-        {
-            while (p < end && kinds[p] != WF_TOK_ASSIGN && kinds[p] != WF_TOK_COMMA && kinds[p] != WF_TOK_LBRACE && kinds[p] != WF_TOK_RBRACE)
-            {
-                p += 1u; // a designator, which has no object to name a part of
-            }
-        }
-        else if (k == WF_TOK_LBRACE || k == WF_TOK_RBRACE || k == WF_TOK_COMMA || k == WF_TOK_ASSIGN)
-        {
-            p += 1u;
-        }
-        else
-        {
-            const uint32_t next = wf_init_find_elem_end_cold(kinds, tile->brace_depth, tile->paren_depth, p, end);
-            (void)wf_infer_expr_type_cold(eng, p, next, NULL);
-            p = next;
-        }
-    }
-}
-
 // Skips the value at P that a braced array or struct has no place for, as clang and gcc do. It would go over what follows the object (#5494, #6423).
 // Returns where the next one starts.
 BUSTER_WF_PRESERVE_END_COLD
@@ -23752,7 +23761,6 @@ static uint32_t wf_init_skip_excess(WfEngine* eng, uint32_t p, uint32_t limit)
 {
     const WfTile* const tile = eng->tile;
     uint32_t next = wf_init_find_elem_end_cold(tile->kind, tile->brace_depth, tile->paren_depth, p, limit);
-    wf_init_check_dropped_cold(eng, p, next);
     next += next < limit && tile->kind[next] == WF_TOK_COMMA ? 1u : 0u;
     next += next == p ? 1u : 0u;
 #if BUSTER_WF_ENABLE_TRACE
@@ -27688,6 +27696,7 @@ static uint32_t wf_init_global_struct_burst_cold(
 }
 
 #include <buster/compiler/lower_initializer.c>
+#include <buster/compiler/lower_unread.c>
 
 // `__attribute__((cleanup(fn)))` (#5572): when a variable's scope ends, `fn(&var)` is called, innermost variable
 // first, on every way out: the block's closing brace, return (after the value is computed, which is kept across
@@ -27810,6 +27819,7 @@ static uint32_t wf_whole_stmt_indexed_cold(WfEngine* eng, uint32_t p, uint32_t e
     bool done = false;
     while (p < end && !done)
     {
+        eng->jumps.stmt_steps += 1u;
         BUSTER_WF_JUMP_COUNT(eng, jump_steps, scopes != NULL);
         const uint8_t k = kinds[p];
         if (k == WF_TOK_KW_DO || k == WF_TOK_KW_IF)
@@ -28687,7 +28697,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     {
                         wf_fail_cold(eng, cleanup_fn != 0u ? "the cleanup attribute on an array of variable length is not supported"
                                           : is_static || is_tls ? "an array of variable length has automatic storage duration"
-                                                                : "an array of variable length cannot be initialized");
+                                                                : BUSTER_WF_VLA_INITIALIZER);
                         p = stmt_semi;
                     }
                     else
@@ -29936,7 +29946,6 @@ static inline void wf_check_switch_label(WfEngine* eng, bool is_default)
     }
 }
 
-#define BUSTER_WF_SWITCH_KEY_ERROR "a switch on a value that is no integer"
 
 // A `break` outside every loop and switch, or a `continue` outside every loop (C17 6.8.6.2p1, 6.8.6.3p1, #5564).
 BUSTER_WF_PRESERVE_COLD
@@ -36280,7 +36289,8 @@ BUSTER_WF_COLD_OZ
 static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 {
     const uint16_t pidx = eng->fn_proto_idx[name_id];
-    if (pidx != 0u)
+    // Behind an error nothing is read. If that is taken back, as a constant's trial is, the next reader finds the prototype as it was.
+    if (pidx != 0u && !eng->failed)
     {
         const WfLazyProto lp = eng->lazy_protos[pidx];
         if (BUSTER_UNLIKELY(!wf_materialize_plain_proto_cold(eng, name_id, pidx, &lp)))

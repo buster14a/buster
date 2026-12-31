@@ -653,6 +653,7 @@ static const uint8_t wf_param_words_of_kind[128] __attribute__((aligned(64))) = 
 // Or, if PROTO isn't 0, one that was declared behind the stored prototype with that number, which has the same words: there it was the list's.
 static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count, uint32_t proto)
 {
+    _Static_assert(BUSTER_WF_TAG_UNION_BIT == 1u << 30 && BUSTER_WF_TAG_ENUM_BIT == 2u << 30, "a tag's kind is its keyword's place");
     _Static_assert(WF_TOK_KW_UNION == WF_TOK_KW_STRUCT + 1 && WF_TOK_KW_ENUM == WF_TOK_KW_STRUCT + 2, "three kinds in a row");
     bool found = false;
     for (uint32_t i = 0u; !found && i < count; i += 64u)
@@ -1793,8 +1794,45 @@ static bool wf_proto_has_bad_spec_cold(const WfEngine* eng, const uint8_t* kinds
     return bad;
 }
 
+// Whether one name follows two of the TAGS in a list of parameters with `struct`, `union` or `enum` in front that aren't the same.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_proto_mixes_tags_cold(const uint8_t* kinds, const uint32_t* datas, uint32_t tags)
+{
+    bool mixes = false;
+    for (; tags != 0u; tags &= tags - 1u)
+    {
+        const uint32_t at = (uint32_t)__builtin_ctz(tags);
+        for (uint32_t rest = tags & (tags - 1u); rest != 0u; rest &= rest - 1u)
+        {
+            const uint32_t other = (uint32_t)__builtin_ctz(rest);
+            mixes |= kinds[at] != kinds[other] && kinds[at + 1u] == WF_TOK_IDENT && kinds[other + 1u] == WF_TOK_IDENT && datas[at + 1u] == datas[other + 1u];
+        }
+    }
+    return mixes;
+}
+
+// Whether the list of COUNT tokens, 32 at most, of prototype I names a tag as another kind of type than it is (C17 6.7.2.3p3): one that the file declares
+// in front of it, or one of its own.
+static inline __attribute__((always_inline)) bool wf_proto_has_other_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count, uint32_t i)
+{
+    _Static_assert(WF_TOK_KW_UNION == WF_TOK_KW_STRUCT + 1u && WF_TOK_KW_ENUM == WF_TOK_KW_STRUCT + 2u, "one comparison finds all three");
+    const __m256i k = _mm256_sub_epi8(_mm256_loadu_si256((const __m256i*)(const void*)kinds), _mm256_set1_epi8((char)WF_TOK_KW_STRUCT));
+    const uint32_t tags = _bzhi_u32(_mm256_cmplt_epu8_mask(k, _mm256_set1_epi8(3)), count);
+    bool other = false;
+    uint32_t seen = 0u;
+    for (uint32_t rest = tags; rest != 0u; rest &= rest - 1u)
+    {
+        const uint32_t at = (uint32_t)__builtin_ctz(rest);
+        const uint32_t which = kinds[at] - (uint32_t)WF_TOK_KW_STRUCT;
+        const uint32_t val = kinds[at + 1u] == WF_TOK_IDENT ? eng->tag_struct_id[datas[at + 1u]] : 0u;
+        other |= val != 0u && (val & BUSTER_WF_TAG_KIND_MASK) != which << 30 && (val & BUSTER_WF_TAG_PROTOS_MASK) >> BUSTER_WF_TAG_PROTOS_SHIFT < i;
+        seen |= 1u << which;
+    }
+    return other || (BUSTER_UNLIKELY((seen & (seen - 1u)) != 0u) && wf_proto_mixes_tags_cold(kinds, datas, tags));
+}
+
 // Reads those of the prototypes stored since the last call whose lists may have one name twice, which refuses them (C17 6.7p3),
-// a forbidden parameter specifier (#6619), or a parameter without a type. Once a tile, and before the file declares a type's name,
+// a forbidden parameter specifier (#6619), a tag of another kind, or a parameter without a type. Once a tile, and before the file declares a type's name,
 // which none of them sees (wf_check_waiting_protos):
 // the readers that store them are the hottest that a file's declarations have.
 BUSTER_WF_WARM_FE
@@ -1809,7 +1847,8 @@ static void wf_check_stored_protos(WfEngine* eng)
         const uint8_t* const kinds = in_tile ? eng->main_tile->kind_buf0 + off : eng->lazy_tok_k + off;
         const uint32_t* const datas = in_tile ? eng->main_tile->base_data + off : eng->lazy_tok_d + off;
         if (BUSTER_UNLIKELY(wf_proto_names_repeat(kinds, datas, proto.tok_len) ||
-                            wf_proto_has_bad_spec(eng, kinds, datas, proto.tok_len)))
+                            wf_proto_has_bad_spec(eng, kinds, datas, proto.tok_len) ||
+                            wf_proto_has_other_tag(eng, kinds, datas, proto.tok_len, i)))
         {
             wf_read_stored_proto_cold(eng, i);
         }
