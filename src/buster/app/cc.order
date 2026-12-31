@@ -1077,8 +1077,8 @@ wf_stmt_expr_last_stmt_cold
 wf_begin_global_lit_cold
 wf_copy_struct_to_slot_warm
 wf_pp_exec_xlist1_cold
-wf_scope_of_name_cold
 wf_generic_pick_cold
+wf_scope_of_name_cold
 wf_ce_literal_cold
 wf_pp_expand_xlist_soa_cold
 wf_next_label_cold
@@ -1096,8 +1096,8 @@ wf_expr_index_cold
 wf_check_strs_cold
 wf_for_of_clause_cold
 wf_eval_generic_cold
-wf_declare_ahead_cold
 wf_call_ret_struct_warm
+wf_declare_ahead_cold
 wf_list_is_supported_cold
 wf_subscript_invalid_cold
 wf_type_array_rebuild
@@ -1155,8 +1155,8 @@ wf_has_pragma
 wf_ce_not_null_cold
 wf_const_real_is_snan
 wf_tern_mem_type_cold
-wf_emit_ldouble_from_int_cold
 wf_emit_builtin_float_from_ldouble_cold
+wf_emit_ldouble_from_int_cold
 wf_ce_colon_cold
 wf_init_union_member_cold
 wf_ce_question_cold
