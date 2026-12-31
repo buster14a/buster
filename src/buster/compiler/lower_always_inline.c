@@ -921,7 +921,9 @@ static void wf_ai_late_names_cold(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInl
         if ((f->names >> (name->id & 63u) & 1u) != 0u && sees != (now != 0u))
         {
             name->bind = now != 0u ? now : name->bind;
+            name->proto = now != 0u ? eng->fn_proto_idx[name->id] : name->proto;
             wf_ai_bind(eng, name->id, sees ? name->bind : 0u, wf_ident_code(eng, name->id));
+            eng->fn_proto_idx[name->id] = (uint16_t)name->proto; // of a name that was hidden, the end takes it back
         }
     }
 }
@@ -1372,6 +1374,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         const WfUndo u = eng->undo[--eng->undo_count];
         eng->binds[u.ident_id] = u.prev;
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
+        eng->fn_proto_idx[u.ident_id] = u.prev != 0u ? eng->fn_proto_idx[u.ident_id] : 0u;
     }
     wf_const_locals_end(eng, saved_undo);
     eng->undo_base = saved_undo_base;

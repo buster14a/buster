@@ -1622,10 +1622,9 @@ static bool wf_proto_name_is_type_cold(const WfEngine* eng, const uint8_t* kinds
     return !group || list;
 }
 
-// Reads the parameters of the prototype WAITS of eng->lazy_protos for what is wrong with their types. One that isn't supported stays as it was, until
-// something uses the function. A name that nothing declares can still stand behind what isn't: `int f(_Float16 a, nope b);`.
+// Reads the parameters of the prototype WAITS of eng->lazy_protos, before something uses the function. If they have a type that isn't supported, returns true, and all is as it was.
 BUSTER_WF_PRESERVE_END_COLD_OZ
-static void wf_read_typeless_proto_cold(WfEngine* eng, uint32_t waits, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+static bool wf_read_proto_early_cold(WfEngine* eng, uint32_t waits)
 {
     const uint32_t id = eng->lazy_protos[waits].name_id;
     const WfFailure was = wf_failure_now(eng);
@@ -1634,7 +1633,7 @@ static void wf_read_typeless_proto_cold(WfEngine* eng, uint32_t waits, const uin
     const WfBind bind = eng->binds[id];
     const WfTypeCode code = wf_ident_code(eng, id);
     wf_read_stored_proto_cold(eng, waits);
-    bool limited = eng->failed && !was.failed && eng->fail_limit;
+    const bool limited = eng->failed && !was.failed && eng->fail_limit;
     if (limited)
     {
         eng->fail_stays = stays;
@@ -1643,6 +1642,16 @@ static void wf_read_typeless_proto_cold(WfEngine* eng, uint32_t waits, const uin
         wf_set_ty_extra(eng, id, code);
         wf_set_fn_proto_idx(eng, id, index);
     }
+    return limited;
+}
+
+// The same for what is wrong with their types. A name that nothing declares can still stand behind a type that isn't supported: `int f(_Float16 a, nope b);`.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static void wf_read_typeless_proto_cold(WfEngine* eng, uint32_t waits, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    const WfFailure was = wf_failure_now(eng);
+    const bool stays = eng->fail_stays;
+    bool limited = wf_read_proto_early_cold(eng, waits);
     for (uint32_t rest = limited ? wf_proto_first_names(kinds, count) : 0u; rest != 0u && limited; rest &= rest - 1u)
     {
         const uint32_t at = (uint32_t)__builtin_ctz(rest);
