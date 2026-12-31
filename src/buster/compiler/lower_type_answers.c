@@ -44,7 +44,8 @@ static inline void wf_type_answers_drop(WfEngine* eng)
 
 static inline uint8_t wf_type_state(const WfEngine* eng)
 {
-    return (uint8_t)((eng->const_undecided ? BUSTER_WF_TYPE_UNDECIDED : 0u) | (eng->failed ? BUSTER_WF_TYPE_FAILED : 0u));
+    return (uint8_t)((eng->const_undecided ? BUSTER_WF_TYPE_UNDECIDED : 0u) | (eng->failed ? BUSTER_WF_TYPE_FAILED : 0u) |
+                     ((eng->place_mark & BUSTER_WF_PLACE_REGISTER) != 0u ? BUSTER_WF_TYPE_REGISTER : 0u));
 }
 
 // Begins the question HOW about the tokens from AT on, which ends in front of LIMIT.

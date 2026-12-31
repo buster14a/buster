@@ -2427,6 +2427,7 @@ struct WfTypeLog
 };
 #define BUSTER_WF_TYPE_UNDECIDED 0x01u // const_undecided
 #define BUSTER_WF_TYPE_FAILED 0x02u
+#define BUSTER_WF_TYPE_REGISTER 0x04u // each `&` asks for a `register` variable, which wf_place_ask_register_cold turns off while it looks: its answers have checked less
 
 // What constant expressions read: one allocation, of which most units use no page.
 // The records and enums that the function has got from its text, each by the token that it came from (wf_type_of_text_cold). A unit can't have more

@@ -2405,6 +2405,10 @@ register_ok_operand_20|ok||double *f(register _Complex double *z) { return &__im
 register_operand_21|the address of a 'register' variable cannot be taken||int f(register int r) { { return sizeof(&_Generic(0, int: r, default: sizeof(enum { r = 3 }))); } }
 register_ok_operand_22|ok||int *f(register int r, int x) { { return &_Generic(sizeof(enum { r = 3 }), unsigned long: x, default: r); } }
 register_ok_operand_23|ok||int f(register int r) { { int r; return sizeof(&_Generic(0, int: r, default: 1)); } }
+register_operand_24|the address of a 'register' variable cannot be taken||int f(register int r, int x) { return sizeof(&_Generic(sizeof(&r + sizeof(x)) + 1, default: x)); }
+register_ok_operand_25|ok||int f(register int r, int x) { return sizeof(&_Generic(sizeof(&x + sizeof(x)) + 1, default: x)); }
+register_operand_26|the address of a 'register' variable cannot be taken||int f(register int r, int x) { return sizeof(&__builtin_choose_expr(sizeof(&r + sizeof(x)) + 1, x, 1)); }
+
 
 place_sum|the left side of an assignment is not an lvalue||struct T { int z; const int cz; }; struct S { int x; struct S* n; int a[3]; int* q; const int c; const struct S* k; struct { int z; } in; }; struct S fs(void); int* fq(int); extern const int gc; void f(int x, int* q, struct S s, struct S* p, struct S** ps, const struct S* k, const int* cq, const int c) { (x + 1) = 2; }
 place_sum_without_parentheses|the left side of an assignment is not an lvalue||struct T { int z; const int cz; }; struct S { int x; struct S* n; int a[3]; int* q; const int c; const struct S* k; struct { int z; } in; }; struct S fs(void); int* fq(int); extern const int gc; void f(int x, int* q, struct S s, struct S* p, struct S** ps, const struct S* k, const int* cq, const int c) { x + 1 = 2; }
