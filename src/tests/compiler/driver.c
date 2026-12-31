@@ -396,6 +396,284 @@ static bool wf_test_line_cache_order(void)
     return ok;
 }
 
+static bool wf_test_pedantic_diag(void)
+{
+    bool ok = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT);
+    if (ok)
+    {
+        // 1. Zero-diagnostic compile keeps diag_buf == NULL even with -pedantic-errors enabled.
+        eng.diag_pedantic = WF_DIAG_PEDANTIC_ERROR;
+        static const char clean_src[] = "int clean_fn(void) { void *p = 0; return (int)(sizeof(void *) + sizeof(p)); }\n";
+        const uint64_t clen = sizeof(clean_src) - 1u;
+        memcpy(eng.src_arena, clean_src, clen);
+        memset(eng.src_arena + clen, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = clen;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = 4096u;
+        wf_init_src_frame_0(&eng, "<ped_clean>", clen);
+        const bool clean_ok = wf_compile_memory(&eng, false);
+        ok = clean_ok && !eng.failed && eng.diag_buf == NULL;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: wf_test_pedantic_diag clean compile (ok=%d failed=%d buf=%p)\n",
+                    (int)clean_ok, (int)eng.failed, (void*)eng.diag_buf);
+        }
+
+        // 2. WfDiagBuf growth, dedup, and backward-shift rewind preserve exact membership across 200 entries.
+        if (ok)
+        {
+            wf_engine_reset_warm(&eng);
+            eng.diag_pedantic = WF_DIAG_PEDANTIC_WARN;
+            WfDiagMark mark = { 0 };
+            for (uint32_t i = 0u; i < 200u; i += 1u)
+            {
+                const WfDiagMsg m = {
+                    .message = "test",
+                    .file_hdr = -1,
+                    .report_off = i,
+                    .spell_off = i,
+                    .ctx_prev_off = i,
+                    .ctx_next_off = i + 1u,
+                    .file_rank = 0u,
+                    .rule = WF_DIAG_RULE_SIZEOF_VOID,
+                    .severity = WF_DIAG_SEV_WARN,
+                    .pad = 0u,
+                };
+                wf_diag_record_warn_cold(&eng, &m);
+                wf_diag_record_warn_cold(&eng, &m); // duplicate must be ignored
+                if (i == 99u)
+                {
+                    mark = wf_diag_mark(&eng);
+                }
+            }
+            ok = eng.diag_buf != NULL && eng.diag_buf->count == 200u && eng.diag_buf->cap >= 256u;
+            wf_diag_rewind(&eng, mark);
+            ok = ok && eng.diag_buf->count == 100u;
+            // Retained [0..99] must still deduplicate; rewound [100..199] must re-insert cleanly.
+            for (uint32_t i = 0u; i < 200u; i += 1u)
+            {
+                const WfDiagMsg m = {
+                    .message = "test",
+                    .file_hdr = -1,
+                    .report_off = i,
+                    .spell_off = i,
+                    .ctx_prev_off = i,
+                    .ctx_next_off = i + 1u,
+                    .file_rank = 0u,
+                    .rule = WF_DIAG_RULE_SIZEOF_VOID,
+                    .severity = WF_DIAG_SEV_WARN,
+                    .pad = 0u,
+                };
+                wf_diag_record_warn_cold(&eng, &m);
+            }
+            ok = ok && eng.diag_buf->count == 200u;
+            wf_diag_reset(&eng);
+            ok = ok && eng.diag_buf->count == 0u;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: wf_test_pedantic_diag buf rewind/dedup (count=%u cap=%u)\n",
+                        eng.diag_buf != NULL ? eng.diag_buf->count : 0u,
+                        eng.diag_buf != NULL ? eng.diag_buf->cap : 0u);
+            }
+        }
+
+        // 3. WfDiagMark checkpoints count, overflow_count, and err; capacity exhaustion fails closed and rolls back cleanly.
+        if (ok)
+        {
+            wf_engine_reset_warm(&eng);
+            eng.diag_pedantic = WF_DIAG_PEDANTIC_WARN;
+            WfDiagBuf* const buf = wf_diag_buf_ensure_cold(&eng);
+            ok = buf != NULL;
+            if (ok)
+            {
+                buf->cap_limit = 4u;
+                for (uint32_t i = 0u; i < 3u; i += 1u)
+                {
+                    const WfDiagMsg m = {
+                        .message = "cap",
+                        .file_hdr = -1,
+                        .report_off = i,
+                        .spell_off = i,
+                        .ctx_prev_off = i,
+                        .ctx_next_off = i + 1u,
+                        .file_rank = 0u,
+                        .rule = WF_DIAG_RULE_SIZEOF_VOID,
+                        .severity = WF_DIAG_SEV_WARN,
+                        .pad = 0u,
+                    };
+                    wf_diag_record_warn_cold(&eng, &m);
+                }
+                buf->err = (WfDiagErrSite){
+                    .message = "saved",
+                    .file_hdr = 0,
+                    .report_off = 12u,
+                    .line = 7u,
+                    .rule = WF_DIAG_RULE_SIZEOF_VOID,
+                    .valid = true,
+                    .pad = 0u,
+                };
+                const WfFailure was = wf_failure_now(&eng);
+                // Speculative probe fills slot 4, deduplicates an existing message, then overflows slot 5.
+                const WfDiagMsg m3 = {
+                    .message = "cap",
+                    .file_hdr = -1,
+                    .report_off = 3u,
+                    .spell_off = 3u,
+                    .ctx_prev_off = 3u,
+                    .ctx_next_off = 4u,
+                    .file_rank = 0u,
+                    .rule = WF_DIAG_RULE_SIZEOF_VOID,
+                    .severity = WF_DIAG_SEV_WARN,
+                    .pad = 0u,
+                };
+                const WfDiagMsg dup0 = {
+                    .message = "cap",
+                    .file_hdr = -1,
+                    .report_off = 0u,
+                    .spell_off = 0u,
+                    .ctx_prev_off = 0u,
+                    .ctx_next_off = 1u,
+                    .file_rank = 0u,
+                    .rule = WF_DIAG_RULE_SIZEOF_VOID,
+                    .severity = WF_DIAG_SEV_WARN,
+                    .pad = 0u,
+                };
+                const WfDiagMsg m4 = {
+                    .message = "cap",
+                    .file_hdr = -1,
+                    .report_off = 4u,
+                    .spell_off = 4u,
+                    .ctx_prev_off = 4u,
+                    .ctx_next_off = 5u,
+                    .file_rank = 0u,
+                    .rule = WF_DIAG_RULE_SIZEOF_VOID,
+                    .severity = WF_DIAG_SEV_WARN,
+                    .pad = 0u,
+                };
+                wf_diag_record_warn_cold(&eng, &m3);
+                wf_diag_record_warn_cold(&eng, &dup0);
+                ok = !eng.failed && buf->count == 4u && buf->overflow_count == 0u;
+                wf_diag_record_warn_cold(&eng, &m4);
+                buf->err.line = 99u;
+                ok = ok && eng.failed && eng.fail_from_diag && buf->overflow_count == 1u &&
+                     eng.fail_reason != NULL && strcmp(eng.fail_reason, "diagnostic buffer capacity exceeded") == 0;
+                // Speculative rollback must restore count, overflow_count, err, and failed state with zero leak.
+                wf_failure_take_back(&eng, was);
+                ok = ok && !eng.failed && !eng.fail_from_diag && eng.fail_reason == NULL &&
+                     buf->count == 3u && buf->overflow_count == 0u && buf->err.valid && buf->err.line == 7u;
+                // Non-speculative capacity hit fails closed.
+                wf_diag_record_warn_cold(&eng, &m3);
+                ok = ok && !eng.failed && buf->count == 4u && buf->overflow_count == 0u;
+                wf_diag_record_warn_cold(&eng, &m4);
+                ok = ok && eng.failed && eng.fail_from_diag && buf->overflow_count == 1u &&
+                     eng.fail_reason != NULL && strcmp(eng.fail_reason, "diagnostic buffer capacity exceeded") == 0;
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: wf_test_pedantic_diag cap/rollback (failed=%d reason=%s count=%u ovf=%u)\n",
+                        (int)eng.failed, eng.fail_reason != NULL ? eng.fail_reason : "(null)",
+                        eng.diag_buf != NULL ? eng.diag_buf->count : 0u,
+                        eng.diag_buf != NULL ? eng.diag_buf->overflow_count : 0u);
+            }
+        }
+
+        // 4. Initial WfDiagBuf allocation failure fails closed (never silent drop) and rolls back cleanly when speculative.
+        if (ok)
+        {
+            wf_diag_destroy(&eng);
+            wf_engine_reset_warm(&eng);
+            eng.diag_pedantic = WF_DIAG_PEDANTIC_WARN;
+            eng.diag_fail_alloc = true;
+            const WfFailure was = wf_failure_now(&eng);
+            const WfDiagMsg m0 = {
+                .message = "oom",
+                .file_hdr = -1,
+                .report_off = 0u,
+                .spell_off = 0u,
+                .ctx_prev_off = 0u,
+                .ctx_next_off = 1u,
+                .file_rank = 0u,
+                .rule = WF_DIAG_RULE_SIZEOF_VOID,
+                .severity = WF_DIAG_SEV_WARN,
+                .pad = 0u,
+            };
+            wf_diag_record_warn_cold(&eng, &m0);
+            ok = eng.diag_buf == NULL && eng.failed && eng.fail_from_diag &&
+                 eng.fail_reason != NULL && strcmp(eng.fail_reason, "diagnostic buffer allocation failed") == 0;
+            wf_failure_take_back(&eng, was);
+            ok = ok && !eng.failed && !eng.fail_from_diag && eng.diag_buf == NULL;
+
+            // End-to-end compile with initial diag_buf allocation refusal must fail closed.
+            static const char warn_src[] = "int warn_fn(void) { return (int)sizeof(void); }\n";
+            const uint64_t wlen = sizeof(warn_src) - 1u;
+            memcpy(eng.src_arena, warn_src, wlen);
+            memset(eng.src_arena + wlen, 0, BUSTER_WF_SRC_PAD);
+            eng.src = eng.src_arena;
+            eng.src_len = wlen;
+            eng.src_mapped_len = 0u;
+            eng.src_arena_used = 4096u;
+            wf_init_src_frame_0(&eng, "<ped_oom>", wlen);
+            const bool oom_ok = wf_compile_memory(&eng, false);
+            ok = ok && !oom_ok && eng.failed && eng.fail_from_diag && eng.diag_buf == NULL &&
+                 eng.fail_reason != NULL && strcmp(eng.fail_reason, "diagnostic buffer allocation failed") == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: wf_test_pedantic_diag initial alloc refusal (ok=%d failed=%d reason=%s)\n",
+                        (int)oom_ok, (int)eng.failed, eng.fail_reason != NULL ? eng.fail_reason : "(null)");
+            }
+        }
+
+        // 5. WfDiagSrcMap allocation and capacity failures fail closed.
+        if (ok)
+        {
+            wf_diag_destroy(&eng);
+            wf_engine_reset_warm(&eng);
+            eng.diag_fail_alloc = true;
+            const WfDiagSrcSpan sp = {
+                .dev = 1u,
+                .ino = 2u,
+                .src_start = 10u,
+                .src_end = 20u,
+                .path_off = 0u,
+                .path_len = 0u,
+                .parent_span = -1,
+                .is_sys = false,
+                .local_sys = false,
+                .pad = { 0u, 0u },
+            };
+            const int32_t s_oom = wf_diag_src_add_cold(&eng, &sp);
+            ok = s_oom < 0 && eng.failed && eng.fail_from_diag &&
+                 eng.fail_reason != NULL && strcmp(eng.fail_reason, "diagnostic source map allocation failed") == 0;
+            wf_engine_reset_warm(&eng);
+            WfDiagSrcMap* const sm = wf_diag_src_ensure_cold(&eng);
+            ok = ok && sm != NULL;
+            if (ok)
+            {
+                sm->cap_limit = 2u;
+                const int32_t s0 = wf_diag_src_add_cold(&eng, &sp);
+                const int32_t s1 = wf_diag_src_add_cold(&eng, &sp);
+                const int32_t s2 = wf_diag_src_add_cold(&eng, &sp);
+                ok = s0 == 0 && s1 == 1 && s2 < 0 && eng.failed && eng.fail_from_diag &&
+                     eng.fail_reason != NULL && strcmp(eng.fail_reason, "diagnostic source map capacity exceeded") == 0;
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: wf_test_pedantic_diag src map refusal (failed=%d reason=%s)\n",
+                        (int)eng.failed, eng.fail_reason != NULL ? eng.fail_reason : "(null)");
+            }
+        }
+
+        wf_engine_destroy(&eng);
+        ok = ok && eng.diag_buf == NULL && eng.diag_src == NULL;
+    }
+    if (ok)
+    {
+        printf("wf_test_pedantic_diag: PASS (lazy NULL, growth/dedup/rewind, full mark rollback, fail-closed buf/src alloc & cap)\n");
+    }
+    return ok;
+}
+
 // Verify unity T1M heap growth (wf_t1_grow_cold): exceed initial t1_grow_limit with distinct 15 B identifiers (#5371).
 static bool wf_test_unity_t1m_grow(void)
 {
@@ -4142,7 +4420,8 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_call_copies() || !wf_test_name_masks() || !wf_test_baked_names() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order())
+                                            if (!wf_test_call_copies() || !wf_test_name_masks() || !wf_test_baked_names() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order() ||
+                                                !wf_test_pedantic_diag())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -7139,6 +7418,7 @@ int main(int argc, char** argv)
                                                                         g_census.fn_tsv_fp = NULL;
                                                                     }
                                                                     wf_census_release_cold(&g_census);
+                                                                    wf_cli_publish_warnings(&eng, in_files[fi], NULL);
                                                                     fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
                                                                             eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
                                                                     wf_rec_destroy_cold(&g_rec);
@@ -7146,6 +7426,7 @@ int main(int argc, char** argv)
                                                                     done = true;
                                                                     break;
                                                                 }
+                                                                wf_cli_publish_warnings(&eng, in_files[fi], NULL);
                                                             }
                                                             if (!done)
                                                             {
