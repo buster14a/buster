@@ -3876,7 +3876,6 @@ typedef struct WfLateName WfLateName;
 struct WfLateName
 {
     WfBind bind; // what it is, while a body that doesn't see it is read
-    uint32_t behind; // HELD above BUSTER_WF_LATE_FNS_BITS bits for FNS
     uint32_t proto;  // its number in fn_proto_idx, as BIND
 };
 #define BUSTER_WF_LATE_FNS_BITS 10u
@@ -4250,6 +4249,7 @@ struct WfEngine
     uint32_t* qfn_ptys;
     WfLateName* late_names; // in the file's order
     uint32_t* late_ids;     // whose names they are
+    uint32_t* late_behind;  // HELD above BUSTER_WF_LATE_FNS_BITS bits for FNS
     uint32_t* late_hidden;  // the rows that the body being read hides
     uint32_t* late_least;   // of each 64 of late_ids, the least, while the held-back bodies are read. It has a byte for each row.
     uint32_t late_name_count;

@@ -857,8 +857,9 @@ static void wf_ai_bind(WfEngine* eng, uint32_t id, WfBind b, WfTypeCode code)
 
 // Begins late_rows anew, for the rows that late_names has now.
 BUSTER_WF_COLD
-static void wf_ai_new_late_rows_cold(WfAlwaysInline* st, uint64_t key)
+static void wf_ai_new_late_rows_cold(WfEngine* eng, WfAlwaysInline* st, uint64_t key)
 {
+    (void)wf_least_late_ids_cold(eng);
     st->late_key = key;
     st->late_turn += 1u;
     st->late_used = 0u;
@@ -876,13 +877,14 @@ static bool wf_ai_find_late_rows_cold(const WfEngine* eng, WfAlwaysInline* st, W
     const __m512i one = _mm512_set1_epi32(1);
     const __m512i low = _mm512_set1_epi32(31);
     const uint32_t* const ids = eng->late_ids;
-    for (uint32_t from = 0u; from < count; from += 64u)
+    const uint32_t blocks = (count + 63u) / 64u;
+    for (uint32_t first = 0u; first < blocks; first += 16u)
     {
-        const __m512i a = _mm512_min_epu32(_mm512_loadu_si512((const void*)(ids + from)), _mm512_loadu_si512((const void*)(ids + from + 16u)));
-        const __m512i b = _mm512_min_epu32(_mm512_loadu_si512((const void*)(ids + from + 32u)), _mm512_loadu_si512((const void*)(ids + from + 48u)));
-        const uint32_t end = _mm512_cmple_epu32_mask(_mm512_min_epu32(a, b), last) != 0u ? from + 64u : from;
-        for (uint32_t row = from; row < end; row += 16u)
+        const __mmask16 has_some = _mm512_mask_cmple_epu32_mask(wf_first_rows(blocks - first), _mm512_loadu_si512((const void*)(eng->late_least + first)), last);
+        // Four vectors for each block that has one.
+        for (uint64_t some = _pdep_u64(has_some, UINT64_C(0x1111111111111111)) * 15u; some != 0u; some &= some - 1u)
         {
+            const uint32_t row = first * 64u + (uint32_t)__builtin_ctzll(some) * 16u;
             const __m512i words = _mm512_loadu_si512((const void*)(ids + row));
             const __m512i bit = _mm512_sllv_epi32(one, _mm512_and_si512(words, low));
             const __mmask16 may = _mm512_mask_test_epi32_mask(_mm512_cmple_epu32_mask(words, last), bit, _mm512_permutexvar_epi32(_mm512_srli_epi32(words, 5), bits));
@@ -931,7 +933,7 @@ static void wf_ai_late_names_cold(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInl
     const uint64_t key = (uint64_t)eng->late_name_moves << 32 | eng->late_name_count;
     if (st->late_key != key)
     {
-        wf_ai_new_late_rows_cold(st, key);
+        wf_ai_new_late_rows_cold(eng, st, key);
     }
     const bool found = f->late_turn == st->late_turn || wf_ai_find_late_rows_cold(eng, st, f);
     const uint32_t count = found ? f->late_count : eng->late_name_count;
@@ -941,7 +943,7 @@ static void wf_ai_late_names_cold(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInl
         WfLateName* const name = &eng->late_names[row];
         const uint32_t id = eng->late_ids[row];
         const WfBind now = eng->binds[id];
-        const bool sees = name->behind >> BUSTER_WF_LATE_FNS_BITS <= f->def;
+        const bool sees = eng->late_behind[row] >> BUSTER_WF_LATE_FNS_BITS <= f->def;
         if ((f->names >> (id & 63u) & 1u) != 0u && sees != (now != 0u))
         {
             name->bind = now != 0u ? now : name->bind;
