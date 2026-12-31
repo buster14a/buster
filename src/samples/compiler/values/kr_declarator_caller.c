@@ -33,6 +33,8 @@ float krd_narrow();
 double krd_many();
 double krd_pair();
 double krd_local();
+int (*krd_select_row())[3];
+int (*(*krd_select_fn())(int))(int);
 
 static int rows[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };
 
@@ -110,4 +112,5 @@ void krd_report(void)
     printf("narrow %g\n", krd_narrow(c, uc, s, us, x, krd_half));
     printf("many %g\n", krd_many(1, x, 2, x + 1, 3, x + 2, 4, x + 3, 5, x + 4, 6, x + 5, 7, x + 6, 8L, x + 7, inc, x + 8, rows, 9.5, c, krd_half));
     printf("pair %g local %g\n", krd_pair(pair, bump), krd_local(rows, twice));
+    printf("results %d %d\n", (*krd_select_row(rows, 1))[2], krd_select_fn(choose, 1)(1)(21));
 }

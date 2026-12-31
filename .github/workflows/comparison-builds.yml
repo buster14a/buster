@@ -3,8 +3,8 @@ name: Comparison builds
 # Whether the comparisons on the 9700X can still build an old revision beside a new one (#6269;
 # docs/commands/wavefront-timing.md, "The comparisons' builds"). wf_bench --sweep and --linker compile both sides of a
 # change, each from its own tree's description, so a change to how the programs are built, or to where their sources are,
-# can leave them unable to build one of the two. Nobody would notice before the next comparison. This times nothing and
-# runs none of the programs, so any runner will do.
+# can leave them unable to build one of the two. Nobody would notice before the next comparison. This times nothing. Where
+# the runner's CPU has AVX-512 the drivers also show what they are, on one small unit (#7174). Any other runner will do, too.
 on:
   # What the two comparisons read of a revision, and the comparisons themselves.
   pull_request:

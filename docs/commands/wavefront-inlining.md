@@ -170,6 +170,9 @@ A function's size is the number of its lowered rows, each of which is an operati
   little and nothing of them, `inline_objects.c` has what bodies do with objects, initializers and functions that something refers to, and
   `inline_unity.c` has a unity unit, whose static functions get code only once something refers to them. All run at each level and with
   `-fno-inline`, with `--opt-strict`, against clang's output.
+- **Constants behind a cast:** `values/constant_arm.c` has `(a ? k : (int)1) || b || c` and its relatives in functions that are expanded. The block of an arm
+  that is only a constant is used again for the next operand, so B1 takes the constant's row out of it, too (`wf_sink_decide`), and a body is only
+  expanded if the operands of each two-way phi have earlier rows (`wf_inl_judge`).
 - **The rule:** `opt/exec/inline_small.c` has a caller for each condition, on both sides of each limit. The caller's name says whether its call
   stays at `-O1`, at `-O2` and with the two options, and the gate reads it from the object. Two planted callers that say the wrong thing have to
   be found.

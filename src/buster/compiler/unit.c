@@ -682,6 +682,11 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->linked, sizeof(WfLinkedNames));
         eng->linked = NULL;
     }
+    if (eng->places != NULL)
+    {
+        (void)munmap(eng->places, sizeof(WfPlaces));
+        eng->places = NULL;
+    }
     if (eng->fn_target_bits != NULL)
     {
         (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
@@ -749,6 +754,13 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         (void)munmap(eng->pp_exp_frames, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(struct WfPpExpFrame));
         eng->pp_exp_frames = NULL;
+    }
+    if (eng->place_register_cap != 0u)
+    {
+        (void)munmap(eng->place_register_set, (size_t)eng->place_register_cap * sizeof(*eng->place_register_set));
+        eng->place_register_set = NULL;
+        eng->place_register_cap = 0u;
+        eng->place_register_count = 0u;
     }
     eng->eh_events = NULL;
     eng->eh_event_count = 0u;
@@ -1331,6 +1343,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tags_known = 0u;
     eng->late_proto = 0u;
     eng->protos_known = 0u;
+    eng->places_known = 0u;
+    if (eng->place_count != 0u)
+    {
+        wf_forget_places_cold(eng);
+    }
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
     eng->const_lit_count = 0u;
@@ -1343,9 +1360,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->const_local_first = 0u;
     eng->const_local_level = 0u;
     eng->const_local_count = 0u;
+    eng->const_strings = (WfConstStrings){ 0 };
     eng->const_locals_wait = false;
     wf_const_images_drop(eng);
     eng->struct_field_count = 0u;
+    wf_place_members_drop(eng);
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
     eng->pp_if_depth = 0u;
@@ -1361,6 +1380,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->expr_outer_live = 0u;
     eng->expr_ol_top = 0u;
     eng->call_leaf_top = 0u;
+    eng->call_log.count = 0u;
     eng->expr_cond_false_lbl = 0u;
     eng->qfn_count = 0u;
     eng->qfn_pused = 0u;
@@ -2746,6 +2766,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         eng->unit_text_len = (uint32_t)(unit_len < 65536u ? unit_len : 65536u);
         eng->unity_checked = false;
         eng->lazy_static_fns = false;
+        eng->tile_data_packed = false;
     }
     if (eng->batch_mode)
     {

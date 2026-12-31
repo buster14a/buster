@@ -403,9 +403,11 @@ clang's object or stop the compile with a diagnostic naming them:
   scope at once (arrays of variable length, whose scopes end the same way, included), a computed `goto` whose targets
   are not all inside the cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder
   refuses a function with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
-- **`mode(QI | HI | SI | DI | TI | byte | word | pointer)`** on a typedef of an integer type gives the integer type of
+- **`mode(QI | HI | SI | DI | TI | byte | word | pointer | unwind_word)`** on a typedef of an integer type gives the integer type of
   that size with the same signedness (`TI` is `__int128`); other modes, `mode` on a non-integer type and `mode` on a
   declaration other than a typedef fail.
+  On Linux x86-64, `unwind_word` produces `long` or `unsigned long`, with 8-byte alignment. `unwind_mode.c` checks
+  the public Clang `<unwind.h>` types and both attribute spellings in hosted and freestanding builds (#6788).
 - **`overloadable` and `unavailable`** (`lower_overload.c`, #6927): Clang's function overloading in C (needed by
   hosted `<tgmath.h>`). Functions declared with `overloadable` share a lazy overload set keyed by base name (at file
   and block scope) and emit Clang's Itanium-mangled symbol names (`_Z`/`_ZL` with base-36 substitutions), while at most

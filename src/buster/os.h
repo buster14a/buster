@@ -209,7 +209,15 @@ static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3,
             result = ioctl((int)a0, (unsigned long)a1, (void*)a2);
             break;
         case SYS_getcwd:
-            result = getcwd((char*)a0, (size_t)a1) != NULL ? (long)(strlen((const char*)a0) + 1u) : -1;
+            if (a0 == 0)
+            {
+                errno = EFAULT;
+                result = -1;
+            }
+            else
+            {
+                result = getcwd((char*)a0, (size_t)a1) != NULL ? (long)(strlen((const char*)a0) + 1u) : -1;
+            }
             break;
         case SYS_readlinkat:
             result = readlinkat((int)a0, (const char*)a1, (char*)a2, (size_t)a3);
