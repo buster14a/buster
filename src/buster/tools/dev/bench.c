@@ -6769,17 +6769,41 @@ static bool wfb_test_capture_both_print(const WfbBothOrdersData* data, const Wfb
     return ok;
 }
 
-static int wfb_test_spawn_capture(char* const* argv, char* out, size_t cap)
+static int wfb_test_spawn_capture_io(char* const* argv, char* out, size_t out_cap, char* err, size_t err_cap)
 {
     int rc = -1;
-    out[0] = '\0';
-    FILE* tmp = tmpfile();
-    if (tmp != NULL)
+    if (out != NULL && out_cap > 0u)
+    {
+        out[0] = '\0';
+    }
+    if (err != NULL && err_cap > 0u)
+    {
+        err[0] = '\0';
+    }
+    FILE* tmp_out = (out != NULL && out_cap > 0u) ? tmpfile() : NULL;
+    FILE* tmp_err = (err != NULL && err_cap > 0u) ? tmpfile() : NULL;
+    const bool out_ok = (out == NULL || out_cap == 0u) || tmp_out != NULL;
+    const bool err_ok = (err == NULL || err_cap == 0u) || tmp_err != NULL;
+    if (out_ok && err_ok)
     {
         posix_spawn_file_actions_t fa;
         posix_spawn_file_actions_init(&fa);
-        posix_spawn_file_actions_adddup2(&fa, fileno(tmp), STDOUT_FILENO);
-        posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+        if (tmp_out != NULL)
+        {
+            posix_spawn_file_actions_adddup2(&fa, fileno(tmp_out), STDOUT_FILENO);
+        }
+        else
+        {
+            posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        }
+        if (tmp_err != NULL)
+        {
+            posix_spawn_file_actions_adddup2(&fa, fileno(tmp_err), STDERR_FILENO);
+        }
+        else
+        {
+            posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+        }
         pid_t pid = 0;
         if (posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ) == 0)
         {
@@ -6793,12 +6817,24 @@ static int wfb_test_spawn_capture(char* const* argv, char* out, size_t cap)
             }
         }
         posix_spawn_file_actions_destroy(&fa);
-        if (fseek(tmp, 0L, SEEK_SET) == 0)
+        if (tmp_out != NULL && fseek(tmp_out, 0L, SEEK_SET) == 0)
         {
-            const size_t got = fread(out, 1u, cap - 1u, tmp);
+            const size_t got = fread(out, 1u, out_cap - 1u, tmp_out);
             out[got] = '\0';
         }
-        fclose(tmp);
+        if (tmp_err != NULL && fseek(tmp_err, 0L, SEEK_SET) == 0)
+        {
+            const size_t got = fread(err, 1u, err_cap - 1u, tmp_err);
+            err[got] = '\0';
+        }
+    }
+    if (tmp_out != NULL)
+    {
+        fclose(tmp_out);
+    }
+    if (tmp_err != NULL)
+    {
+        fclose(tmp_err);
     }
     return rc;
 }
@@ -7451,10 +7487,10 @@ static int wfb_self_test_both_orders(void)
         char read_new_out[4096];
         char live_ex_out[4096];
         char read_ex_out[4096];
-        bool new_ran = wfb_test_spawn_capture(live_new_cli, live_new_out, sizeof(live_new_out)) == 0 &&
-                       wfb_test_spawn_capture(read_new_cli, read_new_out, sizeof(read_new_out)) == 0;
-        bool ex_ran = wfb_test_spawn_capture(live_ex_cli, live_ex_out, sizeof(live_ex_out)) == 0 &&
-                      wfb_test_spawn_capture(read_ex_cli, read_ex_out, sizeof(read_ex_out)) == 0;
+        bool new_ran = wfb_test_spawn_capture_io(live_new_cli, live_new_out, sizeof(live_new_out), NULL, 0u) == 0 &&
+                       wfb_test_spawn_capture_io(read_new_cli, read_new_out, sizeof(read_new_out), NULL, 0u) == 0;
+        bool ex_ran = wfb_test_spawn_capture_io(live_ex_cli, live_ex_out, sizeof(live_ex_out), NULL, 0u) == 0 &&
+                      wfb_test_spawn_capture_io(read_ex_cli, read_ex_out, sizeof(read_ex_out), NULL, 0u) == 0;
         // Exact production-vs-production equality: live summary must match --read-raw of its own saved raw file
         // byte-for-byte from the first arm line through the 6-decimal intervals (catches rep=0 vs rep=1 bugs).
         if (new_ran)
@@ -7544,14 +7580,18 @@ static int wfb_self_test_both_orders(void)
         (void)unlink(raw_new);
         (void)unlink(raw_ex);
 
-        // 4. Pre-spawn refusals (all must exit 2, never spawn any arm, never create copies, and leave output/raw untouched).
+        // 4. Positive control + pre-spawn refusals. Targeted name, delimiter, and command-mismatch refusals use valid
+        //    {out} output arguments (identical to the positive control) and assert exact stderr diagnostics so they
+        //    cannot pass for an unrelated --out-state alias error. Output-sentinel safety is verified separately.
         char marker[4200];
         char raw_sent[4200];
         char out_sent[4200];
+        char pos_raw[4200];
         char ref_copy_dir[4200];
         snprintf(marker, sizeof(marker), "%s/must_not_exist", dir);
         snprintf(raw_sent, sizeof(raw_sent), "%s/refuse_sentinel.raw", dir);
         snprintf(out_sent, sizeof(out_sent), "%s/refuse_sentinel.o", dir);
+        snprintf(pos_raw, sizeof(pos_raw), "%s/pos_ctrl.raw", dir);
         snprintf(ref_copy_dir, sizeof(ref_copy_dir), "%s/ref_copies", dir);
         dev_t sent_dev = 0;
         ino_t sent_ino = 0;
@@ -7561,7 +7601,8 @@ static int wfb_self_test_both_orders(void)
                     wfb_test_write_file(raw_sent, "untouched-raw", 13u, &sent_dev, &sent_ino) &&
                     wfb_test_write_file(out_sent, "untouched-out", 13u, &out_dev, &out_ino);
         char cmd_mark[4400];
-        snprintf(cmd_mark, sizeof(cmd_mark), "echo RAN > '%s'", marker);
+        snprintf(cmd_mark, sizeof(cmd_mark), "echo RAN > '%s' && printf '0123456789ab' > \"$2\"", marker);
+        char cmd_ok[] = "printf '0123456789ab' > \"$2\"";
         char arg_x[] = "X";
         char arg_y[] = "Y";
         char arg_o[] = "-o";
@@ -7573,59 +7614,86 @@ static int wfb_self_test_both_orders(void)
         snprintf(out_a1, sizeof(out_a1), "%s/a1.o", dir);
         snprintf(out_a2, sizeof(out_a2), "%s/a2.o", dir);
 
-        // 4a. All-plain identical commands with swapped or repeated arm names, plus trailing/leading/empty ':::'.
+        // 4a. Positive control: canonical A1 B1 B2 A2 with valid {out} and identical plain commands must succeed (rc=0).
+        char* pos_plain_ctrl[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_sib, f_hun, f_ost, f_ex, f_raw, pos_raw, f_dd,
+            l_a1, sh, sc, cmd_ok, und, arg_o, ph, sep, l_b1, sh, sc, cmd_ok, und, arg_o, ph, sep,
+            l_b2, sh, sc, cmd_ok, und, arg_o, ph, sep, l_a2, sh, sc, cmd_ok, und, arg_o, ph, NULL,
+        };
+        r_ok = r_ok && wfb_test_spawn_rc(pos_plain_ctrl) == 0 && wfb_test_dir_empty(ref_copy_dir);
+        (void)unlink(pos_raw);
+
+        // 4b. All-plain identical commands with valid {out} and swapped/repeated/non-canonical names or bad ':::'.
         char* ref_plain_swap[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
-            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
-            l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_sib, f_hun, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, ph, sep, l_b1, sh, sc, cmd_mark, und, arg_o, ph, sep,
+            l_a2, sh, sc, cmd_mark, und, arg_o, ph, sep, l_b2, sh, sc, cmd_mark, und, arg_o, ph, NULL,
         };
         char* ref_plain_aabb[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
-            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
-            l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_sib, f_hun, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, ph, sep, l_a2, sh, sc, cmd_mark, und, arg_o, ph, sep,
+            l_b1, sh, sc, cmd_mark, und, arg_o, ph, sep, l_b2, sh, sc, cmd_mark, und, arg_o, ph, NULL,
         };
         char* ref_plain_dup[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
-            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
-            l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_sib, f_hun, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, ph, sep, l_b1, sh, sc, cmd_mark, und, arg_o, ph, sep,
+            l_b1, sh, sc, cmd_mark, und, arg_o, ph, sep, l_a2, sh, sc, cmd_mark, und, arg_o, ph, NULL,
         };
         char* ref_plain_noncanon[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
-            l_plain, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_plain, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
-            l_plain, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_plain, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_sib, f_hun, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_plain, sh, sc, cmd_mark, und, arg_o, ph, sep, l_plain, sh, sc, cmd_mark, und, arg_o, ph, sep,
+            l_plain, sh, sc, cmd_mark, und, arg_o, ph, sep, l_plain, sh, sc, cmd_mark, und, arg_o, ph, NULL,
         };
         char* ref_trail_delim[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
-            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
-            l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, NULL,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_sib, f_hun, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, ph, sep, l_b1, sh, sc, cmd_mark, und, arg_o, ph, sep,
+            l_b2, sh, sc, cmd_mark, und, arg_o, ph, sep, l_a2, sh, sc, cmd_mark, und, arg_o, ph, sep, NULL,
         };
         char* ref_lead_delim[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
-            sep, l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
-            l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_sib, f_hun, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            sep, l_a1, sh, sc, cmd_mark, und, arg_o, ph, sep, l_b1, sh, sc, cmd_mark, und, arg_o, ph, sep,
+            l_b2, sh, sc, cmd_mark, und, arg_o, ph, sep, l_a2, sh, sc, cmd_mark, und, arg_o, ph, NULL,
         };
         char* ref_empty_delim[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
-            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
-            l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_sib, f_hun, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, ph, sep, sep, l_b1, sh, sc, cmd_mark, und, arg_o, ph, sep,
+            l_b2, sh, sc, cmd_mark, und, arg_o, ph, sep, l_a2, sh, sc, cmd_mark, und, arg_o, ph, NULL,
         };
-        // 4b. Canonical A1 B1 B2 A2 labels with mismatched commands (A1!=A2, B1!=B2, differing explicit -o).
+        // 4c. Canonical A1 B1 B2 A2 labels with valid {out} and mismatched commands (A1!=A2, B1!=B2, both, differing -o).
         char* ref_a_diff[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
-            l_a1, sh, sc, cmd_mark, und, tag_a, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, tag_b, arg_o, out_sent, sep,
-            l_b2, sh, sc, cmd_mark, und, tag_b, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_x, arg_o, out_sent, NULL,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_sib, f_hun, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, ph, tag_a, sep, l_b1, sh, sc, cmd_mark, und, arg_o, ph, tag_b, sep,
+            l_b2, sh, sc, cmd_mark, und, arg_o, ph, tag_b, sep, l_a2, sh, sc, cmd_mark, und, arg_o, ph, arg_x, NULL,
         };
         char* ref_b_diff[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
-            l_a1, sh, sc, cmd_mark, und, tag_a, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, tag_b, arg_o, out_sent, sep,
-            l_b2, sh, sc, cmd_mark, und, arg_y, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, tag_a, arg_o, out_sent, NULL,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_sib, f_hun, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, ph, tag_a, sep, l_b1, sh, sc, cmd_mark, und, arg_o, ph, tag_b, sep,
+            l_b2, sh, sc, cmd_mark, und, arg_o, ph, arg_y, sep, l_a2, sh, sc, cmd_mark, und, arg_o, ph, tag_a, NULL,
+        };
+        char* ref_ab_diff[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_sib, f_hun, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, ph, tag_a, sep, l_b1, sh, sc, cmd_mark, und, arg_o, ph, tag_b, sep,
+            l_b2, sh, sc, cmd_mark, und, arg_o, ph, arg_y, sep, l_a2, sh, sc, cmd_mark, und, arg_o, ph, arg_x, NULL,
         };
         char* ref_out_diff[] = {
             self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_new, f_raw, raw_sent, f_dd,
             l_a1, sh, sc, cmd_mark, und, arg_o, out_a1, sep, l_b1, sh, sc, cmd_mark, und, arg_o, ph, sep,
             l_b2, sh, sc, cmd_mark, und, arg_o, ph, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_a2, NULL,
         };
-        // 4c. Wrong arm counts (2, 3, 5).
+        // 4d. Separate output-sentinel safety checks: (1) --out-state new with pre-existing out_sent + swapped names
+        //     must still exit 2 for canonical arm names before --out-state new's exit-1 check; (2) --out-state existing
+        //     with canonical names + identical commands + shared explicit out_sent rejects via output-alias safety.
+        char* ref_sent_new_swap[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_new, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
+            l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+        };
+        char* ref_alias_existing[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
+            l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+        };
+        // 4e. Wrong arm counts (2, 3, 5).
         char* ref_2arms[] = {
             self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, NULL,
@@ -7639,7 +7707,7 @@ static int wfb_self_test_both_orders(void)
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep,
             l_a2, sh, sc, cmd_mark, sep, arg_x, sh, sc, cmd_mark, NULL,
         };
-        // 4d. Parameter refusals: --repeat 1/3, --copies omitted/1/9, --reps 0/1/1025/overflow/bad, missing --pair, --sweep-receipt, --read-raw combos.
+        // 4f. Parameter refusals: --repeat 1/3, --copies omitted/1/9, --reps 0/1/1025/overflow/bad, missing --pair, --sweep-receipt, --read-raw combos.
         char* ref_rep1[] = {
             self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_rep, n1, f_cop, n2, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
@@ -7691,15 +7759,54 @@ static int wfb_self_test_both_orders(void)
         char** const refuse_cmds[] = {
             ref_plain_swap, ref_plain_aabb, ref_plain_dup, ref_plain_noncanon,
             ref_trail_delim, ref_lead_delim, ref_empty_delim,
-            ref_a_diff, ref_b_diff, ref_out_diff, ref_2arms, ref_3arms, ref_5arms,
+            ref_a_diff, ref_b_diff, ref_ab_diff, ref_out_diff,
+            ref_sent_new_swap, ref_alias_existing,
+            ref_2arms, ref_3arms, ref_5arms,
             ref_rep1, ref_rep3, ref_cop0, ref_cop1, ref_cop9, ref_r0, ref_r1, ref_r1025, ref_rhuge, ref_rbad,
             ref_nopair, ref_sweep, ref_rr_nobo, ref_rr_raw, ref_rr_rhuge,
         };
-        for (uint32_t c = 0u; r_ok && c < (uint32_t)(sizeof(refuse_cmds) / sizeof(refuse_cmds[0])); c += 1u)
+        static const char* const refuse_errs[] = {
+            "requires arm 2 to be named 'B2'",
+            "requires arm 1 to be named 'B1'",
+            "requires arm 2 to be named 'B2'",
+            "requires arm 0 to be named 'A1'",
+            "unexpected leading, trailing or empty ':::' delimiter",
+            "unexpected leading, trailing or empty ':::' delimiter",
+            "unexpected leading, trailing or empty ':::' delimiter",
+            "requires A1 and A2 to run the exact same command",
+            "requires B1 and B2 to run the exact same command",
+            "requires A1==A2 and B1==B2 on original full commands",
+            "requires A1 and A2 to run the exact same command",
+            "requires arm 2 to be named 'B2'",
+            "--out-state existing requires a distinct output file per arm",
+            "requires exactly 4 arms (A1 B1 B2 A2)",
+            "requires exactly 4 arms (A1 B1 B2 A2)",
+            "requires exactly 4 arms (A1 B1 B2 A2)",
+            "--pair --both-orders requires --repeat 2",
+            "--pair --both-orders requires --repeat 2",
+            "--pair --both-orders requires --repeat 2, --copies 2..8",
+            "--pair --both-orders requires --repeat 2, --copies 2..8",
+            "--copies takes a count from 1 to 8",
+            "--both-orders requires --reps R from 2 to 1024",
+            "--both-orders requires --reps R from 2 to 1024",
+            "--both-orders requires --reps R from 2 to 1024",
+            "--both-orders requires --reps R from 2 to 1024",
+            "--both-orders requires --reps R from 2 to 1024",
+            "--both-orders needs --pair",
+            "--pair --both-orders requires --repeat 2",
+            "--read-raw needs --pair --both-orders",
+            "--read-raw reads a saved raw file",
+            "--both-orders requires --reps R from 2 to 1024",
+        };
+        const uint32_t refuse_count = (uint32_t)(sizeof(refuse_cmds) / sizeof(refuse_cmds[0]));
+        r_ok = r_ok && refuse_count == (uint32_t)(sizeof(refuse_errs) / sizeof(refuse_errs[0]));
+        for (uint32_t c = 0u; r_ok && c < refuse_count; c += 1u)
         {
             struct stat st_m;
-            const int rc = wfb_test_spawn_rc(refuse_cmds[c]);
-            r_ok = rc == 2 && lstat(marker, &st_m) != 0 && errno == ENOENT && wfb_test_dir_empty(ref_copy_dir);
+            char errbuf[1024];
+            const int rc = wfb_test_spawn_capture_io(refuse_cmds[c], NULL, 0u, errbuf, sizeof(errbuf));
+            r_ok = rc == 2 && strstr(errbuf, refuse_errs[c]) != NULL &&
+                   lstat(marker, &st_m) != 0 && errno == ENOENT && wfb_test_dir_empty(ref_copy_dir);
         }
         refuse_ok = r_ok && wfb_test_file_intact(raw_sent, "untouched-raw", 13u, sent_dev, sent_ino) &&
                     wfb_test_file_intact(out_sent, "untouched-out", 13u, out_dev, out_ino) && rmdir(ref_copy_dir) == 0;
@@ -7760,7 +7867,7 @@ static int wfb_self_test_both_orders(void)
     }
     else
     {
-        printf("wf_bench --self-test: --pair --both-orders 7/7 PASS (26/26 oracle rows for T & C within 5e-7, #7191 3-row table exact to 4 decimals, asymmetric-FR distinct 6-decimal centres printed without per-B-arm ratio, 8-set x 1024-round capacity without truncation, live 2x3 literal file-identity order + {out} new/existing + exact live-vs-readback summary equality, 28 pre-spawn CLI refusals exit 2 with zero spawns/copies and untouched output/raw, 35 corrupt/mismatched raw-file refusals exit 1)\n");
+        printf("wf_bench --self-test: --pair --both-orders 7/7 PASS (26/26 oracle rows for T & C within 5e-7, #7191 3-row table exact to 4 decimals, asymmetric-FR distinct 6-decimal centres printed without per-B-arm ratio, 8-set x 1024-round capacity without truncation, live 2x3 literal file-identity order + {out} new/existing + exact live-vs-readback summary equality, positive plain control + 31 pre-spawn CLI refusals exit 2 with exact diagnostics/zero spawns/zero copies and untouched output/raw, 35 corrupt/mismatched raw-file refusals exit 1)\n");
         result = 0;
     }
     return result;
