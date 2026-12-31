@@ -23,6 +23,7 @@ int overflow_once(struct bits* s, int* array);
 int overflow_volatile(int a, volatile int* p);
 int overflow_volatile_local(int a);
 int overflow_braces(int a, int* p);
+int overflow_wide(void);
 
 static int* page;
 static volatile sig_atomic_t stores;
@@ -106,6 +107,7 @@ int main(void)
         array[2] = 3;
     }
     count_volatile();
+    require(overflow_wide() == 0, "wide overflow status or result is wrong\n");
     int places[5] = { 0 };
     const int braces = overflow_braces(700000000, places);
     printf("%d: %d %d %d %d %d\n", braces, places[0], places[1], places[2], places[3], places[4]);

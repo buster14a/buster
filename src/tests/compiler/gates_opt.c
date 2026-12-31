@@ -271,7 +271,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "atomic_builtin_args", 0u, "cmpxchg16b 6", 6u },
     { "atomic_objects", 590u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
-    { "atomic_rmw", 4u, "", 0u },
+    { "atomic_rmw", 5u, "", 0u }, // ar_wide_exact adds a function needing the CAS loop, not a new refusal of an existing function
     { "stdatomic_c11", 1u, "", 0u },
     { "attr_cleanup", 47u, "", 0u },
     { "attr_front", 1u, "", 0u },
