@@ -17,6 +17,7 @@ double lb_fabs_int(int x);
 double lb_fabs_deep(double a, double b, double c);
 long double lb_fabsl(long double x);
 double lb_floats(float x, int n);
+int lb_math_args(float x, long n, long double direction);
 int lb_shadowed(const char* text);
 unsigned long lb_inlined(const char* text);
 unsigned long lb_both(const char* text);
@@ -27,12 +28,22 @@ int lb_beside_static(const char* text);
 int lb_ends(int x);
 int lb_unless(int x);
 void lb_goodbye(int status);
+void lb_round_even(double x, float* f, double* d, long double* l);
 
 int main(void)
 {
     char text[32];
     int a = 0;
     double b = 0;
+    for (int i = -4; i < 4; i += 1)
+    {
+        float single;
+        double normal;
+        long double extended;
+        const double x = i + 0.5;
+        lb_round_even(x, &single, &normal, &extended);
+        printf("roundeven %a %a %a %La\n", x, (double)single, normal, extended);
+    }
     printf("print %d\n", lb_print(-7, 2.5f, 65535));
     printf("forward %d", lb_forward(text, "%d %s %.1f", 3, "x", 0.5));
     printf(" %s\n", text);
@@ -49,6 +60,7 @@ int main(void)
     printf("nan %d %d\n", signbit(lb_fabs(-__builtin_nan(""))) != 0, signbit(lb_fabsf(-__builtin_nanf(""))) != 0);
     printf("mixed %a %a\n", lb_fabs_int(-9), lb_fabs_deep(-3.5, 2.25, -8));
     printf("floats %a\n", lb_floats(6.25f, 4));
+    printf("direction, remainder and scale %d\n", lb_math_args(1.0f, 3L, 0x1.000000000000001p0L));
     printf("names %d %lu %lu\n", lb_shadowed("seven77"), lb_inlined("ab"), lb_both("abc"));
     printf("label %lu %d\n", lb_length_at("abc"), lb_length_at == strlen);
     printf("beside %lu %d %lu\n", lb_beside_object("abxc"), lb_beside_static("ab"), lb_by_alias("cc"));

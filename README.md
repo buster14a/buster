@@ -8,7 +8,8 @@ conversions at call boundaries
 ([#5557](https://github.com/buster14a/buster/issues/5557),
 [#5669](https://github.com/buster14a/buster/issues/5669)), `_Complex` and
 some builtins and attributes; see the
-[open issues](https://github.com/buster14a/buster/issues).
+[open issues](https://github.com/buster14a/buster/issues) and the
+[C compatibility matrix](docs/c-compatibility.md).
 
 On one thread of a Ryzen 7 9700X, the 14 December 2026 measurement compiled
 the 9,507,037-byte SQLite amalgamation to an object file in **9.823 ms**

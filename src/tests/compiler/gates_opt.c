@@ -271,7 +271,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "atomic_builtin_args", 0u, "cmpxchg16b 6", 6u },
     { "atomic_objects", 590u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
-    { "atomic_rmw", 4u, "", 0u },
+    { "atomic_rmw", 5u, "", 0u }, // ar_wide_exact adds a function needing the CAS loop, not a new refusal of an existing function
     { "stdatomic_c11", 1u, "", 0u },
     { "attr_cleanup", 47u, "", 0u },
     { "attr_front", 1u, "", 0u },
@@ -1319,8 +1319,7 @@ static bool wf_opt_named_sections(const WfGateCfg* cfg)
         snprintf(exe[d], sizeof(exe[d]), "%s/named_sec_%u", cfg->tmp_dir, d);
         snprintf(out[d], sizeof(out[d]), "%s/named_sec_%u.out", cfg->tmp_dir, d);
     }
-    const bool have_oc = cfg->wf_objcheck_bin[0] != '\0' && access(cfg->wf_objcheck_bin, X_OK) == 0;
-    bool ok = true;
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 17u);
 
     // 1. 1 MiB named writable payload: .data must be 0 bytes, payload must be 1 MiB, both drivers match clang.
     const char* const payload_src =
@@ -1350,7 +1349,7 @@ static bool wf_opt_named_sections(const WfGateCfg* cfg)
                 fprintf(stderr, "[self] FAIL: #6590 1 MiB payload (%u): .data=%llu payload=%llu\n", d,
                         (unsigned long long)dsz, (unsigned long long)psz);
             }
-            if (ok && have_oc)
+            if (ok)
             {
                 char* oc[] = { (char*)cfg->wf_objcheck_bin, obj[d], NULL };
                 ok = wf_run_proc(oc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
@@ -1421,7 +1420,7 @@ static bool wf_opt_named_sections(const WfGateCfg* cfg)
                     fprintf(stderr, "[self] FAIL: #6590 compaction (%u): .data=%llu .rodata=%llu .bss=%llu\n", d,
                             (unsigned long long)dsz, (unsigned long long)rsz, (unsigned long long)bsz);
                 }
-                if (ok && have_oc)
+                if (ok)
                 {
                     char* oc[] = { (char*)cfg->wf_objcheck_bin, obj[d], NULL };
                     ok = wf_run_proc(oc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
@@ -1594,7 +1593,7 @@ static bool wf_opt_named_sections(const WfGateCfg* cfg)
                             u, d, (unsigned long long)dsz, moved_big_bytes);
                 }
             }
-            if (ok && d < 2u && have_oc)
+            if (ok && d < 2u)
             {
                 char* oc[] = { (char*)cfg->wf_objcheck_bin, obj[d], NULL };
                 ok = wf_run_proc(oc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
@@ -4172,12 +4171,13 @@ static bool wf_opt_growth_refusals_of(const WfGateCfg* cfg, const WfOptGrowthPro
 
 static bool wf_opt_growth_refusals(const WfGateCfg* cfg, const char* const* env, uint32_t env_count)
 {
-    static const WfOptGrowthProgram programs[2] = {
+    static const WfOptGrowthProgram programs[] = {
         { "tables", BUSTER_WF_OPT_GROWTHS, (1u << BUSTER_WF_OPT_GROWTH_KINDS) - 1u, false },
         { "symbols", 6u, 1u << 0u | 1u << 5u, true }, // the symbols and their places
+        { "initializers", 16u, 1u << 0u | 1u << 1u, false }, // only symbols and names, even with file-scope relocations (#6596)
     };
     bool ok = true;
-    for (uint32_t k = 0u; k < 2u && ok; k += 1u)
+    for (uint32_t k = 0u; k < sizeof(programs) / sizeof(programs[0]) && ok; k += 1u)
     {
         ok = wf_opt_growth_refusals_of(cfg, &programs[k], env, env_count);
     }
@@ -4847,13 +4847,8 @@ static uint32_t wf_zero_rng_next(uint64_t* state)
 
 static bool wf_zero_check_obj(const WfGateCfg* cfg, const char* obj, const char* log)
 {
-    bool ok = true;
-    if (access(cfg->wf_objcheck_bin, X_OK) == 0)
-    {
-        char* av[] = { (char*)cfg->wf_objcheck_bin, (char*)obj, NULL };
-        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
-    }
-    return ok;
+    char* av[] = { (char*)cfg->wf_objcheck_bin, (char*)obj, NULL };
+    return wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
 }
 
 // Verifies zero-initialized static/global/TLS objects go to SHT_NOBITS .bss/.tbss without hitting .data/.tdata caps,
@@ -4964,8 +4959,7 @@ static bool wf_opt_zero_init_bss(const WfGateCfg* cfg)
         "}\n",
     };
 
-    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u);
-    (void)wf_build_wait(cfg, 17u);
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 17u);
     for (uint32_t ci = 0u; ci < 4u && ok; ci += 1u)
     {
         ok = wf_write_text(src, main_cases[ci]);
@@ -5265,13 +5259,8 @@ static uint32_t wf_align_rng_next(uint64_t* state)
 
 static bool wf_align_check_obj(const WfGateCfg* cfg, const char* obj, const char* log)
 {
-    bool ok = true;
-    if (access(cfg->wf_objcheck_bin, X_OK) == 0)
-    {
-        char* av[] = { (char*)cfg->wf_objcheck_bin, (char*)obj, NULL };
-        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
-    }
-    return ok;
+    char* av[] = { (char*)cfg->wf_objcheck_bin, (char*)obj, NULL };
+    return wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
 }
 
 // Verifies natural/ABI/requested global and TLS object alignment (#6595): consecutive 1-byte objects in .tdata/.tbss/
@@ -5291,8 +5280,7 @@ static bool wf_opt_global_align(const WfGateCfg* cfg)
     snprintf(out, sizeof(out), "%s/galign.out", cfg->tmp_dir);
     snprintf(log, sizeof(log), "%s/galign.log", cfg->tmp_dir);
 
-    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u);
-    (void)wf_build_wait(cfg, 17u);
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u) && wf_build_wait(cfg, 17u);
 
     // 1. Exact #6595 reproducers: 8,192 and 16,385 1-byte TLS vars + 96 KiB stack pthread_create, plus .tbss/.data/.bss.
     char* const big = (char*)malloc(1048576u);

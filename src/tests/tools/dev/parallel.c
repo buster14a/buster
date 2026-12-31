@@ -1021,10 +1021,13 @@ static String8 parallel_test_slow_run(ParallelTest* test, String8 text, Parallel
     }
     int status = 0;
     pid_t waited = -1;
-    do
+    if (reader > 0)
     {
-        waited = reader > 0 ? waitpid(reader, &status, 0) : -1;
-    } while (waited < 0 && errno == EINTR);
+        do
+        {
+            waited = waitpid(reader, &status, 0);
+        } while (waited < 0 && errno == EINTR);
+    }
     const String8 report = waited == reader && *results != 0 ? parallel_test_normalize(&test->arena, parallel_test_read(&test->arena, report_path)) : (String8){ 0 };
     unlink(report_path);
     return report;
@@ -1400,10 +1403,13 @@ static void parallel_test_command_line(ParallelTest* test)
     }
     int head_status = 0;
     pid_t head_waited = -1;
-    do
+    if (first_line > 0)
     {
-        head_waited = first_line > 0 ? waitpid(first_line, &head_status, 0) : -1;
-    } while (head_waited < 0 && errno == EINTR);
+        do
+        {
+            head_waited = waitpid(first_line, &head_status, 0);
+        } while (head_waited < 0 && errno == EINTR);
+    }
     parallel_test_check(test, "the command, a reader that leaves after the first line", leave_ready && status == 1 && head_waited == first_line, (String8){ 0 }, 0);
     unlink(leaving);
     test->arena.length = 0;
@@ -1430,10 +1436,13 @@ static void parallel_test_command_line(ParallelTest* test)
     const bool continued = stopped && kill(runner, SIGCONT) == 0;
     int late_status = 0;
     pid_t late_waited = -1;
-    do
+    if (runner > 0)
     {
-        late_waited = runner > 0 ? waitpid(runner, &late_status, 0) : -1;
-    } while (late_waited < 0 && errno == EINTR);
+        do
+        {
+            late_waited = waitpid(runner, &late_status, 0);
+        } while (late_waited < 0 && errno == EINTR);
+    }
     report = parallel_test_normalize(&test->arena, parallel_test_read(&test->arena, output));
     parallel_test_check(test, "the command, a command that ends past its deadline unseen", continued && late_waited == runner && WIFEXITED(late_status) && WEXITSTATUS(late_status) == 1,
                         report,

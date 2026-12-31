@@ -1549,6 +1549,58 @@ static bool wf_test_atomic_members(void)
     return ok;
 }
 
+// Leave one section just big enough for a literal, then fill the room for its terminator too.
+// A full object must keep all its elements, unlike a character array whose bound can cut it short.
+static bool wf_test_rodata_strings(void)
+{
+    static const uint8_t zeros[16] = { 0 };
+    static const char* const cases[][2] = {
+        { "char* p = \"abc\\n\" \"defghijklmn\";", "char* p = \"abc\\n\" \"defghijklmno\";" },
+        { "char* p = &\"abcdefghijklmno\"[1];", "char* p = &\"abcdefghijklmnop\"[1];" },
+        { "char* p = \"abcdefghijklmn\", *q = \"\";", "char* p = \"abcdefghijklmno\", *q = \"\";" },
+        { "unsigned short* p = u\"abcdefg\";", "unsigned short* p = u\"abcdefgh\";" },
+        { "char* p = \"ab\"; int* q = L\"ab\";", "char* p = \"ab\"; int* q = L\"abc\";" },
+        { "int* f(void) { return L\"abc\"; }", "int* f(void) { return L\"abcd\"; }" },
+        { "unsigned short* f(void) { return u\"abcde\" \"\\U0001F600\"; }", "unsigned short* f(void) { return u\"abcdef\" \"\\U0001F600\"; }" },
+        { "unsigned* f(void) { return \"a\" U\"bc\"; }", "unsigned* f(void) { return \"a\" U\"bcd\"; }" },
+        { "char* f(void) { return \"abcdefghijklmn\\n\"; }", "char* f(void) { return \"abcdefghijklmno\\n\"; }" },
+        { "char* f(void) { return \"abcdefghijklm\" \"\\n\\n\"; }", "char* f(void) { return \"abcdefghijklmn\" \"\\n\\n\"; }" },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        for (uint32_t longer = 0u; ok && longer < 2u; longer += 1u)
+        {
+            ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+            if (ok)
+            {
+                const char* const src = cases[i][longer];
+                const size_t n = strlen(src);
+                memcpy(eng.src_arena, src, n);
+                memset(eng.src_arena + n, 0, BUSTER_WF_SRC_PAD);
+                eng.src = eng.src_arena;
+                eng.src_len = n;
+                eng.src_arena_used = (uint32_t)(((n + 4095u) & ~(size_t)4095u) + 4096u);
+                wf_init_src_frame_0(&eng, "<rodata_strings>", n);
+                eng.rodata_cap = 16u;
+                eng.rodata[16] = 0x5au;
+                const bool compiled = wf_compile_memory(&eng, false);
+                const char* const why = eng.fail_reason != NULL ? eng.fail_reason : "none";
+                const bool full = compiled && eng.rodata_used == 16u && eng.rodata[15] == 0u;
+                const bool refused = !compiled && strcmp(why, "rodata buffer capacity exceeded") == 0 && eng.rodata_used <= 16u &&
+                                     memcmp(eng.rodata + eng.rodata_used, zeros, 16u - eng.rodata_used) == 0;
+                ok = eng.rodata[16] == 0x5au && (longer == 0u ? full : refused);
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL: %s compiled=%d rodata=%u reason=%s\n", src, (int)compiled, eng.rodata_used, why);
+                }
+                wf_engine_destroy(&eng);
+            }
+        }
+    }
+    return ok;
+}
+
 // #6114: the notes of an initializer inside another one go when it ends, and the outer one's are all found again: under
 // the same list as the inner ones, when an inner one was about the same object, and at two depths.
 static bool wf_test_init_notes(void)
@@ -2065,6 +2117,48 @@ static bool wf_test_type_work_run(void)
     return ok;
 }
 
+// Calls of a macro with one and two parameters, of up to 63 tokens each, with a macro among their tokens: wf_pp_call_plain reads the arguments from a
+// copy of its own then, whose end the sanitizers watch. The values are C's.
+static bool wf_test_call_copies(void)
+{
+    const size_t room = 65536u;
+    char* const text = (char*)malloc(room);
+    bool ok = text != NULL && wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    size_t at = ok ? (size_t)snprintf(text, room, "#define ID(a) a\n#define TWO(a, b) b + a\n#define ONE 1\n") : 0u;
+    for (uint32_t n = 0u; n < 31u && ok; n += 1u)
+    {
+        for (uint32_t rest = 0u; rest < 31u - n; rest += 1u)
+        {
+            const uint32_t split = rest + n;
+            at += (size_t)snprintf(text + at, room - at, "_Static_assert(");
+            at += (size_t)snprintf(text + at, room - at, rest == 0u ? "ID(ONE" : "TWO(ONE");
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                at += (size_t)snprintf(text + at, room - at, "+1");
+            }
+            at += (size_t)snprintf(text + at, room - at, rest == 0u ? "" : ",0");
+            for (uint32_t i = 1u; i < rest; i += 1u)
+            {
+                at += (size_t)snprintf(text + at, room - at, "+1");
+            }
+            at += (size_t)snprintf(text + at, room - at, ") == %u, \"\");\n", rest == 0u ? n + 1u : split);
+            ok = at < room;
+        }
+    }
+    ok = ok && wf_load_source_buf_into_slab(&eng, "call_copies.c", (const uint8_t*)text, at) && wf_compile_memory(&eng, false);
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: calls whose tokens are copied: %s\n", made && eng.fail_reason != NULL ? eng.fail_reason : "out of memory");
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    free(text);
+    return ok;
+}
+
 static bool wf_test_jump_work(void)
 {
     static const struct
@@ -2225,6 +2319,61 @@ static bool wf_test_member_work(void)
     if (ok)
     {
         printf("wf_test_member_work: PASS (a list of members is read once, however many designators name them)\n");
+    }
+    return ok;
+}
+
+// #7010: a declaration of many `const` objects, the first half with a string literal each or all without one. Its tokens are searched for literals once,
+// not once for each object, and each literal has one note.
+static bool wf_test_const_string_work(void)
+{
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    for (uint32_t u = 0u; u < 8u && ok; u += 1u)
+    {
+        const uint32_t objects = 125u << (u / 2u);
+        const uint32_t literals = u % 2u == 0u ? objects / 2u : 0u;
+        WfCensus census;
+        memset(&census, 0, sizeof(census));
+        if (u != 0u)
+        {
+            wf_engine_reset_warm(&eng);
+        }
+        char* const dst = (char*)eng.src_arena;
+        const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
+        uint64_t pos = 0u;
+        ok = wf_test_medium_emit(dst, cap, &pos, "int f(void) {\nconst char ");
+        for (uint32_t i = 0u; i < objects && ok; i += 1u)
+        {
+            ok = i < literals ? wf_test_medium_emit(dst, cap, &pos, "* const d%u = \"d%u\"%s", i, i, i + 1u < objects ? ",\n" : ";\n")
+                              : wf_test_medium_emit(dst, cap, &pos, "* const d%u = 0%s", i, i + 1u < objects ? ",\n" : ";\n");
+        }
+        ok = ok && wf_test_medium_emit(dst, cap, &pos, "static const char* k = d%u; return k == d%u; }\n", objects / 2u - 1u, objects / 2u - 1u);
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        eng.census = &census;
+        wf_init_src_frame_0(&eng, "<const_string_work>", pos);
+        ok = ok && wf_compile_memory(&eng, false);
+        // `* const d = "d",` has six tokens.
+        ok = ok && census.const_strings == literals && census.const_string_windows <= objects * 6u / 64u + 1u;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: const string work unit %u (%s), %u objects, %llu literals noted, %llu windows\n", u, eng.fail_reason != NULL ? eng.fail_reason : "compiled",
+                    objects, (unsigned long long)census.const_strings, (unsigned long long)census.const_string_windows);
+        }
+        eng.census = NULL;
+        wf_census_release_cold(&census);
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    if (ok)
+    {
+        printf("wf_test_const_string_work: PASS (a declaration's string literals are noted once, however many objects it has)\n");
     }
     return ok;
 }
@@ -2772,6 +2921,62 @@ static bool wf_test_attr_memo_renumbered(void)
     return ok;
 }
 
+// Force every token boundary independently of how the lexer batches this source.
+// The first declaration must be delivered, the following definition kept whole (#6486).
+static bool wf_test_kr_tiles(void)
+{
+    static const char* const units[] = {
+        "int g(int) __attribute__((unused)); int (*factory(k))(int) char k; { return k ? g : 0; }",
+        "int x __attribute__((aligned(8))); int (*row(a, i))[3] int (*a)[3]; int i; { return a + i; }",
+        "int x; int (*(*f(a))[3])[4] int a; { return 0; }",
+        "int g(void) __attribute__((weak)); int (*(*f(p, k))(int))(int) int (*(*p)(int))(int); char k; { return k ? p : 0; }",
+        "typedef int T; T (*f(k, p))(int) T k; int (*p)(int); { return k ? p : 0; }",
+    };
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    if (ok)
+    {
+        for (uint32_t u = 0u; ok && u < sizeof(units) / sizeof(units[0]); u += 1u)
+        {
+            if (u != 0u)
+            {
+                wf_engine_reset_warm(&eng);
+            }
+            const size_t len = strlen(units[u]);
+            memcpy(eng.src_arena, units[u], len);
+            memset(eng.src_arena + len, 0, BUSTER_WF_SRC_PAD);
+            eng.src = eng.src_arena;
+            eng.src_len = len;
+            eng.src_mapped_len = 0u;
+            eng.src_arena_used = 8192u;
+            wf_init_src_frame_0(&eng, "<kr_tiles>", len);
+            ok = wf_run_frontend_only(&eng, false);
+            const uint32_t count = eng.tile->count;
+            uint32_t first = 0u;
+            while (first < count && eng.tile->kind[first] != WF_TOK_SEMI)
+            {
+                first += 1u;
+            }
+            first += 1u;
+            ok = ok && first < count && eng.tile->kind[count - 1u] == WF_TOK_RBRACE;
+            for (uint32_t n = first; ok && n < count; n += 1u)
+            {
+                eng.carry_brace = 0u;
+                eng.carry_paren = 0u;
+                eng.tile->count = n;
+                wf_structure_tile(&eng);
+                const uint32_t limit = wf_find_tile_safe_limit_cold(eng.tile, n);
+                ok = !eng.failed && limit == first;
+                if (!ok)
+                {
+                    fprintf(stderr, "K&R unit %u at %u tokens: safe limit %u, expected %u\n", u, n, limit, first);
+                }
+            }
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
 // Check the byte scan before the nesting checks reject wrapped input. All opens in one block
 // reach the biased total of 128. Mixed tokens move different counts across the eight-byte groups.
 static bool wf_test_depth_scan(void)
@@ -2887,6 +3092,415 @@ static bool wf_test_record_format(void)
     return ok;
 }
 #endif
+
+// C edition / strictness / trigraph isolation across units in one reused WfEngine (#6740):
+// exercises VFS, hdr_pool, predef_snap, and the batch header reader across CLI changes.
+static bool wf_test_c_std_isolation(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_c_std_iso_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char hdr_path[PATH_MAX];
+        char unit_path[PATH_MAX];
+        char inc_flag[PATH_MAX];
+        snprintf(hdr_path, sizeof(hdr_path), "%s/shared.h", dir);
+        snprintf(unit_path, sizeof(unit_path), "%s/unit.c", dir);
+        snprintf(inc_flag, sizeof(inc_flag), "-I%s", dir);
+        static const char hdr_src[] =
+            "static const char wf_iso_hdr[] = \"\?\?=\";\n"
+            "#ifdef __STDC_VERSION__\n"
+            "#if __STDC_VERSION__ == 199409L\n"
+            "#define WF_ISO_VER 1\n"
+            "#elif __STDC_VERSION__ == 199901L\n"
+            "#define WF_ISO_VER 2\n"
+            "#elif __STDC_VERSION__ == 201112L\n"
+            "#define WF_ISO_VER 3\n"
+            "#elif __STDC_VERSION__ == 201710L\n"
+            "#define WF_ISO_VER 4\n"
+            "#elif __STDC_VERSION__ == 202311L\n"
+            "#define WF_ISO_VER 5\n"
+            "#else\n"
+            "#define WF_ISO_VER 6\n"
+            "#endif\n"
+            "#else\n"
+            "#define WF_ISO_VER 0\n"
+            "#endif\n"
+            "#ifdef __STRICT_ANSI__\n"
+            "#define WF_ISO_STRICT 1\n"
+            "#else\n"
+            "#define WF_ISO_STRICT 0\n"
+            "#endif\n"
+            "#ifdef linux\n"
+            "#define WF_ISO_LINUX 1\n"
+            "#else\n"
+            "#define WF_ISO_LINUX 0\n"
+            "#endif\n";
+        static const char unit_src[] =
+            "#include \"shared.h\"\n"
+            "static const char wf_iso_main[] = \"\?\?=\";\n"
+            "#ifdef __STRICT_ANSI__\n"
+            "static int wf_iso_kw(void) { int asm = 1; return asm; }\n"
+            "#else\n"
+            "static int wf_iso_kw(void) { typeof(1) x = 1; asm(\"\" : \"+r\"(x)); return x; }\n"
+            "#endif\n"
+            "enum {\n"
+            "    WF_ISO_CODE = WF_ISO_VER * 100000 + WF_ISO_STRICT * 10000 + WF_ISO_LINUX * 1000 +\n"
+            "                  __STDC_HOSTED__ * 100 + (int)sizeof(wf_iso_hdr) * 10 +\n"
+            "                  (int)sizeof(wf_iso_main) + (int)sizeof(CLI_TRI) * 1000000\n"
+            "};\n"
+            "int wf_iso_fn(void) { return WF_ISO_CODE + wf_iso_kw(); }\n";
+        FILE* const hf = fopen(hdr_path, "wb");
+        FILE* const uf = fopen(unit_path, "wb");
+        const bool wrote = hf != NULL && uf != NULL &&
+                           fwrite(hdr_src, 1u, sizeof(hdr_src) - 1u, hf) == sizeof(hdr_src) - 1u &&
+                           fwrite(unit_src, 1u, sizeof(unit_src) - 1u, uf) == sizeof(unit_src) - 1u;
+        if (hf != NULL)
+        {
+            fclose(hf);
+        }
+        if (uf != NULL)
+        {
+            fclose(uf);
+        }
+        if (wrote && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            typedef struct WfIsoStep WfIsoStep;
+            struct WfIsoStep
+            {
+                const char* flag0;
+                const char* flag1;
+                bool reset_before_apply;
+                bool batch_path;
+                int want;
+            };
+            // Code = def_len*1e6 + ver*1e5 + strict*1e4 + linux*1e3 + hosted*100 + hdr_len*10 + main_len.
+            // Trigraphs ON -> sizeof("??=") == 2 (2000022); OFF -> sizeof("??=") == 4 (4000044).
+            static const WfIsoStep steps[] = {
+                { "-std=c17", NULL, false, true, 2410122 },
+                { "-std=c17", NULL, false, true, 2410122 },
+                { "-std=c23", NULL, false, true, 4510144 },
+                { "-std=c90", NULL, true, false, 2010122 },
+                { "-std=gnu90", NULL, false, true, 4001144 },
+                { "-std=iso9899:199409", NULL, true, false, 2110122 },
+                { "-std=gnu17", NULL, false, true, 4401144 },
+                { "-std=c23", "-ffreestanding", false, false, 4510044 },
+                { "-std=c23", "-fhosted", true, false, 4510144 },
+                { "-ansi", "-D__STDC_VERSION__=123", false, true, 2610122 },
+            };
+            eng.batch_mode = true;
+            ok = true;
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                if (s != 0u && steps[s].reset_before_apply)
+                {
+                    wf_engine_reset_warm(&eng);
+                }
+                WfCli cli;
+                memset(&cli, 0, sizeof(cli));
+                cli.tool = "buster-wf";
+                char* av[8];
+                int ac = 0;
+                av[ac++] = "buster-wf";
+                av[ac++] = "-c";
+                av[ac++] = inc_flag;
+                av[ac++] = "-DCLI_TRI=\"\?\?=\"";
+                if (steps[s].flag0 != NULL)
+                {
+                    av[ac++] = (char*)steps[s].flag0;
+                }
+                if (steps[s].flag1 != NULL)
+                {
+                    av[ac++] = (char*)steps[s].flag1;
+                }
+                av[ac++] = unit_path;
+                for (int ai = 1; ai < ac; ai += 1)
+                {
+                    wf_cli_take(&cli, ac, av, &ai);
+                }
+                if (!wf_cli_check(&cli))
+                {
+                    fprintf(stderr, "FAIL: wf_test_c_std_isolation step %u cli errors=%u\n", s, cli.error_count);
+                    ok = false;
+                }
+                else
+                {
+                    wf_cli_apply(&cli, &eng);
+                    if (s != 0u && !steps[s].reset_before_apply)
+                    {
+                        wf_engine_reset_warm(&eng);
+                    }
+                    eng.dm_items = false;
+                    eng.dm_full = true;
+                    const bool built = steps[s].batch_path
+                                           ? wf_compile_unit(&eng, unit_path, false)
+                                           : (wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false));
+                    int got = -1;
+                    if (built)
+                    {
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            if (eng.ident_str_len[id] == 11u && memcmp(wf_ident_ptr(&eng, id), "WF_ISO_CODE", 11u) == 0)
+                            {
+                                got = (int)wf_val_disp(eng.binds[id]);
+                                break;
+                            }
+                        }
+                    }
+                    if (!built || got != steps[s].want)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c_std_isolation step %u (%s %s): built=%d got=%d want=%d reason=%s\n",
+                                s, steps[s].flag0 != NULL ? steps[s].flag0 : "",
+                                steps[s].flag1 != NULL ? steps[s].flag1 : "",
+                                (int)built, got, steps[s].want,
+                                eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_c_std_isolation: PASS (%u cross-mode cache isolation steps)\n",
+                       (unsigned)(sizeof(steps) / sizeof(steps[0])));
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(hdr_path);
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
+// Cache soundness when callers mutate -D / -U string buffers in place at identical pointer addresses (#6740 review):
+// verifies header replay (wf_compile_unit and the current header reader), post-reset predef_snap invalidation,
+// lazy macro bodies, hosted/freestanding flips, and zero-CLI-define fast-path edition/strictness switches.
+static bool wf_test_predef_reuse_same_ptr(void)
+{
+    bool ok = false;
+    char dir[] = "/tmp/wf_predef_ptr_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char hdr_path[PATH_MAX];
+        char unit_path[PATH_MAX];
+        snprintf(hdr_path, sizeof(hdr_path), "%s/shared.h", dir);
+        snprintf(unit_path, sizeof(unit_path), "%s/unit.c", dir);
+        static const char hdr_src[] =
+            "enum { WF_P_HDR_TRI_SZ = (int)sizeof(\"\?\?=\") };\n"
+            "#ifdef WF_MUT_VAL\n"
+            "#if WF_MUT_VAL == 1\n"
+            "#define WF_P_HDR_BRANCH 1\n"
+            "#elif WF_MUT_VAL == 2\n"
+            "#define WF_P_HDR_BRANCH 2\n"
+            "#elif WF_MUT_VAL == 7\n"
+            "#define WF_P_HDR_BRANCH 3\n"
+            "#else\n"
+            "#define WF_P_HDR_BRANCH 4\n"
+            "#endif\n"
+            "#else\n"
+            "#define WF_P_HDR_BRANCH 0\n"
+            "#endif\n"
+            "#ifdef __STDC_HOSTED__\n"
+            "#define WF_P_HOSTED __STDC_HOSTED__\n"
+            "#else\n"
+            "#define WF_P_HOSTED 9\n"
+            "#endif\n"
+            "#ifdef __STRICT_ANSI__\n"
+            "#define WF_P_STRICT 1\n"
+            "#else\n"
+            "#define WF_P_STRICT 0\n"
+            "#endif\n"
+            "#ifdef __STDC_VERSION__\n"
+            "#if __STDC_VERSION__ == 202311L\n"
+            "#define WF_P_VER 2\n"
+            "#else\n"
+            "#define WF_P_VER 1\n"
+            "#endif\n"
+            "#else\n"
+            "#define WF_P_VER 0\n"
+            "#endif\n";
+        static const char unit_src[] =
+            "#include \"shared.h\"\n"
+            "#ifdef WF_MUT_VAL\n"
+            "#define WF_P_VAL WF_MUT_VAL\n"
+            "#else\n"
+            "#define WF_P_VAL 0\n"
+            "#endif\n"
+            "enum {\n"
+            "    WF_P_CODE = WF_P_VER * 1000000 + WF_P_STRICT * 100000 + WF_P_HOSTED * 10000 +\n"
+            "                WF_P_HDR_TRI_SZ * 1000 + WF_P_HDR_BRANCH * 100 + WF_P_VAL\n"
+            "};\n"
+            "int wf_p_fn(void) { return WF_P_CODE; }\n";
+        FILE* const hf = fopen(hdr_path, "wb");
+        FILE* const uf = fopen(unit_path, "wb");
+        const bool wrote = hf != NULL && uf != NULL &&
+                           fwrite(hdr_src, 1u, sizeof(hdr_src) - 1u, hf) == sizeof(hdr_src) - 1u &&
+                           fwrite(unit_src, 1u, sizeof(unit_src) - 1u, uf) == sizeof(unit_src) - 1u;
+        if (hf != NULL)
+        {
+            fclose(hf);
+        }
+        if (uf != NULL)
+        {
+            fclose(uf);
+        }
+        if (wrote && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
+        {
+            // Fixed storage addresses reused across every translation: only the bytes inside change.
+            char def_buf[64];
+            char undef_buf[64];
+            eng.batch_mode = true;
+            eng.inc_dirs[0] = dir;
+            eng.inc_dir_count = 1u;
+            eng.cli_defines[0] = def_buf;
+            eng.cli_undefs[0] = undef_buf;
+
+            typedef struct WfPtrStep WfPtrStep;
+            struct WfPtrStep
+            {
+                const char* label;
+                uint8_t c_std;
+                bool strict;
+                const char* def_text;   // NULL => cli_define_count = 0
+                const char* undef_text; // NULL => cli_undef_count = 0
+                bool batch_path;
+                bool reset_before_mutate;
+                bool check_replay;
+                int want;
+            };
+            // Code = ver*1e6 + strict*1e5 + hosted*1e4 + hdr_tri*1e3 + hdr_branch*100 + val.
+            static const WfPtrStep steps[] = {
+                // Record the header, walk its items, record a repeatable edge, then require a hit.
+                { "batch_seed_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, false, 1112101 },
+                { "batch_capture_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, false, 1112101 },
+                { "batch_edge_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, false, 1112101 },
+                { "batch_hit_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, true, 1112101 },
+                // Mutate ONLY 1 char in def_buf at the identical pointer address while header replay is hot.
+                { "batch_def_mut", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, false, 1112202 },
+                // Re-warm header replay with WF_MUT_VAL=2, then mutate undef_buf in place to undef WF_MUT_VAL.
+                { "batch_capture_2", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, false, 1112202 },
+                { "batch_edge_2", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, false, 1112202 },
+                { "batch_hit_2", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, true, 1112202 },
+                { "batch_undef_mut", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 1112000 },
+                // Re-warm header replay again, then switch edition C17 -> C23 while replay is active.
+                { "batch_capture_3", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 1112000 },
+                { "batch_edge_3", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 1112000 },
+                { "batch_hit_3", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, true, 1112000 },
+                { "batch_c23_switch", WF_C_STD_23, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 2114000 },
+                // 2) Post-wf_engine_reset_warm in-place mutations (predef_snap restored BEFORE bytes change).
+                { "snap_seed", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", false, false, false, 1112101 },
+                { "snap_post_reset_def", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", false, true, false, 1112202 },
+                { "snap_post_reset_lazy", WF_C_STD_17, true, "WF_MUT_VAL=3+4", "WF_NOOP_AAA", false, true, false, 1112307 },
+                { "snap_post_reset_undef", WF_C_STD_17, true, "WF_MUT_VAL=3+4", "WF_MUT_VAL", false, true, false, 1112000 },
+                // Hosted/freestanding flips via identical pointer storage.
+                { "hosted_0_seed", WF_C_STD_23, true, "__STDC_HOSTED__=0", "WF_NOOP_AAA", false, false, false, 2104000 },
+                { "hosted_1_same_ptr", WF_C_STD_23, true, "__STDC_HOSTED__=1", "WF_NOOP_AAA", false, true, false, 2114000 },
+                { "hosted_undef_same_ptr", WF_C_STD_23, true, "__STDC_HOSTED__=1", "__STDC_HOSTED__", false, true, false, 2194000 },
+                // 3) Zero-CLI-define/undefine fast path across edition and strictness switches.
+                { "zero_cli_c17", WF_C_STD_17, true, NULL, NULL, false, false, false, 1112000 },
+                { "zero_cli_c23", WF_C_STD_23, true, NULL, NULL, false, true, false, 2114000 },
+                { "zero_cli_c90", WF_C_STD_90, true, NULL, NULL, false, true, false, 112000 },
+                { "zero_cli_gnu17", WF_C_STD_17, false, NULL, NULL, false, true, false, 1014000 },
+            };
+            ok = true;
+            for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
+            {
+                const WfPtrStep* const st = &steps[s];
+                if (s != 0u && st->reset_before_mutate)
+                {
+                    wf_engine_reset_warm(&eng);
+                    if (!eng.pp_predefs_seeded || eng.predef_snap == NULL || !eng.predef_snap->valid)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_predef_reuse_same_ptr step %s expected restored predef_snap before mutation\n", st->label);
+                        ok = false;
+                    }
+                }
+                if (ok)
+                {
+                    eng.pp_c_std = st->c_std;
+                    eng.pp_strict_ansi = st->strict;
+                    if (st->def_text != NULL)
+                    {
+                        snprintf(def_buf, sizeof(def_buf), "%s", st->def_text);
+                        eng.cli_define_count = 1u;
+                    }
+                    else
+                    {
+                        eng.cli_define_count = 0u;
+                    }
+                    if (st->undef_text != NULL)
+                    {
+                        snprintf(undef_buf, sizeof(undef_buf), "%s", st->undef_text);
+                        eng.cli_undef_count = 1u;
+                    }
+                    else
+                    {
+                        eng.cli_undef_count = 0u;
+                    }
+                    // Verify pointer addresses stay strictly identical whenever -D / -U are active.
+                    if ((eng.cli_define_count != 0u && eng.cli_defines[0] != def_buf) ||
+                        (eng.cli_undef_count != 0u && eng.cli_undefs[0] != undef_buf))
+                    {
+                        fprintf(stderr, "FAIL: wf_test_predef_reuse_same_ptr step %s pointer changed\n", st->label);
+                        ok = false;
+                    }
+                }
+                if (ok)
+                {
+                    if (s != 0u && !st->reset_before_mutate)
+                    {
+                        wf_engine_reset_warm(&eng);
+                    }
+                    const uint32_t hits = eng.dm != NULL ? eng.dm->stat_edge_hits : 0u;
+                    eng.dm_items = false;
+                    eng.dm_full = true;
+                    const bool built = st->batch_path
+                                           ? wf_compile_unit(&eng, unit_path, false)
+                                           : (wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false));
+                    int got = -1;
+                    if (built)
+                    {
+                        for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                        {
+                            if (eng.ident_str_len[id] == 9u && memcmp(wf_ident_ptr(&eng, id), "WF_P_CODE", 9u) == 0)
+                            {
+                                got = (int)wf_val_disp(eng.binds[id]);
+                                break;
+                            }
+                        }
+                    }
+                    if (!built || got != st->want)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_predef_reuse_same_ptr step %u (%s): built=%d got=%d want=%d reason=%s\n",
+                                s, st->label, (int)built, got, st->want,
+                                eng.fail_reason != NULL ? eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                    else if (st->check_replay)
+                    {
+                        const uint32_t now = eng.dm != NULL ? eng.dm->stat_edge_hits : 0u;
+                        if (eng.hdr_pool == NULL || eng.hdr_pool->var_count == 0u || now <= hits)
+                        {
+                            fprintf(stderr, "FAIL: wf_test_predef_reuse_same_ptr step %s expected a recorded header hit (%u/%u)\n",
+                                    st->label, now, hits);
+                            ok = false;
+                        }
+                    }
+                }
+            }
+            if (ok)
+            {
+                printf("wf_test_predef_reuse_same_ptr: PASS (%u in-place -D/-U and zero-CLI cache steps)\n",
+                       (unsigned)(sizeof(steps) / sizeof(steps[0])));
+            }
+            wf_engine_destroy(&eng);
+        }
+        (void)unlink(hdr_path);
+        (void)unlink(unit_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
 
 // A medium unit's small str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
@@ -4045,7 +4659,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_name_masks() || !wf_test_baked_names() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order())
+                                            if (!wf_test_call_copies() || !wf_test_name_masks() || !wf_test_baked_names() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -4061,7 +4675,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_depth_scan() || !wf_test_qualified_type_tables())
+                                            if (!wf_test_depth_scan() || !wf_test_kr_tiles() || !wf_test_qualified_type_tables())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -4087,7 +4701,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_init_notes() || !wf_test_bit_field_words())
+                                            if (!wf_test_init_notes() || !wf_test_rodata_strings() || !wf_test_bit_field_words())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -4096,7 +4710,7 @@ static int wf_run_oracle_test(void)
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work() || !wf_test_member_work() ||
+                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work() || !wf_test_member_work() || !wf_test_const_string_work() ||
                                                 !wf_test_type_work_run())
                                             {
                                                 result = 1;
@@ -4139,6 +4753,14 @@ static int wf_run_oracle_test(void)
                                         if (!done)
                                         {
                                             if (!wf_test_record_format())
+                                            {
+                                                result = 1;
+                                                done = true;
+                                            }
+                                        }
+                                        if (!done)
+                                        {
+                                            if (!wf_test_c_std_isolation() || !wf_test_predef_reuse_same_ptr())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -5879,9 +6501,14 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
                             eng.cli_includes[eng.cli_include_count++] = argv[++i];
                         }
                     }
-                    else if (strncmp(a, "-std=c", 6u) == 0)
+                    else if (strcmp(a, "-ansi") == 0)
                     {
+                        eng.pp_c_std = WF_C_STD_90;
                         eng.pp_strict_ansi = true;
+                    }
+                    else if (strncmp(a, "-std=", 5u) == 0)
+                    {
+                        (void)wf_cli_lookup_std(a + 5, &eng.pp_c_std, &eng.pp_strict_ansi);
                     }
                 }
 
@@ -6509,9 +7136,14 @@ int main(int argc, char** argv)
                                                         {
                                                             eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
                                                         }
-                                                        else if (strncmp(a, "-std=c", 6u) == 0)
+                                                        else if (strcmp(a, "-ansi") == 0)
                                                         {
+                                                            eng.pp_c_std = WF_C_STD_90;
                                                             eng.pp_strict_ansi = true;
+                                                        }
+                                                        else if (strncmp(a, "-std=", 5u) == 0)
+                                                        {
+                                                            (void)wf_cli_lookup_std(a + 5, &eng.pp_c_std, &eng.pp_strict_ansi);
                                                         }
                                                     }
                                                     // 1 warmup compile to pre-fault the huge-page slab.
@@ -6655,9 +7287,15 @@ int main(int argc, char** argv)
                                                                     }
                                                                     continue;
                                                                 }
-                                                                if (strncmp(a, "-std=c", 6u) == 0)
+                                                                if (strcmp(a, "-ansi") == 0)
                                                                 {
+                                                                    eng.pp_c_std = WF_C_STD_90;
                                                                     eng.pp_strict_ansi = true;
+                                                                    continue;
+                                                                }
+                                                                if (strncmp(a, "-std=", 5u) == 0)
+                                                                {
+                                                                    (void)wf_cli_lookup_std(a + 5, &eng.pp_c_std, &eng.pp_strict_ansi);
                                                                     continue;
                                                                 }
                                                                 if (a[0] == '-')

@@ -17,7 +17,7 @@
 #define BUSTER_WF_CE_SYM_DEAD UINT32_C(0x40000000)
 // That of a function's object, with its entry in the undo log.
 #define BUSTER_WF_CE_SYM_LOCAL UINT32_C(0x50000000)
-// That of the string literals of such an object's initializer, with its number in const_locals.
+// That of a string literal in such an object's initializer, with its number in const_strings.
 #define BUSTER_WF_CE_SYM_STRINGS UINT32_C(0x60000000)
 // That of a static object of a function that buster-opt reads, with its symbol in the IR.
 #define BUSTER_WF_CE_SYM_IR UINT32_C(0x20000000)
@@ -359,9 +359,7 @@ static inline bool wf_ce_is_defined(const WfEngine* eng, const WfConstObject* ob
 typedef struct WfCePlace WfCePlace;
 struct WfCePlace
 {
-    const uint8_t* bytes;
-    const WfObjReloc* relocs;
-    uint32_t reloc_count;
+    WfInitView view;
     const WfInitNote* notes; // about an object of a function; init_notes has .data's
     uint32_t note_count;
     uint32_t note_from; // first entry in init_notes that can lie in this object
@@ -415,11 +413,13 @@ static inline void wf_const_images_drop(WfEngine* eng)
         eng->const_image_used = 0u;
         eng->const_image_reloc_count = 0u;
         eng->const_image_note_count = 0u;
+        eng->const_strings = (WfConstStrings){ 0 };
+        eng->const_strings_placed = 0u;
     }
 }
 
-// Takes .rodata back to TO, and its free tail to zeros, for every reader that gives up what it has put there. The string literals of a
-// `const` object that were behind TO have no place then, and get another when an address needs them (wf_ce_place_strings_cold).
+// Takes .rodata back to TO, and its free tail to zeros, for every reader that gives up what it has put there. The string literals of
+// `const` objects that were behind TO have no place then.
 static void wf_rodata_rewind(WfEngine* eng, uint32_t to)
 {
     if (eng->rodata_used > to)
@@ -427,20 +427,112 @@ static void wf_rodata_rewind(WfEngine* eng, uint32_t to)
         memset(eng->rodata + to, 0, eng->rodata_used - to);
         eng->rodata_used = to;
         wf_ro_str_rewind_cold(eng, to);
-        for (uint32_t i = 0u; i < eng->const_local_count; i += 1u)
+        for (uint32_t i = 0u; i < eng->const_strings.used && eng->const_strings_placed > to; i += 1u)
         {
-            WfConstLocal* const local = &eng->constants->const_locals[i];
-            const bool behind = local->strings_base == 0u && local->strings_at != UINT32_MAX && local->strings_at + local->strings_size > to;
-            local->strings_at = behind ? UINT32_MAX : local->strings_at;
+            WfConstString* const s = &eng->constants->const_strings[i];
+            s->base = s->base == BUSTER_WF_CE_SYM_RODATA && s->at >= to ? 0u : s->base;
+        }
+        eng->const_strings_placed = eng->const_strings_placed < to ? eng->const_strings_placed : to;
+        // The symbol of the function's `__func__` stays, so the array comes back at once.
+        if (eng->cur_fn_name_sym != 0u && eng->syms[eng->cur_fn_name_sym].value >= to)
+        {
+            wf_place_fn_name_cold(eng, eng->cur_fn_name_sym);
         }
     }
 }
 
-// Notes the object ID of type T, `const` itself, which a function has just bound: its initializer starts at token INIT, or it has none
-// (0), and its declaration ends at LIMIT. BASE is a static one's, or 0. Its note goes with its scope (wf_const_locals_end). One too many isn't noted,
-// and then has no value.
+// The literal that starts at TOKEN in the initializer that const_strings is about, or NULL.
 BUSTER_WF_COLD
-static void wf_note_const_local_cold(WfEngine* eng, uint32_t id, WfType t, uint32_t init, uint32_t limit, uint32_t base)
+static WfConstString* wf_const_string_cold(WfEngine* eng, uint32_t token)
+{
+    WfConstString* const all = eng->constants->const_strings;
+    const uint32_t end = eng->const_strings.end;
+    uint32_t at = eng->const_strings.first;
+    uint32_t above = end;
+    while (at < above)
+    {
+        const uint32_t middle = at + (above - at) / 2u;
+        const bool before = all[middle].token < token;
+        at = before ? middle + 1u : at;
+        above = before ? above : middle;
+    }
+    return at < end && all[at].token == token && eng->const_strings.tile == eng->tile ? &all[at] : NULL;
+}
+
+BUSTER_WF_COLD
+static void wf_const_string_placed_cold(WfEngine* eng, uint32_t token, uint32_t base, uint32_t at)
+{
+    WfConstString* const s = wf_const_string_cold(eng, token);
+    if (s != NULL)
+    {
+        s->base = base;
+        s->at = at;
+        eng->const_strings_placed = base == BUSTER_WF_CE_SYM_RODATA && at >= eng->const_strings_placed ? at + 1u : eng->const_strings_placed;
+    }
+}
+
+// The initializer at token INIT of a `const` object is about to be read, or there is none (0): notes the string literals from there to the end of its
+// declaration, which is before LIMIT. That is once for all objects of a declaration, and for those inside of an initializer. Without room for all, none
+// is noted, and then these objects have no value. Returns what const_strings was before.
+BUSTER_WF_COLD
+static WfConstStrings wf_const_strings_begin_cold(WfEngine* eng, uint32_t init, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    const WfConstStrings around = eng->const_strings;
+    const bool noted = init == 0u || (tile == around.tile && init - around.from < around.size);
+    // The `;` behind it isn't in more braces than the `=`, as those in a statement expression are.
+    const __m512i level = _mm512_set1_epi8((char)(init != 0u ? tile->brace_depth[init - 1u] : 0u));
+    uint32_t used = around.used;
+    uint32_t count = 0u;
+    uint32_t end = init;
+    for (uint32_t p = init; p < limit && end == p && !noted; p += 64u)
+    {
+#if BUSTER_WF_ENABLE_TRACE
+        if (BUSTER_UNLIKELY(eng->census != NULL))
+        {
+            eng->census->const_string_windows += 1u;
+        }
+#endif
+        const __mmask64 live = _bzhi_u64(UINT64_MAX, limit - p < 64u ? limit - p : 64u);
+        const __m512i kinds = _mm512_maskz_loadu_epi8(live, tile->kind + p);
+        const __mmask64 same = _mm512_mask_cmpeq_epi8_mask(live, _mm512_maskz_loadu_epi8(live, tile->brace_depth + p), level);
+        const uint64_t ends = _mm512_mask_cmpeq_epi8_mask(same, kinds, _mm512_set1_epi8(WF_TOK_SEMI)) | ~(uint64_t)live;
+        const uint32_t taken = (uint32_t)_tzcnt_u64(ends);
+        uint64_t strings = _bzhi_u64(_mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(WF_TOK_STR)), taken);
+        count += (uint32_t)_mm_popcnt_u64(strings);
+        end = p + taken;
+        for (; strings != 0u && used < BUSTER_WF_MAX_CONST_STRINGS; strings &= strings - 1u)
+        {
+            eng->constants->const_strings[used] = (WfConstString){ .token = p + (uint32_t)_tzcnt_u64(strings) };
+            used += 1u;
+        }
+    }
+    if (!noted)
+    {
+        used = used - around.used == count ? used : around.used;
+        eng->const_strings = (WfConstStrings){
+            .tile = tile,
+            .from = init,
+            .size = end - init,
+            .first = around.used,
+            .end = used,
+            .used = used,
+        };
+#if BUSTER_WF_ENABLE_TRACE
+        if (BUSTER_UNLIKELY(eng->census != NULL))
+        {
+            eng->census->const_strings += count;
+        }
+#endif
+    }
+    return around;
+}
+
+// Notes the object ID of type T, `const` itself, which a function has just bound: its initializer starts at token INIT, or it has none
+// (0), and its declaration ends at LIMIT. BASE is a static one's, or 0, and AROUND what wf_const_strings_begin_cold returned for it. Its note goes with
+// its scope (wf_const_locals_end). One too many isn't noted, and then has no value.
+BUSTER_WF_COLD
+static void wf_note_const_local_cold(WfEngine* eng, uint32_t id, WfType t, uint32_t init, uint32_t limit, uint32_t base, WfConstStrings around)
 {
     WfConstLocal* const locals = eng->constants->const_locals;
     const uint32_t undo = eng->undo_count - 1u;
@@ -452,7 +544,8 @@ static void wf_note_const_local_cold(WfEngine* eng, uint32_t id, WfType t, uint3
             .word = t.word,
             .init_s = init,
             .init_e = limit,
-            .strings_at = UINT32_MAX,
+            .strings = eng->const_strings,
+            .around = around,
             .base = base,
             .undo = (uint16_t)undo,
             .tag_undo = eng->tag_undo_count,
@@ -461,29 +554,28 @@ static void wf_note_const_local_cold(WfEngine* eng, uint32_t id, WfType t, uint3
         eng->const_local_count += 1u;
         eng->const_locals_wait = true;
     }
+    else
+    {
+        eng->const_strings = around;
+    }
 }
 
 static inline __attribute__((always_inline)) void wf_note_const_local(WfEngine* eng, uint32_t id, WfType t, uint32_t init, uint32_t limit)
 {
     if (BUSTER_UNLIKELY((wf_type_own_quals(eng, t.code) & BUSTER_WF_TYPE_CONST) != 0u))
     {
-        wf_note_const_local_cold(eng, id, t, init, limit, 0u);
+        wf_note_const_local_cold(eng, id, t, init, limit, 0u, wf_const_strings_begin_cold(eng, init, limit));
     }
 }
 
-// Copies the SIZE bytes at OFF in .data, with their relocations from FIRST on, to const_images as LOCAL's value, and the string literals from
-// STRINGS on in .rodata, which are all its own, behind them. False if one is no constant address in a function, a compound literal's, or if there is no room.
+// Copies the SIZE bytes at OFF in .data, with their relocations from FIRST on, to const_images as LOCAL's value. False if one is no constant address in
+// a function, a compound literal's, or if there is no room.
 BUSTER_WF_COLD
-static bool wf_ce_keep_image_cold(WfEngine* eng, WfConstLocal* local, uint32_t off, uint32_t size, uint32_t first, uint32_t strings, uint32_t notes)
+static bool wf_ce_keep_image_cold(WfEngine* eng, WfConstLocal* local, uint32_t off, uint32_t size, uint32_t first, uint32_t notes)
 {
     WfConstTables* const t = eng->constants;
     const uint32_t at = (eng->const_image_used + 15u) & ~15u;
-    const uint32_t strings_size = eng->rodata_used - strings;
-    const uint32_t behind = (at + size + 15u) & ~15u;
-    bool ok = (uint64_t)behind + strings_size <= BUSTER_WF_CONST_IMAGE_BYTES && eng->label_data_fixup_count == 0u;
-    local->strings = behind;
-    local->strings_size = strings_size;
-    local->strings_at = UINT32_MAX;
+    bool ok = (uint64_t)at + size <= BUSTER_WF_CONST_IMAGE_BYTES && eng->label_data_fixup_count == 0u;
     local->image = at;
     local->relocs = eng->const_image_reloc_count;
     for (uint32_t i = first; i < eng->data_reloc_count && ok; i += 1u)
@@ -498,8 +590,6 @@ static bool wf_ce_keep_image_cold(WfEngine* eng, WfConstLocal* local, uint32_t o
             ok = r.sym_idx != BUSTER_WF_CE_SYM_DATA && eng->const_image_reloc_count < BUSTER_WF_CONST_IMAGE_RELOCS;
             r.type = wf_ce_leaf_cold(eng, &here, r.type, r.offset, &elements) != WF_CE_LEAF_PLAIN ? R_X86_64_NONE : R_X86_64_64;
             r.offset = at + (r.offset - off);
-            r.addend -= r.sym_idx == BUSTER_WF_CE_SYM_RODATA ? (int32_t)strings : 0;
-            r.sym_idx = r.sym_idx == BUSTER_WF_CE_SYM_RODATA ? BUSTER_WF_CE_SYM_STRINGS | (uint32_t)(local - t->const_locals) : r.sym_idx;
             if (ok)
             {
                 t->const_image_relocs[eng->const_image_reloc_count] = r;
@@ -527,8 +617,7 @@ static bool wf_ce_keep_image_cold(WfEngine* eng, WfConstLocal* local, uint32_t o
     if (ok)
     {
         memcpy(t->const_images + at, eng->data_sec + off, size);
-        memcpy(t->const_images + behind, eng->rodata + strings, strings_size);
-        eng->const_image_used = behind + strings_size;
+        eng->const_image_used = at + size;
     }
     return ok;
 }
@@ -566,6 +655,9 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
     const uint32_t off = wf_obj_offset(eng, eng->data_used, local->word, 0u, &eng->data_align);
     const bool undecided = eng->const_undecided;
     bool ok = (uint64_t)off + size <= eng->data_cap && size != 0u;
+    const uint32_t strings = eng->const_strings.used;
+    eng->const_strings = local->strings;
+    eng->const_strings.used = strings;
     eng->const_undecided = false;
     eng->init_self_id = 0u;
     eng->const_wanted_count = 0u;
@@ -577,12 +669,9 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
         eng->data_reloc_max_off = 0u;
         eng->init_keeps_notes = true;
         eng->const_image_open = true;
-        const uint32_t saved_ro_min = eng->ro_str.min_off;
-        eng->ro_str.min_off = marks.rodata_used;
         (void)wf_init_global_mem_cold(eng, off, local->word, &p, local->init_e);
         ok = !eng->failed && !eng->const_undecided && eng->const_wanted_count == 0u && wf_init_value_ends(eng->tile->kind, p, local->init_e) &&
-             wf_ce_keep_image_cold(eng, local, off, size, marks.relocs, marks.rodata_used, notes);
-        eng->ro_str.min_off = saved_ro_min;
+             wf_ce_keep_image_cold(eng, local, off, size, marks.relocs, notes);
         eng->const_image_open = false;
     }
     eng->const_undecided = undecided;
@@ -709,11 +798,7 @@ static uint32_t wf_ce_local_value_cold(WfEngine* eng, uint32_t base)
 
 static void wf_ce_place_in_data(const WfEngine* eng, WfCePlace* at)
 {
-    // A thread-local object's initializer has put .data aside.
-    const bool in_tls = wf_tls_init_active(eng);
-    at->bytes = in_tls ? eng->init_other.sec : eng->data_sec;
-    at->relocs = in_tls ? eng->init_other.relocs : eng->data_relocs;
-    at->reloc_count = in_tls ? eng->init_other.reloc_count : eng->data_reloc_count;
+    (void)wf_init_view(eng, BUSTER_WF_SH_DATA, &at->view);
     at->in_data = true;
 }
 
@@ -727,7 +812,7 @@ static bool wf_ce_find_value_cold(WfEngine* eng, const WfAddress* a, WfCePlace* 
     if (a->storage == WF_BASE_LANES)
     {
         found = true;
-        at->bytes = t->const_lanes;
+        at->view.bytes = t->const_lanes;
         at->word = a->object.word;
     }
     else if (a->base == BUSTER_WF_CE_SYM_DATA && (a->storage == WF_BASE_STATIC || a->storage == WF_BASE_AUTOMATIC))
@@ -753,9 +838,9 @@ static bool wf_ce_find_value_cold(WfEngine* eng, const WfAddress* a, WfCePlace* 
         {
             const WfConstLocal* const local = &t->const_locals[number - 1u];
             found = true;
-            at->bytes = t->const_images;
-            at->relocs = t->const_image_relocs + local->relocs;
-            at->reloc_count = local->relocs_end - local->relocs;
+            at->view.bytes = t->const_images;
+            at->view.relocs = t->const_image_relocs + local->relocs;
+            at->view.reloc_count = local->relocs_end - local->relocs;
             at->notes = t->const_image_notes + local->notes;
             at->note_count = local->notes_end - local->notes;
             at->base = local->image;
@@ -793,14 +878,15 @@ static const WfObjReloc* wf_ce_find_reloc_cold(const WfEngine* eng, const WfCePl
     // The offsets of four relocations: one lies across the bytes if it starts less than 8 in front of them, or in them.
     const __m512i first = _mm512_set1_epi32((int)(off - 7u));
     const __m512i span = _mm512_set1_epi32((int)(size + 7u));
-    for (uint32_t i = 0u; i < at->reloc_count && found == NULL; i += 4u)
+    for (uint32_t i = 0u; i < at->view.reloc_count && found == NULL; i += 4u)
     {
-        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, 4u * (at->reloc_count - i));
-        const __m512i four = _mm512_maskz_loadu_epi32(live, at->relocs + i);
+        const uint32_t left = at->view.reloc_count - i < 4u ? at->view.reloc_count - i : 4u; // bzhi reads 8 bits of its count
+        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, 4u * left);
+        const __m512i four = _mm512_maskz_loadu_epi32(live, at->view.relocs + i);
         const uint32_t near = _mm512_mask_cmplt_epu32_mask(live & 0x1111u, _mm512_sub_epi32(four, first), span);
         for (uint32_t m = near; m != 0u; m = _blsr_u32(m))
         {
-            const WfObjReloc* const r = &at->relocs[i + _tzcnt_u32(m) / 4u];
+            const WfObjReloc* const r = &at->view.relocs[i + _tzcnt_u32(m) / 4u];
             found = r->offset == off && size == 8u ? r : found;
             *other = *other || r->offset != off || size != 8u;
         }
@@ -896,46 +982,61 @@ static bool wf_ce_designate_cold(WfEngine* eng, WfAddress* a, uint32_t root, uin
     return found;
 }
 
-// The byte 0 that the offsets of an address in a string literal count from: .rodata's, or those of an object in a function.
+// The byte 0 that the offsets of an address in a string literal count from: .rodata's, or that of one in a `const` object's initializer.
 static inline const uint8_t* wf_ce_strings(const WfEngine* eng, uint32_t base)
 {
     const bool own = base != BUSTER_WF_CE_SYM_RODATA;
-    return own ? eng->constants->const_images + eng->constants->const_locals[base & ~BUSTER_WF_CE_SYM_STRINGS].strings : eng->rodata;
+    return own ? eng->constants->const_images + eng->constants->const_strings[base & ~BUSTER_WF_CE_SYM_STRINGS].image : eng->rodata;
 }
 
-// Something points into the string literals of an object in a function: puts them in .rodata, once. Returns the offset there.
-BUSTER_WF_COLD
-static uint32_t wf_ce_place_strings_cold(WfEngine* eng, uint32_t number)
+// A string literal's entry that names a place in .rodata is right: its bytes are there, in front of the section's end.
+static inline void wf_check_const_strings(const WfEngine* eng)
 {
-    WfConstLocal* const local = &eng->constants->const_locals[number];
-    if (local->strings_at == UINT32_MAX)
+#if BUSTER_WF_CHECK_TABLES
+    for (uint32_t i = 0u; i < eng->const_strings.used; i += 1u)
     {
-        const uint32_t at = (eng->rodata_used + 3u) & ~3u;
-        if ((uint64_t)at + local->strings_size <= eng->rodata_cap)
+        const WfConstString* const s = &eng->constants->const_strings[i];
+        const bool here = s->base == BUSTER_WF_CE_SYM_RODATA;
+        if (here && (s->at + s->size > eng->rodata_used || s->at >= eng->const_strings_placed || memcmp(eng->rodata + s->at, eng->constants->const_images + s->image, s->size) != 0))
         {
-            memset(eng->rodata + eng->rodata_used, 0, at - eng->rodata_used);
-            memcpy(eng->rodata + at, eng->constants->const_images + local->strings, local->strings_size);
-            eng->rodata_used = at + local->strings_size;
+            abort();
         }
-        else
-        {
-            wf_fail_cold(eng, "rodata buffer capacity exceeded");
-        }
-        local->strings_at = at;
     }
-    return local->strings_at;
+#else
+    BUSTER_UNUSED(eng);
+#endif
 }
 
-// Adds a relocation for an address at data_off, whose base can be an object's string literals. In the image of a `const` object it keeps that
-// base: they are the other object's, and get their place when something outside of the images needs them.
+// Adds a relocation for an address at data_off, whose base can be a string literal of a `const` object's initializer. In the image of another such object
+// it keeps that base. Otherwise it needs the literal's place, which it gets here if no code has put it anywhere, or if that was taken back.
 BUSTER_WF_COLD
 static void wf_ce_add_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t base, int32_t addend)
 {
-    const bool strings = wf_ce_base_is(base, BUSTER_WF_CE_SYM_STRINGS) && !eng->const_image_open;
-    const uint32_t number = base & ~BUSTER_WF_CE_SYM_STRINGS;
-    const uint32_t at = strings ? wf_ce_place_strings_cold(eng, number) : 0u;
-    const uint32_t in = strings ? eng->constants->const_locals[number].strings_base : 0u;
-    (void)wf_add_data_reloc_cold(eng, data_off, in != 0u ? in : strings ? BUSTER_WF_CE_SYM_RODATA : base, addend + (int32_t)at, R_X86_64_64);
+    if (wf_ce_base_is(base, BUSTER_WF_CE_SYM_STRINGS) && !eng->const_image_open)
+    {
+        WfConstString* const s = &eng->constants->const_strings[base & ~BUSTER_WF_CE_SYM_STRINGS];
+        const uint8_t* const bytes = eng->constants->const_images + s->image;
+        wf_check_const_strings(eng);
+        if (s->base == 0u)
+        {
+            const uint32_t at = wf_rodata_align(eng, s->width);
+            if ((uint64_t)at + s->size <= eng->rodata_cap)
+            {
+                memcpy(eng->rodata + at, bytes, s->size);
+                eng->rodata_used = at + s->size;
+                eng->const_strings_placed = eng->rodata_used;
+                s->base = BUSTER_WF_CE_SYM_RODATA;
+                s->at = at;
+            }
+            else
+            {
+                wf_fail_cold(eng, "rodata buffer capacity exceeded");
+            }
+        }
+        base = s->base;
+        addend += (int32_t)s->at;
+    }
+    (void)wf_add_data_reloc_cold(eng, data_off, base, addend, R_X86_64_64);
 }
 
 #if BUSTER_WF_OPT
@@ -944,13 +1045,14 @@ static void wf_ce_add_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t base
 BUSTER_WF_COLD
 static void wf_const_strings_move_cold(WfEngine* eng, uint32_t from, uint32_t base)
 {
-    for (uint32_t i = 0u; i < eng->const_local_count; i += 1u)
+    wf_check_const_strings(eng);
+    for (uint32_t i = 0u; i < eng->const_strings.used && eng->const_strings_placed > from; i += 1u)
     {
-        WfConstLocal* const local = &eng->constants->const_locals[i];
-        if (local->strings_base == 0u && local->strings_at != UINT32_MAX && local->strings_at >= from)
+        WfConstString* const s = &eng->constants->const_strings[i];
+        if (s->base == BUSTER_WF_CE_SYM_RODATA && s->at >= from)
         {
-            local->strings_base = base;
-            local->strings_at -= from;
+            s->base = base;
+            s->at -= from;
         }
     }
 }
@@ -1009,7 +1111,7 @@ static WfConst wf_ce_read_scalar_cold(WfEngine* eng, const WfCePlace* at, uint32
     const WfType part = wf_type_real_part(eng, wf_type_of_word(ty));
     const uint32_t size = wf_ty_is_bitfield(ty) ? wf_ty_bf_size(ty) : wf_type_byte_size(eng, ty);
     static const uint8_t wf_ce_zeros[64];
-    const uint8_t* const bytes = at->bytes != NULL ? at->bytes + off : wf_ce_zeros;
+    const uint8_t* const bytes = at->view.bytes != NULL ? at->view.bytes + off : wf_ce_zeros;
     bool other = false;
     const WfObjReloc* const reloc = wf_ce_find_reloc_cold(eng, at, off, size, &other);
     WfConst r = wf_const_unknown(type, WF_REASON_OBJECT);
@@ -1051,7 +1153,7 @@ static WfConst wf_ce_object_value_cold(WfEngine* eng, const WfConst* x, WfType t
     const uint32_t ty = x->type.word;
     WfConst r = wf_const_lose(*x, type, in_string ? WF_REASON_STRING_END : WF_REASON_OBJECT);
     WfCePlace at = {
-        .bytes = in_string ? wf_ce_strings(eng, x->address.base) : NULL,
+        .view.bytes = in_string ? wf_ce_strings(eng, x->address.base) : NULL,
     };
     if (wf_const_readable(eng, x) && !x->address.hidden && (in_string || wf_ce_find_value_cold(eng, &x->address, &at)))
     {
@@ -1645,15 +1747,52 @@ static WfCeVal wf_ce_label_cold(WfEngine* eng, WfCe* c, uint32_t id)
     return r;
 }
 
-// Puts or reuses the string literal at the cursor, with those next to it, in .rodata (#6591). Returns where, and in *bytes its
-// length without the zero element behind it, and in *out_width its element width when non-null.
+// The string literal at the cursor, with those next to it, in the initializer of the `const` object that is being evaluated. Returns its base, and in
+// *BYTES and *WIDTH what wf_ce_put_string_cold does.
 BUSTER_WF_COLD
-static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t* bytes, uint32_t* out_width)
+static uint32_t wf_ce_own_string_cold(WfEngine* eng, WfCe* c, uint32_t* bytes, uint32_t* width)
 {
+    WfConstTables* const t = eng->constants;
+    WfConstString* const s = wf_const_string_cold(eng, c->p);
+    const uint32_t start = c->p;
+    if (s != NULL && s->size == 0u)
+    {
+        const uint32_t w = wf_str_adj_width(eng, start, c->limit);
+        const uint32_t at = (eng->const_image_used + 3u) & ~3u;
+        const uint32_t room = at + 8u < BUSTER_WF_CONST_IMAGE_BYTES ? (BUSTER_WF_CONST_IMAGE_BYTES - at - w) & ~(w - 1u) : 0u;
+        const uint32_t length = room != 0u ? wf_unescape_adj_str_cold(eng, &c->p, c->limit, t->const_images + at, room) : 0u;
+        if (length < room)
+        {
+            memset(t->const_images + at + length, 0, w);
+            s->image = at;
+            s->size = length + w;
+            s->width = w;
+            eng->const_image_used = at + length + w;
+        }
+    }
+    const bool known = s != NULL && s->size != 0u;
+    if (!known)
+    {
+        wf_fail_cold(eng, "too many string literals in the initializers of a function's constant objects"); // it has no value then
+    }
+    *bytes = known ? s->size - s->width : 0u;
+    *width = known ? s->width : 1u;
+    c->p = wf_kind_run_end(eng->tile->kind, start, c->limit, WF_TOK_STR);
+    return BUSTER_WF_CE_SYM_STRINGS | (known ? (uint32_t)(s - t->const_strings) : 0u);
+}
+
+// Puts or reuses the string literal at the cursor, with those next to it, in .rodata (#6591), unless it belongs to a `const` object whose value is
+// asked for. Returns its address, of no type yet, and in *bytes its length without the zero element behind it, and in *out_width its element width.
+BUSTER_WF_COLD
+static WfConst wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t* bytes, uint32_t* out_width)
+{
+    const uint32_t start = c->p;
     WfRoStrPool* const pool = &eng->ro_str;
     uint32_t off = 0u;
-    bool handled = false;
-    if (BUSTER_LIKELY(!pool->use_ht && pool->count < BUSTER_WF_RO_STR_DEFER && eng->rodata_used < 1024u))
+    const bool own = eng->const_image_open && eng->tile == eng->const_strings.tile && start - eng->const_strings.from < eng->const_strings.size;
+    const uint32_t base = own ? wf_ce_own_string_cold(eng, c, bytes, out_width) : BUSTER_WF_CE_SYM_RODATA;
+    bool handled = own;
+    if (BUSTER_LIKELY(!handled && !pool->use_ht && pool->count < BUSTER_WF_RO_STR_DEFER && eng->rodata_used < 1024u))
     {
         const uint32_t saved_p = c->p;
         const uint32_t before_ro = eng->rodata_used;
@@ -1685,10 +1824,7 @@ static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t* bytes, u
                 }
                 off = roff;
                 *bytes = ulen;
-                if (out_width != NULL)
-                {
-                    *out_width = width;
-                }
+                *out_width = width;
                 handled = true;
             }
             else
@@ -1704,21 +1840,20 @@ static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t* bytes, u
     if (!handled)
     {
         const uint32_t before_ro = eng->rodata_used;
-        uint32_t width = 1u;
         bool fresh = false;
-        off = wf_ro_str_emit_cold(eng, &c->p, c->limit, bytes, &width, &fresh);
+        off = wf_ro_str_emit_cold(eng, &c->p, c->limit, bytes, out_width, &fresh);
         if (fresh)
         {
             c->str_keep = c->str_keep || (c->str_e != 0u && c->str_e != before_ro);
             c->str_s = c->str_e != 0u ? c->str_s : before_ro;
             c->str_e = eng->rodata_used;
         }
-        if (out_width != NULL)
-        {
-            *out_width = width;
-        }
     }
-    return off;
+    if (!own)
+    {
+        wf_const_string_placed(eng, start, off);
+    }
+    return wf_const_object(base, WF_BASE_STRING, (int64_t)off, wf_type_of_word(0u));
 }
 
 // The string literal at the cursor, with those next to it: an array in .rodata, as an lvalue. An unprefixed or u8 literal has char
@@ -1726,22 +1861,13 @@ static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t* bytes, u
 BUSTER_WF_COLD
 static WfCeVal wf_ce_string_cold(WfEngine* eng, WfCe* c)
 {
-    const uint32_t* const datas = eng->tile->data;
     const uint32_t saved_p = c->p;
     uint32_t bytes = 0u;
     uint32_t width = 1u;
-    const uint32_t off = wf_ce_put_string_cold(eng, c, &bytes, &width);
-    bool u32 = false;
-    if (width == 4u)
-    {
-        for (uint32_t q = saved_p; q < c->p; q += 1u)
-        {
-            u32 = u32 || eng->src[datas[q] - 1u] == 'U';
-        }
-    }
-    const uint32_t element = width == 4u ? wf_ty_scalar(2u, u32) : (width == 2u ? wf_ty_scalar(1u, true) : wf_ty_scalar(0u, false));
+    WfCeVal r = wf_ce_value(wf_ce_put_string_cold(eng, c, &bytes, &width));
+    const uint32_t element = wf_str_adj_element(eng, saved_p, c->p, width);
     const WfType array = wf_type_of_word(wf_make_array_type_cold(eng, element, bytes / width + 1u, wf_walk_type()));
-    WfCeVal r = wf_ce_value(wf_const_object(BUSTER_WF_CE_SYM_RODATA, WF_BASE_STRING, (int64_t)off, array));
+    r.c = wf_const_object(r.c.address.base, WF_BASE_STRING, r.c.address.offset, array);
     r.lvalue = true;
     return r;
 }
@@ -2593,7 +2719,7 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
     const uint32_t start = c->operand;
     if (frame.kind == WF_CE_FRAME_ARM)
     {
-        wf_declare_operand(eng, c->limit, frame.next - 1u); // what stands behind the one that counts
+        wf_generic_check_cold(eng, c->limit, frame.next - 1u);
     }
     c->limit = frame.limit;
     c->p = frame.next;
@@ -3169,19 +3295,19 @@ static void wf_ce_store_bytes_cold(WfEngine* eng, uint32_t data_off, uint32_t ty
     {
         const uint32_t from = at.base + (uint32_t)c->address.offset;
         bool label = false;
-        if (at.bytes != NULL)
+        if (at.view.bytes != NULL)
         {
-            memmove(eng->data_sec + data_off, at.bytes + from, size);
+            memmove(eng->data_sec + data_off, at.view.bytes + from, size);
         }
         else
         {
             memset(eng->data_sec + data_off, 0, size);
         }
-        for (uint32_t i = 0u; i < at.reloc_count && !eng->failed; i += 1u)
+        for (uint32_t i = 0u; i < at.view.reloc_count && !eng->failed; i += 1u)
         {
-            // Not from at.relocs: that table can move when it grows.
+            // Read the active table afresh after any growth.
             const bool own = at.in_data && !wf_tls_init_active(eng);
-            const WfObjReloc r = own ? eng->data_relocs[i] : at.relocs[i];
+            const WfObjReloc r = own ? eng->data_relocs[i] : at.view.relocs[i];
             if (r.offset - from < size)
             {
                 uint32_t elements = 0u;
@@ -3551,6 +3677,20 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
     return taken;
 }
 
+// Fails the unit for an element of a static initializer that isn't constant for the reason WHY: NAME's object is read, unless that is 0.
+BUSTER_WF_COLD
+static void wf_ce_refuse_cold(WfEngine* eng, uint32_t name, uint32_t why)
+{
+    if (name != 0u && eng->binds[name] != 0u)
+    {
+        wf_fail_undeclared_cold(eng, name, wf_const_reason_text(why));
+    }
+    else
+    {
+        wf_fail_cold(eng, wf_const_reason_text(why));
+    }
+}
+
 // Evaluates the scalar of a static initializer at *pos_io, of the type target_ty at data_off: one constant expression, whose value is
 // stored, or a relocation. A compound literal in it has to be initialized first: then this reserves its .data, fills `lit_out`, leaves
 // `*pos_io` at its `{` and returns true, and is called again when that has been done (wf_init_global_run_cold). LITS is where those of
@@ -3588,13 +3728,13 @@ static bool wf_eval_global_scalar_cold(
         c.p = string;
         uint32_t bytes = 0u;
         uint32_t width = 0u;
-        const uint32_t off = wf_ce_put_string_cold(eng, &c, &bytes, &width);
+        r.c = wf_ce_put_string_cold(eng, &c, &bytes, &width);
         // A plain string for a `char*`, as most are, needs no look at its type.
         if (string != start || width != 1u || target_ty != BUSTER_WF_TY_CHAR_POINTER)
         {
             wf_ce_check_string_cold(eng, target_ty, start, string, limit, width, bytes);
         }
-        r.c = wf_const_object(BUSTER_WF_CE_SYM_RODATA, WF_BASE_STRING, (int64_t)off, wf_type_of_word(target_ty));
+        r.c = wf_const_object(r.c.address.base, WF_BASE_STRING, r.c.address.offset, wf_type_of_word(target_ty));
         c.p = end;
     }
     else if (lone && land)
@@ -3640,14 +3780,9 @@ static bool wf_eval_global_scalar_cold(
     }
     else
     {
-        const uint32_t name = !wf_const_known(&r.c) ? r.c.name : 0u;
-        if (c.bad && name != 0u && eng->binds[name] != 0u)
+        if (c.bad)
         {
-            wf_fail_undeclared_cold(eng, name, wf_const_reason_text(c.why));
-        }
-        else if (c.bad)
-        {
-            wf_fail_cold(eng, wf_const_reason_text(c.why));
+            wf_ce_refuse_cold(eng, !wf_const_known(&r.c) ? r.c.name : 0u, c.why);
         }
         else
         {
@@ -3663,7 +3798,7 @@ static bool wf_eval_global_scalar_cold(
             const uint32_t stored = eng->data_reloc_count;
             if (asks && wf_convert_may_fail(target_ty, r.c.type.word))
             {
-                (void)wf_convert_invalid_cold(eng, target_ty, r.c.type.word, wf_const_is_integer(&r.c) && r.c.integer == 0);
+                (void)wf_convert_invalid_cold(eng, target_ty, r.c.type.word, wf_const_is_integer(&r.c) && r.c.integer == 0 && wf_facts_accepted(r.c.facts) == WF_ANSWER_YES);
             }
             const uint32_t notes_stored = eng->init_note_count;
             wf_ce_store_cold(eng, data_off, target_ty, &r.c);
@@ -3906,6 +4041,13 @@ static bool wf_const_is_null_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
     const WfConst c = wf_const_expr_cold(eng, s, e);
     return wf_const_is_integer(&c) && c.integer == 0 && wf_facts_accepted(c.facts) == WF_ANSWER_YES;
+}
+
+// Whether the evaluator folds the call of a builtin whose name is at P.
+BUSTER_WF_COLD
+static bool wf_ce_folds_call_cold(const WfEngine* eng, uint32_t p)
+{
+    return wf_ce_builtin_at_cold(eng, p) != NULL;
 }
 
 // Whether the token at P is the name of a builtin that only the reader of constants knows, and its type.
