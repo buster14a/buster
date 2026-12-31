@@ -24863,8 +24863,8 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
         uint32_t skip_tok[16];
         uint32_t skip_n = 0u;
         uint32_t param_shadow_end = 0u;
-        uint32_t param_pend_at[16];
-        uint32_t param_pend_end[16];
+        uint32_t param_pend_at[256];
+        uint32_t param_pend_end[256];
         uint32_t param_pend_n = 0u;
         uint32_t offsetof_member = UINT32_MAX;
         for (uint32_t i = init_s; i < init_e && !eng->failed; i += 1u)
@@ -30154,6 +30154,16 @@ static void wf_evaluate_specs_cold(WfEngine* eng, uint32_t p, uint32_t end)
     wf_show_names(eng, hidden);
 }
 
+typedef struct WfTakeStep WfTakeStep;
+struct WfTakeStep
+{
+    uint32_t align;
+    uint32_t live_arr;
+    WfTypeCode quals;
+    uint8_t kind;
+    uint8_t atomic;
+};
+
 // Rebuilds a deduced VM pointer type (both `.word` and `.code` rows) using the live runtime VLA sizes computed in FROM
 // while preserving outer/inner qualifiers, alignment rows, `_Atomic`, and leaf type rows: `__auto_type p = (int (*)[f()])a;`
 // (#6223) and C23 `auto` (#6763).
@@ -30164,16 +30174,14 @@ static WfType wf_take_sizes_cold(WfEngine* eng, WfType declared, uint32_t from)
     const uint32_t live_root = wf_type_value(eng, wf_type_of_word(from)).word;
     if (!wf_ty_varies_cold(eng, live_root, true) && wf_ty_varies_cold(eng, live_root, false))
     {
-        uint8_t kind[16];
-        uint8_t atomic[16];
-        WfTypeCode quals[16];
-        uint32_t align[16];
-        uint32_t live_arr[16];
+        WfTakeStep inline_steps[16];
+        WfTakeStep* steps = inline_steps;
+        uint32_t cap = 16u;
         uint32_t depth = 0u;
         WfType dt = declared;
         uint32_t lw = live_root;
         bool ok = true;
-        while (depth < 16u)
+        while (ok)
         {
             const bool is_arr = wf_type_is_array(dt);
             const WfTypeCode q = is_arr ? 0u : wf_type_own_quals(eng, dt.code);
@@ -30204,18 +30212,30 @@ static WfType wf_take_sizes_cold(WfEngine* eng, WfType declared, uint32_t from)
                 cur.word = wf_ty_unatomic(eng, cur.word);
             }
             const uint32_t lw_un = wf_ty_unatomic(eng, lw);
-            if (!is_arr && wf_type_is_pointer(cur) && !wf_ty_is_fnptr(cur.word) && !wf_ty_is_void_pointer(cur.word))
+            const bool is_ptr_step = !is_arr && wf_type_is_pointer(cur) && !wf_ty_is_fnptr(cur.word) && !wf_ty_is_void_pointer(cur.word);
+            const bool is_fnptr_step = !is_arr && wf_ty_is_fnptr(cur.word) && wf_ty_is_fnptr(lw_un) && (cur.code & BUSTER_WF_TYPE_ROW) == 0u;
+            if ((is_ptr_step || is_arr || is_fnptr_step) && depth == cap)
+            {
+                const uint32_t new_cap = cap * 2u;
+                WfTakeStep* const grown = wf_grow_alloc_cold(eng, (size_t)new_cap * sizeof(WfTakeStep));
+                if (grown == NULL)
+                {
+                    wf_fail_cold(eng, "out of memory rebuilding variably modified type");
+                    ok = false;
+                    break;
+                }
+                memcpy(grown, steps, (size_t)depth * sizeof(WfTakeStep));
+                steps = grown;
+                cap = new_cap;
+            }
+            if (is_ptr_step)
             {
                 if ((lw_un & BUSTER_WF_TY_PTR_MASK) == 0u || (lw_un & BUSTER_WF_TY_ARRAY) != 0u)
                 {
                     ok = false;
                     break;
                 }
-                kind[depth] = 1u;
-                quals[depth] = q;
-                align[depth] = al;
-                atomic[depth] = at ? 1u : 0u;
-                live_arr[depth] = 0u;
+                steps[depth] = (WfTakeStep){ .align = al, .live_arr = 0u, .quals = q, .kind = 1u, .atomic = at ? 1u : 0u };
                 depth += 1u;
                 dt = wf_type_target(eng, cur);
                 lw = wf_ty_deref_ext(eng, lw_un);
@@ -30227,22 +30247,14 @@ static WfType wf_take_sizes_cold(WfEngine* eng, WfType declared, uint32_t from)
                     ok = false;
                     break;
                 }
-                kind[depth] = 2u;
-                quals[depth] = 0u;
-                align[depth] = 0u;
-                atomic[depth] = 0u;
-                live_arr[depth] = lw_un;
+                steps[depth] = (WfTakeStep){ .align = 0u, .live_arr = lw_un, .quals = 0u, .kind = 2u, .atomic = 0u };
                 depth += 1u;
                 dt = wf_type_element(eng, cur);
                 lw = wf_ty_deref_ext(eng, lw_un);
             }
-            else if (!is_arr && wf_ty_is_fnptr(cur.word) && wf_ty_is_fnptr(lw_un) && (cur.code & BUSTER_WF_TYPE_ROW) == 0u)
+            else if (is_fnptr_step)
             {
-                kind[depth] = 3u;
-                quals[depth] = q;
-                align[depth] = al;
-                atomic[depth] = at ? 1u : 0u;
-                live_arr[depth] = lw_un;
+                steps[depth] = (WfTakeStep){ .align = al, .live_arr = lw_un, .quals = q, .kind = 3u, .atomic = at ? 1u : 0u };
                 depth += 1u;
                 dt = wf_type_make(lw_un, cur.code);
                 break;
@@ -30257,28 +30269,28 @@ static WfType wf_take_sizes_cold(WfEngine* eng, WfType declared, uint32_t from)
             WfType rebuilt = dt;
             for (uint32_t d = depth; d > 0u; d -= 1u)
             {
-                const uint32_t idx = d - 1u;
-                if (kind[idx] == 2u)
+                const WfTakeStep st = steps[d - 1u];
+                if (st.kind == 2u)
                 {
-                    rebuilt = wf_type_array_with(eng, rebuilt, live_arr[idx]);
+                    rebuilt = wf_type_array_with(eng, rebuilt, st.live_arr);
                 }
                 else
                 {
-                    if (kind[idx] == 1u)
+                    if (st.kind == 1u)
                     {
                         rebuilt = wf_type_pointer_to(eng, rebuilt);
                     }
-                    if (atomic[idx] != 0u)
+                    if (st.atomic != 0u)
                     {
                         rebuilt = wf_type_atomic_of(eng, rebuilt);
                     }
-                    if (align[idx] != 0u)
+                    if (st.align != 0u)
                     {
-                        rebuilt = wf_type_aligned_to(eng, rebuilt, align[idx], rebuilt.word);
+                        rebuilt = wf_type_aligned_to(eng, rebuilt, st.align, rebuilt.word);
                     }
-                    if (quals[idx] != 0u)
+                    if (st.quals != 0u)
                     {
-                        rebuilt = wf_type_qualify(eng, rebuilt, quals[idx]);
+                        rebuilt = wf_type_qualify(eng, rebuilt, st.quals);
                     }
                 }
             }
