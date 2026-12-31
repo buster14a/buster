@@ -4679,7 +4679,14 @@ static bool wf_pp_number_data_is_imaginary(const WfEngine* eng, uint32_t id)
     bool result = false;
     if (id != 0u && id < BUSTER_WF_MAX_IDENTS && id <= eng->ident_count)
     {
-        result = wf_pp_number_is_imaginary(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id]);
+        const uint8_t* const text = wf_ident_ptr(eng, id);
+        const uint32_t len = (uint32_t)eng->ident_str_len[id];
+        result = wf_pp_number_is_imaginary(text, len);
+        if (result && memchr(text, '\'', len) != NULL)
+        {
+            WfNumDiag err;
+            result = !wf_num_diagnose_ext_cold(text, len, wf_pp_digit_seps_enabled(eng), &err, NULL);
+        }
     }
     return result;
 }
