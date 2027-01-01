@@ -3306,18 +3306,39 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
     else if (op == WF_IR_OP_SELECT)
     {
         const uint32_t cond = sf->op0[i];
-        if (sf->op[cond] == WF_IR_OP_ICMP && use_cnt[cond] == 1u && ctx->inst_bb[cond] == b &&
+        if (sf->op[cond] == WF_IR_OP_ICMP && use_cnt[cond] != 0 && ctx->inst_bb[cond] == b &&
             !wf_b2_type_is_wide(sf->ty[sf->op0[cond]]))
         {
-            wf_b2_soa_fold(folded, match_bits, cond);
-            use_cnt[cond] = 0u;
+            // Each of several selections by one comparison compares again, which takes no more than a test of its result.
+            use_cnt[cond] -= 1;
+            const bool last = use_cnt[cond] == 0;
+            if (last)
+            {
+                wf_b2_soa_fold(folded, match_bits, cond);
+            }
             const uint32_t pred = wf_ir_aux_lo(sf->aux[cond].imm_u64);
             cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_CMOVCC, w,
                                      wf_b2_pack_cc_scale(wf_b2_icmp_to_x86_cc(pred), 0u, false),
                                      (uint8_t)(se_fl | BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_SPILL_FOLD), i, vd,
                                      sf->op2[i], sf->op1[i], ni, 0, 0u);
-            cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_CMP_RR, wf_b2_type_width(sf->ty[sf->op0[cond]]), 0u, 0u, i, ni,
-                                     sf->op0[cond], sf->op1[cond], ni, 0, 0u);
+            const uint32_t x = sf->op0[cond];
+            const uint32_t y = sf->op1[cond];
+            const uint8_t cw = wf_b2_type_width(sf->ty[x]);
+            if (sf->op[y] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->aux[y].imm_u64))
+            {
+                const int32_t imm = (int32_t)(int64_t)sf->aux[y].imm_u64;
+                if (last && use_cnt[y] > 0 && --use_cnt[y] == 0)
+                {
+                    wf_b2_soa_fold(folded, match_bits, y);
+                }
+                const bool zero = imm == 0 && (pred == WF_IR_ICMP_EQ || pred == WF_IR_ICMP_NE);
+                cur_m = zero ? wf_b2_soa_push_m(cur_m, WF_MOP2_TEST_RR, cw, 0u, 0u, i, ni, x, x, ni, 0, 0u)
+                             : wf_b2_soa_push_m(cur_m, WF_MOP2_CMP_RI, cw, wf_b2_pack_cc_scale(0u, 0u, wf_b2_fits_i8(imm)), BUSTER_WF_VMOP_F_HAS_IMM, i, ni, x, ni, ni, imm, 0u);
+            }
+            else
+            {
+                cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_CMP_RR, cw, 0u, 0u, i, ni, x, y, ni, 0, 0u);
+            }
         }
         else
         {

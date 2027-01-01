@@ -1284,7 +1284,9 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
     for (uint32_t b = 0u; b < nb && res.ok; b += 1u)
     {
         const WfOptBlock* const blk = &fn->blocks[b];
-        if (blk->inst_count == 0u || blk->inst_off != expected_off || blk->inst_off + blk->inst_count > ni ||
+        // A block that a pass has merged into another one has no rows, and nothing leads to it.
+        const bool gone = blk->inst_count == 0u && b != 0u && blk->pred_count == 0u && blk->succ_count == 0u && blk->hw_count == 0u;
+        if ((blk->inst_count == 0u && !gone) || blk->inst_off != expected_off || blk->inst_off + blk->inst_count > ni ||
             blk->phi_count > blk->inst_count)
         {
             wf_verify_fail(&res, WF_VERIFY_ERR_BLOCK_RANGE, fi, b, blk->inst_off, "invalid/non-contiguous block range");
@@ -1396,11 +1398,15 @@ static WfOptVerifyResult wf_opt_verify_func(WfOptIrArena* scratch, const WfOptMo
             }
         }
     }
-    for (uint32_t p = 0u; p < fn->pred_count && res.ok; p += 1u)
+    // A merged block's slots are nobody's, and a block may have lost some of its last ones.
+    for (uint32_t b = 0u; b < nb && res.ok; b += 1u)
     {
-        if (pred_slot_hit[p] == 0u)
+        for (uint32_t p = fn->blocks[b].pred_off; p < fn->blocks[b].pred_off + fn->blocks[b].pred_count && res.ok; p += 1u)
         {
-            wf_verify_fail(&res, WF_VERIFY_ERR_EDGE_ORDINAL, fi, 0u, 0u, "unmatched predecessor slot in preds[]");
+            if (pred_slot_hit[p] == 0u)
+            {
+                wf_verify_fail(&res, WF_VERIFY_ERR_EDGE_ORDINAL, fi, b, 0u, "unmatched predecessor slot in preds[]");
+            }
         }
     }
 

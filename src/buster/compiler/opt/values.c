@@ -450,26 +450,9 @@ static WfOptFunc* wf_values_run(WfOptIrArena* arena, WfOptFunc* fn, bool shared,
         }
         if (w->count != 0)
         {
-            bool ok = true;
-            if (shared)
-            {
-                WfCopy c = { .src = fn };
-                ok = wf_copy_room(arena, &c, 0, 0, 0);
-                if (ok)
-                {
-                    c.out.fn.inst_count = n;
-                    memcpy(c.out.fn.insts, fn->insts, (size_t)n * sizeof(*fn->insts));
-                    c.out.fn.aux = fn->aux;
-                    saved = wf_opt_ir_arena_alloc(arena, sizeof(*saved), 64);
-                    ok = saved != NULL;
-                }
-                if (ok)
-                {
-                    *saved = *fn;
-                    *fn = c.out.fn;
-                }
-            }
-            if (ok)
+            bool full = false;
+            fn = wf_private(arena, fn, &saved, &shared, &full);
+            if (!full)
             {
                 const uint32_t from = w->first & ~(uint32_t)3;
                 const __m512i operands = _mm512_broadcast_i32x4(_mm_setr_epi32(1, 2, 4, 8));

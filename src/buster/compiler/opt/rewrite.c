@@ -101,6 +101,54 @@ static void wf_rewrite_branch(WfRewrite* w, uint32_t test, uint32_t yes, uint32_
     bb->hw_count = fn->home_write_count - bb->hw_off;
 }
 
+static uint8_t wf_rewrite_ty(const WfOptFunc* fn, uint32_t v)
+{
+    return v < fn->inst_count ? fn->insts[v].ty : v - fn->inst_count < fn->home_count ? fn->home_tys[v - fn->inst_count] : WF_IR_TY_VOID;
+}
+
+// ---------------------------------------------------------------------------
+// A function of one's own
+// ---------------------------------------------------------------------------
+
+static void* wf_private_array(WfOptIrArena* arena, const void* from, uint32_t count, size_t size, bool* full)
+{
+    void* const to = wf_opt_ir_arena_alloc(arena, ((size_t)count + 1) * size, 64);
+    *full = *full || to == NULL;
+    if (to != NULL && count != 0)
+    {
+        memcpy(to, from, (size_t)count * size);
+    }
+    return to;
+}
+
+// FN with rows, blocks and edges that a pass may change. If it's SHARED, so that they go into other functions as they are, they are copied first, and
+// *SAVED has it as it was. Then it's SHARED no more. *FULL if there is no room, and FN as it is.
+static WfOptFunc* wf_private(WfOptIrArena* arena, WfOptFunc* fn, WfOptFunc** saved, bool* shared, bool* full)
+{
+    if (*shared)
+    {
+        WfOptFunc copy = *fn;
+        copy.insts = wf_private_array(arena, fn->insts, fn->inst_count, sizeof(*fn->insts), full);
+        copy.aux = wf_private_array(arena, fn->aux, fn->inst_count, sizeof(*fn->aux), full);
+        copy.blocks = wf_private_array(arena, fn->blocks, fn->block_count, sizeof(*fn->blocks), full);
+        copy.preds = wf_private_array(arena, fn->preds, fn->pred_count, sizeof(*fn->preds), full);
+        copy.succs = wf_private_array(arena, fn->succs, fn->succ_count, sizeof(*fn->succs), full);
+        copy.phi_args = wf_private_array(arena, fn->phi_args, fn->phi_arg_count, sizeof(*fn->phi_args), full);
+        copy.call_args = wf_private_array(arena, fn->call_args, fn->call_arg_count, sizeof(*fn->call_args), full);
+        copy.switch_cases = wf_private_array(arena, fn->switch_cases, fn->switch_case_count, sizeof(*fn->switch_cases), full);
+        copy.ind_targets = wf_private_array(arena, fn->ind_targets, fn->ind_target_count, sizeof(*fn->ind_targets), full);
+        copy.home_writes = wf_private_array(arena, fn->home_writes, fn->home_write_count, sizeof(*fn->home_writes), full);
+        WfOptFunc* const old = wf_private_array(arena, fn, 1, sizeof(*fn), full);
+        if (!*full)
+        {
+            *saved = old;
+            *fn = copy;
+            *shared = false;
+        }
+    }
+    return fn;
+}
+
 // ---------------------------------------------------------------------------
 // A copy with other rows between the old ones
 // ---------------------------------------------------------------------------

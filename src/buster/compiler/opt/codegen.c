@@ -29,6 +29,7 @@
 #include <buster/compiler/opt/gang.c>
 #include <buster/compiler/opt/divide.c>
 #include <buster/compiler/opt/values.c>
+#include <buster/compiler/opt/choose.c>
 
 #define BUSTER_WF_OPT_CG_OPS (UINT32_C(1) << 20)
 
@@ -981,12 +982,16 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     {
         // The rows of a function that goes into others stay as they are for them. A copy that was made above is this call's own.
         const bool shared = saved == NULL && lowered && (cg->mc.inl.last != fi || cg->mc.inl.fns[fi].state == WF_INL_TAKEN);
-        bool changed = false;
-        WfOptFunc* const before = wf_values_run(&cg->mod.arena, &cg->mod.funcs[built], shared, &changed);
-        saved = saved == NULL ? before : saved;
-        if (changed && verify)
+        WfOptFunc* (*const passes[])(WfOptIrArena*, WfOptFunc*, bool, bool*) = { wf_values_run, wf_choose_run };
+        for (uint32_t p = 0; p < sizeof(passes) / sizeof(passes[0]) && cg->why == NULL; p += 1)
         {
-            wf_opt_codegen_verify_ir(cg, eng, fn, built);
+            bool changed = false;
+            WfOptFunc* const before = passes[p](&cg->mod.arena, &cg->mod.funcs[built], shared && saved == NULL, &changed);
+            saved = saved == NULL ? before : saved;
+            if (changed && verify)
+            {
+                wf_opt_codegen_verify_ir(cg, eng, fn, built);
+            }
         }
     }
     if (cg->why == NULL && !eng->failed)
