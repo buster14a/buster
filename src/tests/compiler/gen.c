@@ -58,7 +58,9 @@
 #include <unistd.h>
 
 #define BUSTER_GEN_TAPE 1024u
-#define BUSTER_GEN_DIGITS 62u // a choice is one letter or digit of a token
+#define BUSTER_GEN_DIGITS 62 // smaller choices are one letter or digit of a token
+#define BUSTER_GEN_ESCAPE '~' // larger choices are this and two digits
+#define BUSTER_GEN_TOKEN (3 * BUSTER_GEN_TAPE + 8)
 #define BUSTER_GEN_TEXT (96u * 1024u)
 #define BUSTER_GEN_UNIT 200u // cases in a unit
 #define BUSTER_GEN_SPANS 512u
@@ -351,14 +353,35 @@ static char gen_digit(uint32_t value)
     return "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"[value % BUSTER_GEN_DIGITS];
 }
 
-// `init:` or `expr:`, and a digit for each choice. The zeros at the end are left out.
-static void gen_token(GenMode mode, const GenTape* tape, char out[BUSTER_GEN_TAPE + 8u])
+static uint32_t gen_digit_value(char c)
+{
+    uint32_t value = 0;
+    while (value < BUSTER_GEN_DIGITS && gen_digit(value) != c)
+    {
+        value += 1;
+    }
+    return value;
+}
+
+// `init:`, `expr:` or `wide:`, and a digit for each choice; larger choices are escaped. The zeros at the end are left out.
+static void gen_token(GenMode mode, const GenTape* tape, char out[BUSTER_GEN_TOKEN])
 {
     uint32_t n = (uint32_t)sprintf(out, "%s:", gen_mode_names[mode]);
     for (uint32_t i = 0u; i < tape->count; i += 1u)
     {
-        out[n] = gen_digit(tape->draws[i]);
-        n += 1u;
+        const uint32_t value = tape->draws[i];
+        if (value < BUSTER_GEN_DIGITS)
+        {
+            out[n] = gen_digit(value);
+            n += 1;
+        }
+        else
+        {
+            out[n] = BUSTER_GEN_ESCAPE;
+            out[n + 1] = gen_digit(value / BUSTER_GEN_DIGITS);
+            out[n + 2] = gen_digit(value % BUSTER_GEN_DIGITS);
+            n += 3;
+        }
     }
     out[n] = '\0';
 }
@@ -366,20 +389,50 @@ static void gen_token(GenMode mode, const GenTape* tape, char out[BUSTER_GEN_TAP
 static bool gen_parse_token(const char* token, GenMode* mode, GenTape* tape)
 {
     memset(tape, 0, sizeof(*tape));
-    bool ok = strncmp(token, "init:", 5u) == 0 || strncmp(token, "expr:", 5u) == 0;
-    *mode = token[0] == 'i' ? GEN_INIT : token[0] == 'w' ? GEN_WIDE : GEN_EXPR;
-    for (const char* p = token + 5; ok && *p != '\0'; p += 1)
+    bool ok = false;
+    const char* digits = token;
+    for (uint32_t m = 0; !ok && m < BUSTER_GEN_COUNT(gen_mode_names); m += 1)
+    {
+        const size_t length = strlen(gen_mode_names[m]);
+        if (strncmp(token, gen_mode_names[m], length) == 0 && token[length] == ':')
+        {
+            *mode = (GenMode)m;
+            digits = token + length + 1;
+            ok = true;
+        }
+    }
+    while (ok && *digits != '\0')
     {
         uint32_t value = 0u;
-        while (value < BUSTER_GEN_DIGITS && gen_digit(value) != *p)
+        if (*digits == BUSTER_GEN_ESCAPE)
         {
-            value += 1u;
+            if (digits[1] == '\0' || digits[2] == '\0')
+            {
+                ok = false;
+            }
+            else
+            {
+                const uint32_t high = gen_digit_value(digits[1]);
+                const uint32_t low = gen_digit_value(digits[2]);
+                value = high * BUSTER_GEN_DIGITS + low;
+                ok = high < BUSTER_GEN_DIGITS && low < BUSTER_GEN_DIGITS && value >= BUSTER_GEN_DIGITS && value <= UINT8_MAX;
+                digits += 3;
+            }
         }
-        ok = value < BUSTER_GEN_DIGITS && tape->count < BUSTER_GEN_TAPE;
-        if (ok)
+        else
+        {
+            value = gen_digit_value(*digits);
+            ok = value < BUSTER_GEN_DIGITS;
+            digits += 1;
+        }
+        if (ok && tape->count < BUSTER_GEN_TAPE)
         {
             tape->draws[tape->count] = (uint8_t)value;
             tape->count += 1u;
+        }
+        else
+        {
+            ok = false;
         }
     }
     return ok;
@@ -2912,7 +2965,7 @@ static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, 
             {
                 first += 1u;
             }
-            char token[BUSTER_GEN_TAPE + 8u];
+            char token[BUSTER_GEN_TOKEN];
             gen_token(cfg->mode, &cases[i].tape, token);
             if (!cfg->quiet)
             {
@@ -3211,18 +3264,34 @@ static bool gen_check_tokens(void)
     Gen* const a = gen_new();
     Gen* const b = gen_new();
     bool ok = true;
-    for (uint32_t i = 0u; ok && i < 4000u; i += 1u)
+    for (uint32_t m = 0; ok && m < BUSTER_GEN_COUNT(gen_mode_names); m += 1)
     {
-        GenTape tape;
-        GenTape again;
-        GenMode mode = GEN_INIT;
-        char token[BUSTER_GEN_TAPE + 8u];
-        gen_seed(&tape, (GenMode)(i & 1u), i);
-        if (gen_program(a, (GenMode)(i & 1u), &tape, 0u))
+        const GenMode want = (GenMode)m;
+        for (uint32_t i = 0; ok && i < 4000; i += 1)
         {
-            gen_token((GenMode)(i & 1u), &tape, token);
-            ok = gen_parse_token(token, &mode, &again) && gen_program(b, mode, &again, 0u) && strcmp(a->text, b->text) == 0 && gen_order(&tape, &again) == 0;
+            GenTape tape;
+            GenTape again;
+            GenMode mode = GEN_INIT;
+            char token[BUSTER_GEN_TOKEN];
+            gen_seed(&tape, want, i);
+            if (gen_program(a, want, &tape, 0))
+            {
+                gen_token(want, &tape, token);
+                ok = gen_parse_token(token, &mode, &again) && mode == want && gen_program(b, mode, &again, 0) && strcmp(a->text, b->text) == 0 && gen_order(&tape, &again) == 0;
+            }
         }
+    }
+    if (ok)
+    {
+        GenTape rejected;
+        GenMode mode = GEN_INIT;
+        char overlong[BUSTER_GEN_TOKEN];
+        memcpy(overlong, "wide:", 5);
+        memset(overlong + 5, '0', BUSTER_GEN_TAPE + 1);
+        overlong[5 + BUSTER_GEN_TAPE + 1] = '\0';
+        ok = !gen_parse_token("bogus:0", &mode, &rejected) && !gen_parse_token("widex:0", &mode, &rejected) && !gen_parse_token("init:!", &mode, &rejected) &&
+             !gen_parse_token("wide:!", &mode, &rejected) && !gen_parse_token(overlong, &mode, &rejected) && !gen_parse_token("wide:~", &mode, &rejected) &&
+             !gen_parse_token("wide:~1", &mode, &rejected) && !gen_parse_token("wide:~00", &mode, &rejected) && !gen_parse_token("wide:~48", &mode, &rejected);
     }
     printf("  tokens replay their programs: %s\n", ok ? "PASS" : "FAIL");
     gen_delete(a);
