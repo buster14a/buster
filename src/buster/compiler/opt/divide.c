@@ -320,7 +320,7 @@ static bool wf_divide_takes(const WfOptFunc* fn, uint32_t i)
 static inline uint32_t wf_divide_some(const WfOptFunc* fn, uint32_t i)
 {
     const __m512i ops = _mm512_and_si512(wf_ir_heads16(fn, i), _mm512_set1_epi32(0xFF));
-    return _mm512_cmple_epu32_mask(_mm512_sub_epi32(ops, _mm512_set1_epi32(WF_IR_OP_SDIV)), _mm512_set1_epi32(WF_IR_OP_UREM - WF_IR_OP_SDIV));
+    return _mm512_cmplt_epu32_mask(_mm512_sub_epi32(ops, _mm512_set1_epi32(WF_IR_OP_SDIV)), _mm512_set1_epi32(WF_IR_OP_UREM - WF_IR_OP_SDIV + 1));
 }
 
 // Marks the rows that change, and returns how many there are. The test behind a remainder by a power of two stands close.
@@ -400,7 +400,7 @@ static inline __m512i wf_divide_numbers(const WfDivide* w, __m512i v, __mmask16 
     const __mmask16 made = _mm512_mask_cmpneq_epi32_mask((__mmask16)(want & _mm512_movepi32_mask(v)), v, _mm512_set1_epi32(-1));
     __m512i out = _mm512_mask_i32gather_epi32(v, row, v, (const void*)w->map, 4);
     out = _mm512_mask_add_epi32(out, home, v, _mm512_set1_epi32((int)(w->out.fn.inst_count - ni)));
-    return _mm512_mask_and_epi32(out, made, v, _mm512_set1_epi32((int)~BUSTER_WF_DIVIDE_NEW));
+    return _mm512_mask_blend_epi32(made, out, _mm512_and_si512(v, _mm512_set1_epi32((int)~BUSTER_WF_DIVIDE_NEW)));
 }
 
 // The same for COUNT words at V, of which each group of 16 has the lanes WANT.
