@@ -944,6 +944,85 @@ static int run_e2e_tests(int argc, char** argv)
         ok = ok && expect_check(run_cmd(lit_rep2, NULL) == 0, "literal-type report2 succeeds");
         ok = ok && expect_check(mock_issue_count(&mock) == after_lit1, "literal-type run2 creates ZERO extra issues");
 
+        // 2c: Full discovery bucket (16 distinct init-O0 structures): a 17th longer unseen structure AND an
+        // 18th shorter unseen structure overflow separately without mutating candidate 0's hits, profile, or
+        // program; repeating candidate 0 yields exact hit count 2.
+        char ov_gen[PATH_MAX], ov_slot[PATH_MAX], ov_rep[PATH_MAX];
+        snprintf(ov_gen, sizeof(ov_gen), "%s/fake_wf_gen_overflow", root);
+        snprintf(ov_slot, sizeof(ov_slot), "%s/ov-slot", root);
+        snprintf(ov_rep, sizeof(ov_rep), "%s/ov-rep", root);
+        ok = ok && write_str(ov_gen,
+                             "#!/bin/sh\n"
+                             "set -e\n"
+                             "sub=\"$1\"; shift\n"
+                             "ev=\"\"\n"
+                             "while [ $# -gt 0 ]; do\n"
+                             "  if [ \"$1\" = \"--events\" ]; then ev=\"$2\"; shift 2; else shift; fi\n"
+                             "done\n"
+                             "if [ \"$sub\" = \"replay\" ]; then\n"
+                             "  printf 'total\\t1\\t1\\n' > \"$ev\"\n"
+                             "  exit 0\n"
+                             "fi\n"
+                             "{\n"
+                             "  printf 'init:s0\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o0[3] = {1 + 2 + 3};\\n'\n"
+                             "  printf 'init:s1\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o1[3] = {1 - 2};\\n'\n"
+                             "  printf 'init:s2\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o2[3] = {1 * 2};\\n'\n"
+                             "  printf 'init:s3\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o3[3] = {1 / 2};\\n'\n"
+                             "  printf 'init:s4\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o4[3] = {1 %% 2};\\n'\n"
+                             "  printf 'init:s5\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o5[3] = {1 ^ 2};\\n'\n"
+                             "  printf 'init:s6\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o6[3] = {1 & 2};\\n'\n"
+                             "  printf 'init:s7\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o7[3] = {1 | 2};\\n'\n"
+                             "  printf 'init:s8\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o8[3] = {1 << 2};\\n'\n"
+                             "  printf 'init:s9\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o9[3] = {1 >> 2};\\n'\n"
+                             "  printf 'init:s10\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o10[3] = {~1};\\n'\n"
+                             "  printf 'init:s11\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o11[3] = {-1};\\n'\n"
+                             "  printf 'init:s12\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o12[3] = {'\"'\"'a'\"'\"'};\\n'\n"
+                             "  printf 'init:s13\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o13[3] = {sizeof(int)};\\n'\n"
+                             "  printf 'init:s14\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o14[3] = {1 ? 2 : 3};\\n'\n"
+                             "  printf 'init:s15\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o15[3] = {(short)7};\\n'\n"
+                             "  printf 'init:ov_long\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int ovl[3] = {1 + 2 + 3 + 4 + 5 + 6};\\n'\n"
+                             "  printf 'init:ov_short\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int x={2.9};\\n'\n"
+                             "  printf 'init:s0_repeat\\twrong\\tinit-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tstatic int o0[3] = {1 + 2 + 3};\\n'\n"
+                             "  printf 'total\\t19\\t19\\n'\n"
+                             "} > \"$ev\"\n"
+                             "exit 1\n") && chmod(ov_gen, 0755) == 0;
+        char* ov_run[] = {
+            (char*)search_bin, "run", "--slot", "0", "--attempt", "1", "--seed", "34343", "--budget", "6", "--jobs", "1",
+            "--host", "v3", "--modes", modes_file, "--wf-gen", ov_gen, "--tools", "gen",
+            "--max-batches", "1", "--out-dir", ov_slot, "--revision", "ovrev1", NULL,
+        };
+        char* ov_rcmd[] = {
+            (char*)search_bin, "report", "--in-dir", ov_slot, "--api-base", api_base, "--dry-run", "--out-dir", ov_rep, NULL,
+        };
+        ok = ok && expect_check(run_cmd(ov_run, NULL) == 0, "bucket-overflow run succeeds");
+        ok = ok && expect_check(run_cmd(ov_rcmd, NULL) == 0, "bucket-overflow dry-run report succeeds");
+        char ov_rtsv[PATH_MAX], ov_ev[PATH_MAX], ov_cand[PATH_MAX], ov_reptsv[PATH_MAX];
+        snprintf(ov_rtsv, sizeof(ov_rtsv), "%s/run.tsv", ov_slot);
+        snprintf(ov_ev, sizeof(ov_ev), "%s/events.tsv", ov_slot);
+        snprintf(ov_cand, sizeof(ov_cand), "%s/candidates.tsv", ov_slot);
+        snprintf(ov_reptsv, sizeof(ov_reptsv), "%s/report.tsv", ov_rep);
+        char* const ov_rt = read_all(ov_rtsv, NULL);
+        char* const ov_et = read_all(ov_ev, NULL);
+        char* const ov_ct = read_all(ov_cand, NULL);
+        char* const ov_rpt = read_all(ov_reptsv, NULL);
+        ok = ok && expect_check(ov_rt != NULL && ov_et != NULL && ov_ct != NULL && ov_rpt != NULL &&
+                                strstr(ov_rt, "bucket_overflow\t2\n") != NULL &&
+                                strstr(ov_rt, "unique_candidates\t16\n") != NULL &&
+                                strstr(ov_et, "init:ov_long\twrong\tinit-O0\tbucket_overflow\t") != NULL &&
+                                strstr(ov_et, "init:ov_short\twrong\tinit-O0\tbucket_overflow\t") != NULL &&
+                                strstr(ov_ct, "\t2\twf_gen\twrong\tinit-O0\tv3/base/plain\tv3/base/plain\tO0\t") != NULL &&
+                                strstr(ov_ct, "static int o0[3] = {1 + 2 + 3};") != NULL &&
+                                strstr(ov_ct, "init:ov_long") == NULL &&
+                                strstr(ov_ct, "init:ov_short") == NULL &&
+                                strstr(ov_ct, "static int x={2.9};") == NULL &&
+                                strstr(ov_rpt, "# bucket_overflow\t2\n") != NULL &&
+                                strstr(ov_rpt, "\twould_open\t-\t2\twf_gen\twrong\tinit-O0\tv3/base/plain\tinit:s0\t") != NULL,
+                                "full-bucket overflow logs 2 unseen structures separately without crediting or overwriting candidate 0");
+        free(ov_rt);
+        free(ov_et);
+        free(ov_ct);
+        free(ov_rpt);
+
         // -------------------------------------------------------------------
         // Test 3: Real compiled wf_gen:
         //   3a) Two distinct same-mode (`init-O0`) planted faults (`short` vs `float`)
@@ -1168,8 +1247,9 @@ static int run_e2e_tests(int argc, char** argv)
                                     "real wf_tokfuzz missing reference flags setup_errors and incomplete_batches, not defect");
             free(t_ms);
 
-            // 4d: Genuine split opens 1 issue whose extracted `## Replay` command (`--unit-file`)
-            // still reproduces AFTER the slot directory, work directory, and unit list file are deleted!
+            // 4d: Genuine split (accepting stub writes requested -o object; refusing stub prints a diagnostic
+            // without the word "split") opens 1 `split` issue whose extracted `## Replay` command (`--unit-file`)
+            // still reproduces `DIFF [split] ` AFTER the slot dir, work dir, and unit list file are deleted.
             char tf_sp_cc[PATH_MAX], tf_sp_opt[PATH_MAX], tf_sp_modes[PATH_MAX], tf_sp_list[PATH_MAX];
             char tf_sp_slot[PATH_MAX], tf_sp_rep[PATH_MAX], tf_sp_log[PATH_MAX];
             snprintf(tf_sp_cc, sizeof(tf_sp_cc), "%s/tf-sp-cc", root);
@@ -1179,9 +1259,15 @@ static int run_e2e_tests(int argc, char** argv)
             snprintf(tf_sp_slot, sizeof(tf_sp_slot), "%s/tf-sp-slot", root);
             snprintf(tf_sp_rep, sizeof(tf_sp_rep), "%s/tf-sp-rep", root);
             snprintf(tf_sp_log, sizeof(tf_sp_log), "%s/tf-sp-replay.log", root);
-            // O0 accepts every mutant (including invalid C that clang/gcc both reject), O2 refuses -> true split!
-            ok = ok && write_str(tf_sp_cc, "#!/bin/sh\nexit 0\n") && chmod(tf_sp_cc, 0755) == 0 &&
-                 write_str(tf_sp_opt, "#!/bin/sh\nprintf 'error: synthetic split diagnostic\\n' >&2\nexit 1\n") && chmod(tf_sp_opt, 0755) == 0 &&
+            ok = ok && write_str(tf_sp_cc,
+                                 "#!/bin/sh\n"
+                                 "out=\"\"\n"
+                                 "while [ $# -gt 0 ]; do\n"
+                                 "  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; shift 2; else shift; fi\n"
+                                 "done\n"
+                                 "if [ -n \"$out\" ]; then printf 'OBJ\\n' > \"$out\"; fi\n"
+                                 "exit 0\n") && chmod(tf_sp_cc, 0755) == 0 &&
+                 write_str(tf_sp_opt, "#!/bin/sh\nprintf 'error: synthetic refusal diagnostic\\n' >&2\nexit 1\n") && chmod(tf_sp_opt, 0755) == 0 &&
                  write_str(tf_sp_list, urow);
             char spmtable[4096];
             snprintf(spmtable, sizeof(spmtable),
@@ -1212,18 +1298,84 @@ static int run_e2e_tests(int argc, char** argv)
                 char* const sp_issue = read_all(sp_issue_path, NULL);
                 char sp_replay[4096];
                 const bool got_sp = extract_replay_cmd_from_issue_json(sp_issue, sp_replay, sizeof(sp_replay));
-                ok = ok && expect_check(got_sp && strstr(sp_replay, " --unit-file ") != NULL && strstr(sp_replay, "tokfuzz-units.tsv") == NULL && strstr(sp_replay, "tf-ephemeral-list.tsv") == NULL,
-                                        "tokfuzz issue replay uses --unit-file with zero dependency on ephemeral list/work dir");
+                ok = ok && expect_check(sp_issue != NULL &&
+                                        strstr(sp_issue, "\"title\":\"Search: wf_tokfuzz split (") != NULL &&
+                                        strstr(sp_issue, "bad-outcome") == NULL &&
+                                        got_sp && strstr(sp_replay, " --unit-file ") != NULL &&
+                                        strstr(sp_replay, "tokfuzz-units.tsv") == NULL &&
+                                        strstr(sp_replay, "tf-ephemeral-list.tsv") == NULL,
+                                        "tokfuzz true-split issue records exact kind=split and standalone --unit-file replay");
                 if (ok)
                 {
                     char* sh_argv[] = { "/bin/sh", "-c", sp_replay, NULL };
                     const int src_rc = run_cmd(sh_argv, tf_sp_log);
                     char* const slog = read_all(tf_sp_log, NULL);
-                    ok = ok && expect_check(src_rc != 0 && slog != NULL && strstr(slog, "split") != NULL,
-                                            "tokfuzz replay command reproduces split after slot dir, work dir, and list file are deleted");
+                    ok = ok && expect_check(src_rc != 0 && slog != NULL &&
+                                            strstr(slog, "DIFF [split] ") != NULL &&
+                                            strstr(slog, "DIFF [bad-outcome]") == NULL,
+                                            "tokfuzz replay command reproduces exact DIFF [split] verdict after slot/work/list cleanup");
                     free(slog);
                 }
                 free(sp_issue);
+            }
+
+            // 4d-neg: Missing-object negative control through real wf_tokfuzz (exit 0 without writing -o)
+            // must classify as exact `bad-outcome` (not `split`) in both the opened issue and standalone replay.
+            char tf_noobj_cc[PATH_MAX], tf_noobj_modes[PATH_MAX], tf_noobj_list[PATH_MAX];
+            char tf_noobj_slot[PATH_MAX], tf_noobj_rep[PATH_MAX], tf_noobj_log[PATH_MAX];
+            snprintf(tf_noobj_cc, sizeof(tf_noobj_cc), "%s/tf-noobj-cc", root);
+            snprintf(tf_noobj_modes, sizeof(tf_noobj_modes), "%s/tf-noobj-modes.tsv", root);
+            snprintf(tf_noobj_list, sizeof(tf_noobj_list), "%s/tf-noobj-list.tsv", root);
+            snprintf(tf_noobj_slot, sizeof(tf_noobj_slot), "%s/tf-noobj-slot", root);
+            snprintf(tf_noobj_rep, sizeof(tf_noobj_rep), "%s/tf-noobj-rep", root);
+            snprintf(tf_noobj_log, sizeof(tf_noobj_log), "%s/tf-noobj-replay.log", root);
+            ok = ok && write_str(tf_noobj_cc, "#!/bin/sh\nexit 0\n") && chmod(tf_noobj_cc, 0755) == 0 &&
+                 write_str(tf_noobj_list, urow);
+            char noobj_mtable[4096];
+            snprintf(noobj_mtable, sizeof(noobj_mtable),
+                     "v3/base/plain\tO0\t%s\t-O0\n"
+                     "v3/base/plain\tO1\t%s\t-O1\n"
+                     "v3/base/plain\tO2\t%s\t-O2\n"
+                     "v3/base/plain\tO3\t%s\t-O3\n",
+                     tf_noobj_cc, tf_sp_opt, tf_sp_opt, tf_sp_opt);
+            ok = ok && write_str(tf_noobj_modes, noobj_mtable);
+            const uint32_t before_noobj = mock_issue_count(&mock);
+            char* tf_noobj_cmd[] = {
+                (char*)search_bin, "run", "--slot", "0", "--attempt", "1", "--seed", "77776", "--budget", "10", "--jobs", "1",
+                "--host", "v3", "--modes", tf_noobj_modes, "--wf-tokfuzz", (char*)tf_path, "--tokfuzz-list", tf_noobj_list,
+                "--clang", "clang", "--gcc", "gcc", "--tools", "tokfuzz", "--max-batches", "1", "--out-dir", tf_noobj_slot, NULL,
+            };
+            char* tf_noobj_rcmd[] = { (char*)search_bin, "report", "--in-dir", tf_noobj_slot, "--api-base", api_base, "--out-dir", tf_noobj_rep, NULL };
+            ok = ok && expect_check(run_cmd(tf_noobj_cmd, NULL) == 0, "real wf_tokfuzz missing-object negative control run succeeds");
+            ok = ok && expect_check(run_cmd(tf_noobj_rcmd, NULL) == 0, "real wf_tokfuzz missing-object negative control report succeeds");
+            const uint32_t after_noobj = mock_issue_count(&mock);
+            ok = ok && expect_check(after_noobj == before_noobj + 1, "real wf_tokfuzz missing-object opens 1 bad-outcome issue");
+            if (ok)
+            {
+                rm_tree(tf_noobj_slot);
+                (void)unlink(tf_noobj_list);
+                char no_issue_path[PATH_MAX];
+                snprintf(no_issue_path, sizeof(no_issue_path), "%s/%u.json", mock.issues_dir, after_noobj);
+                char* const no_issue = read_all(no_issue_path, NULL);
+                char no_replay[4096];
+                const bool got_no = extract_replay_cmd_from_issue_json(no_issue, no_replay, sizeof(no_replay));
+                ok = ok && expect_check(no_issue != NULL &&
+                                        strstr(no_issue, "\"title\":\"Search: wf_tokfuzz bad-outcome (") != NULL &&
+                                        strstr(no_issue, "\"title\":\"Search: wf_tokfuzz split ") == NULL &&
+                                        got_no && strstr(no_replay, " --unit-file ") != NULL,
+                                        "missing-object negative control opens exact bad-outcome issue (not split)");
+                if (ok)
+                {
+                    char* sh_argv[] = { "/bin/sh", "-c", no_replay, NULL };
+                    const int nrc = run_cmd(sh_argv, tf_noobj_log);
+                    char* const nlog = read_all(tf_noobj_log, NULL);
+                    ok = ok && expect_check(nrc != 0 && nlog != NULL &&
+                                            strstr(nlog, "DIFF [bad-outcome] ") != NULL &&
+                                            strstr(nlog, "DIFF [split] ") == NULL,
+                                            "missing-object negative control replay reproduces exact DIFF [bad-outcome] verdict");
+                    free(nlog);
+                }
+                free(no_issue);
             }
             free(abs_tf);
         }

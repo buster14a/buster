@@ -2423,13 +2423,13 @@ static void search_append_unique_csv(char* dst, size_t cap, const char* item)
     }
 }
 
-static SearchCandidate* search_cand_upsert(SearchCandList* l, const SearchCandidate* incoming, uint32_t bucket_cap)
+static SearchCandidate* search_cand_upsert(SearchCandList* l, const SearchCandidate* incoming, uint32_t bucket_cap, bool* out_overflow)
 {
     SearchCandidate* slot = NULL;
     SearchCandidate* first_struct = NULL;
-    SearchCandidate* first_bucket = NULL;
     uint32_t bucket_count = 0;
     uint32_t struct_count = 0;
+    bool overflow = false;
     for (uint32_t i = 0; i < l->count && slot == NULL; i += 1)
     {
         if (strcmp(l->items[i].key, incoming->key) == 0)
@@ -2439,10 +2439,6 @@ static SearchCandidate* search_cand_upsert(SearchCandList* l, const SearchCandid
         else if (bucket_cap > 0 && incoming->bucket_key[0] != '\0' && strcmp(l->items[i].bucket_key, incoming->bucket_key) == 0)
         {
             bucket_count += 1;
-            if (first_bucket == NULL)
-            {
-                first_bucket = &l->items[i];
-            }
             if (incoming->struct_key[0] != '\0' && strcmp(l->items[i].struct_key, incoming->struct_key) == 0)
             {
                 struct_count += 1;
@@ -2455,13 +2451,13 @@ static SearchCandidate* search_cand_upsert(SearchCandList* l, const SearchCandid
     }
     if (slot == NULL && bucket_cap > 0)
     {
-        if (struct_count >= 2 && first_struct != NULL)
+        if (first_struct != NULL && (struct_count >= 2 || bucket_count >= bucket_cap))
         {
             slot = first_struct;
         }
         else if (bucket_count >= bucket_cap)
         {
-            slot = first_struct != NULL ? first_struct : first_bucket;
+            overflow = true;
         }
     }
     if (slot != NULL)
@@ -2485,9 +2481,13 @@ static SearchCandidate* search_cand_upsert(SearchCandList* l, const SearchCandid
                 slot->program = prog_copy;
                 slot->token = tok_copy;
                 slot->replay_cmd = rep_copy;
+                snprintf(slot->key, sizeof(slot->key), "%s", incoming->key);
+                snprintf(slot->bucket_key, sizeof(slot->bucket_key), "%s", incoming->bucket_key);
+                snprintf(slot->struct_key, sizeof(slot->struct_key), "%s", incoming->struct_key);
                 snprintf(slot->profile, sizeof(slot->profile), "%s", incoming->profile);
                 snprintf(slot->level, sizeof(slot->level), "%s", incoming->level);
                 snprintf(slot->mode_cmd, sizeof(slot->mode_cmd), "%s", incoming->mode_cmd);
+                snprintf(slot->norm_msg, sizeof(slot->norm_msg), "%s", incoming->norm_msg);
                 snprintf(slot->message, sizeof(slot->message), "%s", incoming->message);
                 snprintf(slot->artifact, sizeof(slot->artifact), "%s", incoming->artifact);
                 slot->batch_seed = incoming->batch_seed;
@@ -2503,7 +2503,7 @@ static SearchCandidate* search_cand_upsert(SearchCandList* l, const SearchCandid
             }
         }
     }
-    else
+    else if (!overflow)
     {
         bool ok = true;
         if (l->count == l->cap)
@@ -2543,6 +2543,10 @@ static SearchCandidate* search_cand_upsert(SearchCandList* l, const SearchCandid
             }
         }
     }
+    if (out_overflow != NULL)
+    {
+        *out_overflow = overflow;
+    }
     return slot;
 }
 
@@ -2564,6 +2568,7 @@ struct SearchRunStats
     uint64_t new_refused;
     uint64_t new_fallback;
     uint64_t new_reportable_hits;
+    uint64_t bucket_overflow;
     uint64_t shrunk_count;
     uint64_t fuzz_execs;
 };
@@ -2960,6 +2965,7 @@ static void search_record_observation(
             disp = SEARCH_DISP_REFERENCE_CRASH;
         }
         stats->obs_total += 1;
+        bool bucket_overflow = false;
         if (disp == SEARCH_DISP_KNOWN_GAP)
         {
             stats->known_gap += 1;
@@ -3037,7 +3043,11 @@ static void search_record_observation(
             incoming.hits = 1;
             incoming.needs_shrink = needs_shrink;
             const uint32_t bcap = generic_wrong ? BUSTER_SEARCH_BUCKET_WITNESSES : 0;
-            (void)search_cand_upsert(cands, &incoming, bcap);
+            (void)search_cand_upsert(cands, &incoming, bcap, &bucket_overflow);
+            if (bucket_overflow)
+            {
+                stats->bucket_overflow += 1;
+            }
             free(rep_cmd);
         }
         else if (strcmp(kind, "fallback") == 0)
@@ -3063,7 +3073,7 @@ static void search_record_observation(
             search_buf_putc(&row, '\t');
             search_buf_append_tsv(&row, cause);
             search_buf_putc(&row, '\t');
-            search_buf_append_tsv(&row, search_disp_name(disp));
+            search_buf_append_tsv(&row, bucket_overflow ? "bucket_overflow" : search_disp_name(disp));
             search_buf_putc(&row, '\t');
             search_buf_append_tsv(&row, ref);
             search_buf_putc(&row, '\t');
@@ -3555,7 +3565,7 @@ static void search_shrink_candidates(const SearchRunCfg* cfg, SearchCandList* ca
             snprintf(c->struct_key, sizeof(c->struct_key), "%s", c->bucket_key);
             snprintf(c->key, sizeof(c->key), "%s", c->bucket_key);
         }
-        (void)search_cand_upsert(&merged, c, 0);
+        (void)search_cand_upsert(&merged, c, 0, NULL);
     }
     search_cand_list_free(cands);
     *cands = merged;
@@ -4072,6 +4082,7 @@ static int search_cmd_run(int argc, char** argv)
                      "fuzz_execs\t%" PRIu64 "\nobs_total\t%" PRIu64 "\nknown_gap\t%" PRIu64 "\nknown_fallback\t%" PRIu64 "\n"
                      "known_defect\t%" PRIu64 "\noracle_split\t%" PRIu64 "\nreference_crash\t%" PRIu64 "\n"
                      "new_refused\t%" PRIu64 "\nnew_fallback\t%" PRIu64 "\nnew_reportable_hits\t%" PRIu64 "\n"
+                     "bucket_overflow\t%" PRIu64 "\n"
                      "unique_candidates\t%u\nshrunk_candidates\t%" PRIu64 "\n",
                      cfg.revision, vhash, mhash, host, cfg.slot, cfg.attempt, cfg.seed, cfg.budget,
                      discover_elapsed, shrink_elapsed, wall_elapsed, (wall_elapsed * (double)cfg.jobs) / 3600.0,
@@ -4080,6 +4091,7 @@ static int search_cmd_run(int argc, char** argv)
                      stats.fuzz_execs, stats.obs_total, stats.known_gap, stats.known_fallback,
                      stats.known_defect, stats.oracle_split, stats.reference_crash,
                      stats.new_refused, stats.new_fallback, stats.new_reportable_hits,
+                     stats.bucket_overflow,
                      cands.count, stats.shrunk_count);
             search_buf_puts(&run_tsv, rbuf);
             ok = ok && search_write_file(run_path, search_buf_str(&run_tsv), run_tsv.len);
@@ -4091,13 +4103,13 @@ static int search_cmd_run(int argc, char** argv)
                      "- Cases: `%" PRIu64 "` total (`%" PRIu64 "` compared, `%" PRIu64 "` fuzz execs)\n"
                      "- Observations: `%" PRIu64 "` (`%" PRIu64 "` known gap, `%" PRIu64 "` known fallback, `%" PRIu64 "` known defect, "
                      "`%" PRIu64 "` oracle split, `%" PRIu64 "` reference crash, `%" PRIu64 "` unlisted refusal, `%" PRIu64 "` unlisted fallback)\n"
-                     "- New reportable candidates: `%u` unique (`%" PRIu64 "` hits, `%" PRIu64 "` shrunk)\n",
+                     "- New reportable candidates: `%u` unique (`%" PRIu64 "` hits, `%" PRIu64 "` shrunk, `%" PRIu64 "` bucket overflow)\n",
                      cfg.slot, host, cfg.attempt, cfg.seed, cfg.revision, vhash, mhash,
                      wall_elapsed, discover_elapsed, shrink_elapsed, stats.batches, stats.complete_batches, stats.incomplete_batches, stats.setup_errors,
                      stats.cases_total, stats.cases_compared, stats.fuzz_execs,
                      stats.obs_total, stats.known_gap, stats.known_fallback, stats.known_defect,
                      stats.oracle_split, stats.reference_crash, stats.new_refused, stats.new_fallback,
-                     cands.count, stats.new_reportable_hits, stats.shrunk_count);
+                     cands.count, stats.new_reportable_hits, stats.shrunk_count, stats.bucket_overflow);
             search_buf_puts(&sum, rbuf);
             ok = ok && search_write_file(sum_path, search_buf_str(&sum), sum.len);
             search_buf_free(&run_tsv);
@@ -4169,6 +4181,7 @@ struct SearchSlotMeta
     uint64_t complete_batches;
     uint64_t incomplete_batches;
     uint64_t setup_errors;
+    uint64_t bucket_overflow;
     uint64_t cases_total;
     uint64_t cases_compared;
     double cpu_hours;
@@ -4244,7 +4257,7 @@ static bool search_load_candidates_tsv(const char* path, SearchCandList* cands)
                     snprintf(item.batch_range, sizeof(item.batch_range), "%s", brange != NULL ? brange : "");
                     item.replay_cmd = rcmd;
                     item.program = prog;
-                    (void)search_cand_upsert(cands, &item, 0);
+                    (void)search_cand_upsert(cands, &item, 0, NULL);
                     free(key);
                     free(tool);
                     free(kind);
@@ -4446,6 +4459,10 @@ static void search_read_slot_meta(const char* dir, SearchSlotMeta* meta)
                 else if (strcmp(p, "setup_errors") == 0 && search_parse_u64(val, &num))
                 {
                     meta->setup_errors = num;
+                }
+                else if (strcmp(p, "bucket_overflow") == 0 && search_parse_u64(val, &num))
+                {
+                    meta->bucket_overflow = num;
                 }
                 else if (strcmp(p, "cases_total") == 0 && search_parse_u64(val, &num))
                 {
@@ -4896,6 +4913,7 @@ static int search_cmd_report(int argc, char** argv)
         uint64_t total_complete_batches = 0;
         uint64_t total_incomplete_batches = 0;
         uint64_t total_setup_errors = 0;
+        uint64_t total_bucket_overflow = 0;
         uint32_t partial_slots = 0;
         uint32_t empty_slots = 0;
         double total_cpu_hours = 0.0;
@@ -4932,6 +4950,7 @@ static int search_cmd_report(int argc, char** argv)
             total_complete_batches += m->complete_batches;
             total_incomplete_batches += m->incomplete_batches;
             total_setup_errors += m->setup_errors;
+            total_bucket_overflow += m->bucket_overflow;
             total_cpu_hours += m->cpu_hours;
             if (!m->has_run_tsv || m->complete_batches == 0)
             {
@@ -4970,10 +4989,10 @@ static int search_cmd_report(int argc, char** argv)
         snprintf(meta_hdr, sizeof(meta_hdr),
                  "# run_status\t%s\n# expected_slots\t%u\n# received_slots\t%u\n# missing_slots\t%u\n"
                  "# ignored_stale_slots\t%u\n# partial_slots\t%u\n# empty_slots\t%u\n"
-                 "# complete_batches\t%" PRIu64 "\n# incomplete_batches\t%" PRIu64 "\n"
+                 "# complete_batches\t%" PRIu64 "\n# incomplete_batches\t%" PRIu64 "\n# bucket_overflow\t%" PRIu64 "\n"
                  "# version_hash\t%s\n# modes_hash\t%s\n",
                  run_status, expected_slots, sel_count, missing_slots, ignored_stale_slots, partial_slots, empty_slots,
-                 total_complete_batches, total_incomplete_batches,
+                 total_complete_batches, total_incomplete_batches, total_bucket_overflow,
                  vhash[0] != '\0' ? vhash : "unknown", mhash[0] != '\0' ? mhash : "unknown");
         search_buf_puts(&report, meta_hdr);
         search_buf_puts(&report, "# key\taction\tissue\thits\ttool\tkind\tcause\tprofiles\ttoken\tnorm_msg\n");
@@ -5081,12 +5100,12 @@ static int search_cmd_report(int argc, char** argv)
                  "## Hosted search report (version 0, #5715 G1)\n\n"
                  "- **Run status:** `%s` · **Revision:** `%s` · **Version:** `%.12s` · **Modes:** `%.12s`\n"
                  "- **Slots:** `%u/%u` received (`%u` missing, `%u` stale ignored, `%u` partial, `%u` empty) · **Batches:** `%" PRIu64 "` complete, `%" PRIu64 "` incomplete, `%" PRIu64 "` setup errors\n"
-                 "- **Cases:** `%" PRIu64 "` total (`%" PRIu64 "` compared) · **CPU hours:** `%.3f`\n"
+                 "- **Cases:** `%" PRIu64 "` total (`%" PRIu64 "` compared) · **CPU hours:** `%.3f` · **Bucket overflow:** `%" PRIu64 "`\n"
                  "- **Unique candidates:** `%u` (`%u` opened, `%u` already open, `%u` known, `%u` would open, `%u` capped, `%u` unresolved, `%u` post failed)\n",
                  run_status, revision, vhash[0] != '\0' ? vhash : "unknown", mhash[0] != '\0' ? mhash : "unknown",
                  sel_count, expected_slots, missing_slots, ignored_stale_slots, partial_slots, empty_slots,
                  total_complete_batches, total_incomplete_batches, total_setup_errors,
-                 total_cases, total_compared, total_cpu_hours,
+                 total_cases, total_compared, total_cpu_hours, total_bucket_overflow,
                  cands.count, opened, already_open, known_filtered, would_open, capped, unresolved, post_errors - unresolved);
         search_buf_puts(&summary, sbuf);
         char rep_path[PATH_MAX];
@@ -5473,6 +5492,154 @@ static int search_self_test(void)
     // 8. Wilson 95% score interval bounds (4/10 -> [0.1682, 0.6873]).
     const SearchWilson w = search_wilson_95(4, 10);
     ok = ok && fabs(w.rate - 0.4) < 1e-6 && fabs(w.low - 0.1682) < 0.001 && fabs(w.high - 0.6873) < 0.001;
+
+    // 9. Full-bucket overflow isolates unseen structures in both length orders without mutating existing candidates,
+    // and same-struct representative replacement keeps keys and evidence consistent.
+    {
+        static const char* const progs[16] = {
+            "static int o0[3] = {1 + 2 + 3};",
+            "static int o1[3] = {1 - 2};",
+            "static int o2[3] = {1 * 2};",
+            "static int o3[3] = {1 / 2};",
+            "static int o4[3] = {1 % 2};",
+            "static int o5[3] = {1 ^ 2};",
+            "static int o6[3] = {1 & 2};",
+            "static int o7[3] = {1 | 2};",
+            "static int o8[3] = {1 << 2};",
+            "static int o9[3] = {1 >> 2};",
+            "static int o10[3] = {~1};",
+            "static int o11[3] = {-1};",
+            "static int o12[3] = {'a'};",
+            "static int o13[3] = {sizeof(int)};",
+            "static int o14[3] = {1 ? 2 : 3};",
+            "static int o15[3] = {(short)7};",
+        };
+        char bkey[65];
+        search_compute_key("wf_gen", "wrong", "init-O0", "bytes from <N>: <HEX>, clang's <HEX>", NULL, bkey);
+        SearchCandList list = { 0 };
+        for (uint32_t idx = 0; idx < 16; idx += 1)
+        {
+            char ssig[65];
+            char rsig[65];
+            SearchCandidate inc = { 0 };
+            search_program_struct_sig(progs[idx], ssig);
+            (void)search_sha256_bytes(progs[idx], strlen(progs[idx]), rsig);
+            search_compute_key("wf_gen", "wrong", "init-O0", "bytes from <N>: <HEX>, clang's <HEX>", rsig, inc.key);
+            snprintf(inc.bucket_key, sizeof(inc.bucket_key), "%s", bkey);
+            search_compute_key("wf_gen", "wrong", "init-O0", "bytes from <N>: <HEX>, clang's <HEX>", ssig, inc.struct_key);
+            snprintf(inc.tool, sizeof(inc.tool), "wf_gen");
+            snprintf(inc.kind, sizeof(inc.kind), "wrong");
+            snprintf(inc.cause, sizeof(inc.cause), "init-O0");
+            snprintf(inc.profile, sizeof(inc.profile), "v3/base/plain");
+            snprintf(inc.profiles_seen, sizeof(inc.profiles_seen), "v3/base/plain");
+            snprintf(inc.level, sizeof(inc.level), "O0");
+            snprintf(inc.mode_cmd, sizeof(inc.mode_cmd), "buster cc -O0");
+            snprintf(inc.norm_msg, sizeof(inc.norm_msg), "bytes from <N>: <HEX>, clang's <HEX>");
+            snprintf(inc.message, sizeof(inc.message), "bytes from 0: 01, clang's 02");
+            inc.token = "init:tok";
+            inc.replay_cmd = "wf_gen replay init:tok";
+            inc.program = (char*)progs[idx];
+            inc.hits = 1;
+            bool ov = false;
+            ok = ok && search_cand_upsert(&list, &inc, BUSTER_SEARCH_BUCKET_WITNESSES, &ov) != NULL && !ov;
+        }
+        char orig_key[65];
+        char orig_skey[65];
+        snprintf(orig_key, sizeof(orig_key), "%s", list.items[0].key);
+        snprintf(orig_skey, sizeof(orig_skey), "%s", list.items[0].struct_key);
+        static const char* const ov_progs[2] = {
+            "static int o_long[3] = {1 + 2 + 3 + 4 + 5 + 6 + 7};",
+            "static int x={2.9};",
+        };
+        static const char* const ov_profs[2] = { "v3/v3/plain", "v3/v4/pie" };
+        for (uint32_t j = 0; j < 2; j += 1)
+        {
+            char ssig[65];
+            char rsig[65];
+            SearchCandidate inc = { 0 };
+            search_program_struct_sig(ov_progs[j], ssig);
+            (void)search_sha256_bytes(ov_progs[j], strlen(ov_progs[j]), rsig);
+            search_compute_key("wf_gen", "wrong", "init-O0", "bytes from <N>: <HEX>, clang's <HEX>", rsig, inc.key);
+            snprintf(inc.bucket_key, sizeof(inc.bucket_key), "%s", bkey);
+            search_compute_key("wf_gen", "wrong", "init-O0", "bytes from <N>: <HEX>, clang's <HEX>", ssig, inc.struct_key);
+            snprintf(inc.tool, sizeof(inc.tool), "wf_gen");
+            snprintf(inc.kind, sizeof(inc.kind), "wrong");
+            snprintf(inc.cause, sizeof(inc.cause), "init-O0");
+            snprintf(inc.profile, sizeof(inc.profile), "%s", ov_profs[j]);
+            snprintf(inc.profiles_seen, sizeof(inc.profiles_seen), "%s", ov_profs[j]);
+            snprintf(inc.level, sizeof(inc.level), "O0");
+            snprintf(inc.mode_cmd, sizeof(inc.mode_cmd), "buster cc -O0");
+            snprintf(inc.norm_msg, sizeof(inc.norm_msg), "bytes from <N>: <HEX>, clang's <HEX>");
+            snprintf(inc.message, sizeof(inc.message), "bytes from 0: 03, clang's 04");
+            inc.token = "init:ov";
+            inc.replay_cmd = "wf_gen replay init:ov";
+            inc.program = (char*)ov_progs[j];
+            inc.hits = 1;
+            bool ov = false;
+            ok = ok && search_cand_upsert(&list, &inc, BUSTER_SEARCH_BUCKET_WITNESSES, &ov) == NULL && ov;
+        }
+        // Repeat the original first input: count must reflect ONLY its own 2 hits and original profile/program/keys.
+        {
+            SearchCandidate rep = { 0 };
+            snprintf(rep.key, sizeof(rep.key), "%s", orig_key);
+            snprintf(rep.bucket_key, sizeof(rep.bucket_key), "%s", bkey);
+            snprintf(rep.struct_key, sizeof(rep.struct_key), "%s", orig_skey);
+            snprintf(rep.tool, sizeof(rep.tool), "wf_gen");
+            snprintf(rep.kind, sizeof(rep.kind), "wrong");
+            snprintf(rep.cause, sizeof(rep.cause), "init-O0");
+            snprintf(rep.profile, sizeof(rep.profile), "v3/base/plain");
+            snprintf(rep.profiles_seen, sizeof(rep.profiles_seen), "v3/base/plain");
+            snprintf(rep.level, sizeof(rep.level), "O0");
+            snprintf(rep.mode_cmd, sizeof(rep.mode_cmd), "buster cc -O0");
+            snprintf(rep.norm_msg, sizeof(rep.norm_msg), "bytes from <N>: <HEX>, clang's <HEX>");
+            snprintf(rep.message, sizeof(rep.message), "bytes from 0: 01, clang's 02");
+            rep.token = "init:tok";
+            rep.replay_cmd = "wf_gen replay init:tok";
+            rep.program = (char*)progs[0];
+            rep.hits = 1;
+            bool ov = true;
+            ok = ok && search_cand_upsert(&list, &rep, BUSTER_SEARCH_BUCKET_WITNESSES, &ov) == &list.items[0] && !ov;
+        }
+        ok = ok && list.count == 16 &&
+             list.items[0].hits == 2 &&
+             strcmp(list.items[0].profiles_seen, "v3/base/plain") == 0 &&
+             strcmp(list.items[0].program, progs[0]) == 0 &&
+             strcmp(list.items[0].key, orig_key) == 0 &&
+             strcmp(list.items[0].struct_key, orig_skey) == 0;
+        // Shorter same-struct witness at capacity merges into matching struct and updates key consistently.
+        {
+            static const char shorter_same[] = "static int z[3]={1+2+3};";
+            char ssig[65];
+            char rsig[65];
+            SearchCandidate sh = { 0 };
+            search_program_struct_sig(shorter_same, ssig);
+            (void)search_sha256_bytes(shorter_same, strlen(shorter_same), rsig);
+            search_compute_key("wf_gen", "wrong", "init-O0", "bytes from <N>: <HEX>, clang's <HEX>", rsig, sh.key);
+            snprintf(sh.bucket_key, sizeof(sh.bucket_key), "%s", bkey);
+            search_compute_key("wf_gen", "wrong", "init-O0", "bytes from <N>: <HEX>, clang's <HEX>", ssig, sh.struct_key);
+            snprintf(sh.tool, sizeof(sh.tool), "wf_gen");
+            snprintf(sh.kind, sizeof(sh.kind), "wrong");
+            snprintf(sh.cause, sizeof(sh.cause), "init-O0");
+            snprintf(sh.profile, sizeof(sh.profile), "v3/base/plain");
+            snprintf(sh.profiles_seen, sizeof(sh.profiles_seen), "v3/base/plain");
+            snprintf(sh.level, sizeof(sh.level), "O0");
+            snprintf(sh.mode_cmd, sizeof(sh.mode_cmd), "buster cc -O0");
+            snprintf(sh.norm_msg, sizeof(sh.norm_msg), "bytes from <N>: <HEX>, clang's <HEX>");
+            snprintf(sh.message, sizeof(sh.message), "bytes from 0: 01, clang's 02");
+            sh.token = "init:short";
+            sh.replay_cmd = "wf_gen replay init:short";
+            sh.program = (char*)shorter_same;
+            sh.hits = 1;
+            bool ov = true;
+            ok = ok && search_cand_upsert(&list, &sh, BUSTER_SEARCH_BUCKET_WITNESSES, &ov) == &list.items[0] && !ov &&
+                 list.items[0].hits == 3 &&
+                 strcmp(list.items[0].key, sh.key) == 0 &&
+                 strcmp(list.items[0].struct_key, orig_skey) == 0 &&
+                 strcmp(list.items[0].program, shorter_same) == 0 &&
+                 strcmp(list.items[0].token, "init:short") == 0;
+        }
+        search_cand_list_free(&list);
+    }
 
     printf("search --self-test: %s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
