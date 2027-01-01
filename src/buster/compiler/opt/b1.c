@@ -510,6 +510,7 @@ struct WfB1ModuleCtx
     uint32_t library_syms[BUSTER_WF_B1_LIBRARY];
     uint32_t library_count;
     WfSpmdSummaries* spmd; // per-unit effects of checked callees, allocated only on first use
+    bool whole_divisions;  // the unit's divisions by constants stay rows of their own for K-Gang or the periodic loops (divide.c)
     WfB1StaticMark statics;
     uint16_t* split_idx;
     WfB1StructSplit* split_pool;
@@ -671,6 +672,9 @@ struct WfB1FnCtx
     bool calls_self;
     uint16_t fp_flags;
     uint16_t int_flags;
+    uint32_t remainder; // 1 + the last signed remainder by a power of two that became other operations (wf_b1_remainder_bits), or 0
+    uint32_t remainder_of;
+    uint64_t remainder_bits;
     uint64_t need_isa;
 
     // Function-local label table (ordinary goto labels & GNU &&label targets)
@@ -2425,6 +2429,9 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->ssa = mc->ssa;
     fc->fn_desc = fn_desc;
     fc->ret_wf_ty = fn_desc->wf_ret_ty;
+    fc->remainder = 0;
+    fc->remainder_of = BUSTER_WF_IR_VAL_NONE;
+    fc->remainder_bits = 0;
     fc->ret_ir_ty = wf_b1_ir_ty_from_wfty(mc->eng, fn_desc->wf_ret_ty);
     fc->ret_agg_size = fc->ret_ir_ty == WF_IR_TY_AGG ? wf_type_byte_size(mc->eng, fn_desc->wf_ret_ty) : 0u;
     fc->fn_target_bits = wf_fn_target_of(mc->eng, fn_desc->name_id);
@@ -2929,6 +2936,13 @@ static inline bool wf_b1_is_iconst(const WfOptSsaBuilder* ssa, uint32_t id)
     return id < ssa->draft_count && ssa->draft_inst[id].op == WF_IR_OP_ICONST;
 }
 
+// Whether a product of type TY with B is one with 3, 5 or 9 and a shift.
+static inline bool wf_b1_is_scaled(uint8_t ty, uint64_t b)
+{
+    const uint64_t odd = b >> _tzcnt_u64(b | (uint64_t)1 << 63);
+    return (ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64) && (b & 1) == 0 && b <= INT32_MAX && (odd == 3 || odd == 5 || odd == 9);
+}
+
 static inline bool wf_b1_op2_might_fold(const WfOptSsaBuilder* ssa, uint8_t op, uint8_t ty, uint32_t op0, uint32_t op1)
 {
     bool res = false;
@@ -2945,7 +2959,7 @@ static inline bool wf_b1_op2_might_fold(const WfOptSsaBuilder* ssa, uint8_t op, 
         const uint64_t bv = ssa->draft_aux[i1].imm_u64;
         const uint64_t bm = ty <= WF_IR_TY_I32 ? (uint64_t)(uint32_t)bv : bv;
         const uint32_t is_z = (uint32_t)(bv == 0u) | ((uint32_t)(ty <= WF_IR_TY_I16) & (uint32_t)((uint8_t)bv == 0u));
-        const uint32_t is_mul_p2 = (uint32_t)(op == WF_IR_OP_MUL) & (uint32_t)((bm & (bm - 1u)) == 0u);
+        const uint32_t is_mul_p2 = (uint32_t)(op == WF_IR_OP_MUL) & (uint32_t)((bm & (bm - 1u)) == 0u || wf_b1_is_scaled(ty, bm));
         const uint32_t is_and_all = (uint32_t)(op == WF_IR_OP_AND) &
                                     ((uint32_t)((uint32_t)bv == UINT32_MAX) |
                                      ((uint32_t)(ty <= WF_IR_TY_I16) & (uint32_t)((uint8_t)bv == UINT8_MAX)));
@@ -3007,6 +3021,13 @@ static uint32_t wf_b1_fold(WfB1FnCtx* fc, uint8_t* op, uint8_t ty, uint32_t op0,
             *op = WF_IR_OP_SHL;
             *op1 = wf_b1_emit_imm(fc, WF_IR_OP_ICONST, ty, (uint64_t)_tzcnt_u64(b));
         }
+        else if (*op == WF_IR_OP_MUL && wf_b1_is_scaled(ty, b))
+        {
+            // A lea and a shift, which an address takes in as the scale of its index if it's by 1 to 3.
+            const uint64_t by = _tzcnt_u64(b);
+            const uint32_t odd = wf_b1_emit_checked(fc, WF_IR_OP_MUL, ty, 0, op0, wf_b1_emit_imm(fc, WF_IR_OP_ICONST, ty, b >> by), BUSTER_WF_IR_VAL_NONE, 0, 0, 0);
+            id = wf_b1_emit_checked(fc, WF_IR_OP_SHL, ty, 0, odd, wf_b1_emit_imm(fc, WF_IR_OP_ICONST, ty, by), BUSTER_WF_IR_VAL_NONE, 0, 0, 0);
+        }
     }
     return id;
 }
@@ -3018,6 +3039,74 @@ BUSTER_WF_OPT_B1_COLD_OZ static bool wf_b1_const_fp(const WfOptSsaBuilder* ssa, 
 BUSTER_WF_OPT_B1_COLD_OZ static uint32_t wf_b1_emit_fconst_real(WfB1FnCtx* fc, uint8_t ir_ty, WfReal val);
 BUSTER_WF_OPT_B1_COLD_OZ static uint32_t wf_b1_emit_fcmp(WfB1FnCtx* fc, uint32_t pred_raw, uint32_t op0, uint32_t op1);
 static BUSTER_WF_OPT_B1_COLD_OZ uint32_t wf_b1_emit_iconst128_pair_cold(WfB1FnCtx* fc, uint64_t lo_val, uint64_t hi_val);
+BUSTER_WF_OPT_B1_COLD_OZ static uint32_t wf_b1_divide(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint16_t flags, uint32_t x, uint32_t v);
+BUSTER_WF_OPT_B1_COLD_OZ static uint32_t wf_b1_remainder_bits(WfB1FnCtx* fc, uint32_t rem);
+
+// Where each byte of a value comes from: byte N of row OF is N + 1, and zeros are 0.
+typedef struct WfB1Bytes WfB1Bytes;
+struct WfB1Bytes
+{
+    uint64_t from; // a byte for each, the lowest first
+    uint32_t of;   // WF_VAL_NONE until one is known
+    bool ok;
+};
+
+// Follows value V of COUNT bytes through shifts by whole bytes, masks of whole bytes and OR, at most DEEP rows down.
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Bytes wf_b1_bytes(const WfOptSsaBuilder* ssa, uint32_t v, uint32_t count, uint32_t deep)
+{
+    const uint64_t all = _bzhi_u64(UINT64_C(0x0807060504030201), 8 * count);
+    const WfOptInst in = v < ssa->draft_count ? ssa->draft_inst[v] : (WfOptInst){ .op = WF_IR_OP_INVALID };
+    WfB1Bytes out = { all, v, true };
+    uint64_t by = 0;
+    const bool constant = (in.op == WF_IR_OP_AND || in.op == WF_IR_OP_SHL || in.op == WF_IR_OP_LSHR) && wf_b1_const_int(ssa, in.op1, &by);
+    if (deep != 0 && in.op == WF_IR_OP_OR)
+    {
+        const WfB1Bytes x = wf_b1_bytes(ssa, in.op0, count, deep - 1);
+        const WfB1Bytes y = wf_b1_bytes(ssa, in.op1, count, deep - 1);
+        // No byte may come from both sides.
+        const __m128i both = _mm_min_epu8(_mm_cvtsi64_si128((long long)x.from), _mm_cvtsi64_si128((long long)y.from));
+        out = (WfB1Bytes){ x.from | y.from, x.of, x.ok && y.ok && x.of == y.of && _mm_cvtsi128_si64(both) == 0 };
+    }
+    else if (deep != 0 && constant && in.op == WF_IR_OP_AND)
+    {
+        const __m128i mask = _mm_cvtsi64_si128((long long)_bzhi_u64(by, 8 * count));
+        const __m128i whole = _mm_or_si128(_mm_cmpeq_epi8(mask, _mm_setzero_si128()), _mm_cmpeq_epi8(mask, _mm_set1_epi8(-1)));
+        out = wf_b1_bytes(ssa, in.op0, count, deep - 1);
+        out.from &= (uint64_t)_mm_cvtsi128_si64(mask);
+        out.ok = out.ok && _mm_movemask_epi8(whole) == 0xFFFF;
+    }
+    else if (deep != 0 && constant && by % 8 == 0 && by < 8 * count)
+    {
+        out = wf_b1_bytes(ssa, in.op0, count, deep - 1);
+        out.from = in.op == WF_IR_OP_SHL ? _bzhi_u64(out.from << by, 8 * count) : out.from >> by;
+    }
+    return out;
+}
+
+// The value whose bytes, in the other order, X | Y of type TY is, or WF_VAL_NONE (#7032).
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_swaps(const WfOptSsaBuilder* ssa, uint8_t ty, uint32_t x, uint32_t y)
+{
+    const uint32_t count = wf_ir_type_bits(ty) / 8;
+    const WfB1Bytes a = wf_b1_bytes(ssa, x, count, 8);
+    const WfB1Bytes b = a.ok ? wf_b1_bytes(ssa, y, count, 8) : a;
+    const uint64_t other = __builtin_bswap64(UINT64_C(0x0807060504030201)) >> (64 - 8 * count);
+    const uint64_t order = count == 4 ? UINT64_C(0x01020304) : other;
+    return a.ok && b.ok && a.of == b.of && (a.from & b.from) == 0 && (a.from | b.from) == order ? a.of : BUSTER_WF_IR_VAL_NONE;
+}
+
+// Whether X | Y may be the last of a swap: one side is such a sum already.
+static inline bool wf_b1_may_swap(const WfOptSsaBuilder* ssa, uint8_t op, uint8_t ty, uint32_t x, uint32_t y)
+{
+    return op == WF_IR_OP_OR && (ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64) && x < ssa->draft_count && y < ssa->draft_count &&
+           (ssa->draft_inst[x].op == WF_IR_OP_OR || ssa->draft_inst[y].op == WF_IR_OP_OR);
+}
+
+static inline bool wf_b1_divides(uint8_t op)
+{
+    return (uint8_t)(op - WF_IR_OP_SDIV) <= WF_IR_OP_UREM - WF_IR_OP_SDIV;
+}
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_emit_op2_slow_cold(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint32_t op0, uint32_t op1)
@@ -3033,6 +3122,15 @@ static uint32_t wf_b1_emit_op2_slow_cold(WfB1FnCtx* fc, uint8_t op, uint8_t ty, 
         else if (wf_b1_op2_might_fold(ssa, op, ty, op0, op1))
         {
             id = wf_b1_fold(fc, &op, ty, op0, &op1, 0u);
+        }
+        if (id == BUSTER_WF_IR_VAL_NONE && wf_b1_divides(op))
+        {
+            id = wf_b1_divide(fc, op, ty, 0, op0, op1);
+        }
+        const uint32_t swapped = id == BUSTER_WF_IR_VAL_NONE && wf_b1_may_swap(ssa, op, ty, op0, op1) && !fc->mc->whole_divisions ? wf_b1_swaps(ssa, ty, op0, op1) : BUSTER_WF_IR_VAL_NONE;
+        if (BUSTER_UNLIKELY(swapped != BUSTER_WF_IR_VAL_NONE))
+        {
+            id = wf_b1_emit_checked(fc, WF_IR_OP_X86_UN, ty, 0, swapped, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, WF_X86_BSWAP, 0, 0);
         }
         if (id == BUSTER_WF_IR_VAL_NONE)
         {
@@ -3057,10 +3155,10 @@ static uint32_t wf_b1_emit_op2(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint32_t o
             const uint64_t bm = ty <= WF_IR_TY_I32 ? (uint64_t)(uint32_t)bv : bv;
             const bool c0 = op0 < dc && ssa->draft_inst[op0].op == WF_IR_OP_ICONST;
             const bool might = c0 || bv == 0u || (ty <= WF_IR_TY_I16 && (uint8_t)bv == 0u) ||
-                               (op == WF_IR_OP_MUL && (bm & (bm - 1u)) == 0u) ||
+                               (op == WF_IR_OP_MUL && ((bm & (bm - 1u)) == 0u || wf_b1_is_scaled(ty, bm))) ||
                                (op == WF_IR_OP_AND &&
                                 ((uint32_t)bv == UINT32_MAX || (ty <= WF_IR_TY_I16 && (uint8_t)bv == UINT8_MAX))) ||
-                               ((uint8_t)bv == 1u && (op == WF_IR_OP_SDIV || op == WF_IR_OP_UDIV || op == WF_IR_OP_SREM || op == WF_IR_OP_UREM));
+                               wf_b1_divides(op);
             fast_ok = !might;
         }
         else if (BUSTER_UNLIKELY(ty == WF_IR_TY_I128 && op != WF_IR_OP_I128_MAKE))
@@ -3069,7 +3167,7 @@ static uint32_t wf_b1_emit_op2(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint32_t o
         }
         else
         {
-            fast_ok = true;
+            fast_ok = !wf_b1_may_swap(ssa, op, ty, op0, op1);
         }
     }
     if (BUSTER_LIKELY(fast_ok))
@@ -3103,6 +3201,10 @@ static uint32_t wf_b1_emit_int(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint16_t f
         const bool might_fold = op1 != BUSTER_WF_IR_VAL_NONE ? wf_b1_op2_might_fold(ssa, op, ty, op0, op1)
                                                              : wf_b1_is_iconst(ssa, op0);
         id = BUSTER_UNLIKELY(might_fold) ? wf_b1_fold(fc, &as, ty, op0, &op1, 0u) : BUSTER_WF_IR_VAL_NONE;
+    }
+    if (id == BUSTER_WF_IR_VAL_NONE && wf_b1_divides(as))
+    {
+        id = wf_b1_divide(fc, as, ty, flags, op0, op1);
     }
     if (BUSTER_LIKELY(id == BUSTER_WF_IR_VAL_NONE))
     {
@@ -3244,6 +3346,11 @@ static uint32_t wf_b1_emit_icmp_slow_cold(WfB1FnCtx* fc, uint8_t pred, uint32_t 
         uint64_t hi0 = 0u;
         uint64_t lo1 = 0u;
         uint64_t hi1 = 0u;
+        if (pred <= WF_IR_ICMP_NE && op0 + 1 == fc->remainder && wf_b1_const_int(ssa, op1, &p1) && p1 == 0)
+        {
+            op0 = wf_b1_remainder_bits(fc, op0);
+            p1 = 0;
+        }
         if (wf_b1_is_iconst(ssa, op0) && wf_b1_is_iconst(ssa, op1))
         {
             id = wf_b1_fold(fc, &op, WF_IR_TY_I1, op0, &op1, pred);
@@ -3290,7 +3397,7 @@ static uint32_t wf_b1_emit_icmp(WfB1FnCtx* fc, uint8_t pred, uint32_t op0, uint3
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
     const uint8_t o0 = op0 < dc ? ssa->draft_inst[op0].op : WF_IR_OP_COUNT;
     const uint8_t o1 = op1 < dc ? ssa->draft_inst[op1].op : WF_IR_OP_COUNT;
-    const bool might_fold = o0 < 64u && o1 < 64u && (((const_like >> o0) & (const_like >> o1) & 1u) != 0u);
+    const bool might_fold = (o0 < 64u && o1 < 64u && (((const_like >> o0) & (const_like >> o1) & 1u) != 0u)) || op0 + 1 == fc->remainder;
     if (BUSTER_LIKELY(fc->refused == WF_B1_OK && ssa->cur_bb_contig && dc < ssa->draft_cap && !might_fold))
     {
         id = dc;
@@ -10579,6 +10686,7 @@ static bool wf_b1_finalize_func(WfB1FnCtx* fc, uint32_t sym_id, const uint8_t* p
     return ok;
 }
 
+#include <buster/compiler/opt/divide.c>
 #include <buster/compiler/opt/b1_c17.c>
 #include <buster/compiler/opt/b1_vec.c>
 #include <buster/compiler/opt/promote.c>

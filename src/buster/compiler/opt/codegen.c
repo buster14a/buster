@@ -28,6 +28,9 @@
 #include <buster/compiler/opt/period.c>
 #include <buster/compiler/opt/gang.c>
 #include <buster/compiler/opt/divide.c>
+#include <buster/compiler/opt/values.c>
+#include <buster/compiler/opt/choose.c>
+#include <buster/compiler/opt/hoist.c>
 
 #define BUSTER_WF_OPT_CG_OPS (UINT32_C(1) << 20)
 
@@ -189,6 +192,11 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
         ok = cg->homes != NULL && cg->placing != NULL && cg->homed != NULL && cg->referred != NULL;
         cg->mc.referred = cg->referred;
         cg->mc.referred_cap = cg->referred_cap;
+        cg->mc.whole_divisions = eng->opt->cfg.periodic_loops;
+        for (uint32_t f = 0; f < eng->opt->store.fn_count; f += 1)
+        {
+            cg->mc.whole_divisions = cg->mc.whole_divisions || eng->opt->store.fns[f].spmd != NULL;
+        }
     }
     cg->ready = ok;
     (void)wf_opt_names_for(eng, names);
@@ -977,6 +985,22 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         }
     }
     if (cg->why == NULL && !eng->failed)
+    {
+        // The rows of a function that goes into others stay as they are for them. A copy that was made above is this call's own.
+        bool shared = saved == NULL && lowered && (cg->mc.inl.last != fi || cg->mc.inl.fns[fi].state == WF_INL_TAKEN);
+        WfOptIrArena* const arena = &cg->mod.arena;
+        WfValues rows;
+        const uint32_t asks = wf_values_begin(arena, &rows, &cg->mod.funcs[built]);
+        for (uint32_t pass = 0; pass < 3 && rows.calls != NULL && cg->why == NULL; pass += 1)
+        {
+            const bool changed = pass == 0 ? wf_values_run(arena, &rows, asks, &saved, &shared) : pass == 1 ? wf_choose_run(arena, &rows, &saved, &shared) : wf_hoist_run(arena, &rows, &saved);
+            if (changed && verify)
+            {
+                wf_opt_codegen_verify_ir(cg, eng, fn, built);
+            }
+        }
+    }
+    if (cg->mc.whole_divisions && cg->why == NULL && !eng->failed)
     {
         WfOptFunc* const divided = wf_divide_try(&cg->mod.arena, &cg->mod.funcs[built]);
         saved = saved == NULL ? divided : saved;

@@ -442,9 +442,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
             for (uint32_t b = 0u; b < nb; b += 1u)
             {
                 const WfOptBlock* const blk = &fn->blocks[b];
-                const uint64_t km =
-                    (blk->inst_count == 64u ? UINT64_MAX : ((UINT64_C(1) << blk->inst_count) - UINT64_C(1)))
-                    << blk->inst_off;
+                // A block that wf_choose_merge has emptied may stand behind the last row, which can be the 64th.
+                const uint64_t km = (blk->inst_count == 64 ? UINT64_MAX : ((uint64_t)1 << blk->inst_count) - 1) << (blk->inst_off & 63);
                 b_kill[b] = km;
                 b_gen[b] = 0u;
                 if (rpo_num[b] != UINT32_MAX)
@@ -3306,18 +3305,39 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
     else if (op == WF_IR_OP_SELECT)
     {
         const uint32_t cond = sf->op0[i];
-        if (sf->op[cond] == WF_IR_OP_ICMP && use_cnt[cond] == 1u && ctx->inst_bb[cond] == b &&
+        if (sf->op[cond] == WF_IR_OP_ICMP && use_cnt[cond] != 0 && ctx->inst_bb[cond] == b &&
             !wf_b2_type_is_wide(sf->ty[sf->op0[cond]]))
         {
-            wf_b2_soa_fold(folded, match_bits, cond);
-            use_cnt[cond] = 0u;
+            // Each of several selections by one comparison compares again, which takes no more than a test of its result.
+            use_cnt[cond] -= 1;
+            const bool last = use_cnt[cond] == 0;
+            if (last)
+            {
+                wf_b2_soa_fold(folded, match_bits, cond);
+            }
             const uint32_t pred = wf_ir_aux_lo(sf->aux[cond].imm_u64);
             cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_CMOVCC, w,
                                      wf_b2_pack_cc_scale(wf_b2_icmp_to_x86_cc(pred), 0u, false),
                                      (uint8_t)(se_fl | BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_SPILL_FOLD), i, vd,
                                      sf->op2[i], sf->op1[i], ni, 0, 0u);
-            cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_CMP_RR, wf_b2_type_width(sf->ty[sf->op0[cond]]), 0u, 0u, i, ni,
-                                     sf->op0[cond], sf->op1[cond], ni, 0, 0u);
+            const uint32_t x = sf->op0[cond];
+            const uint32_t y = sf->op1[cond];
+            const uint8_t cw = wf_b2_type_width(sf->ty[x]);
+            if (sf->op[y] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->aux[y].imm_u64))
+            {
+                const int32_t imm = (int32_t)(int64_t)sf->aux[y].imm_u64;
+                if (last && use_cnt[y] > 0 && --use_cnt[y] == 0)
+                {
+                    wf_b2_soa_fold(folded, match_bits, y);
+                }
+                const bool zero = imm == 0 && (pred == WF_IR_ICMP_EQ || pred == WF_IR_ICMP_NE);
+                cur_m = zero ? wf_b2_soa_push_m(cur_m, WF_MOP2_TEST_RR, cw, 0u, 0u, i, ni, x, x, ni, 0, 0u)
+                             : wf_b2_soa_push_m(cur_m, WF_MOP2_CMP_RI, cw, wf_b2_pack_cc_scale(0u, 0u, wf_b2_fits_i8(imm)), BUSTER_WF_VMOP_F_HAS_IMM, i, ni, x, ni, ni, imm, 0u);
+            }
+            else
+            {
+                cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_CMP_RR, cw, 0u, 0u, i, ni, x, y, ni, 0, 0u);
+            }
         }
         else
         {
@@ -5250,6 +5270,36 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_alu_rm(const WfOptSoAFunc* s
                             reg_op, am.base_v, am.idx_v, am.disp, wf_b2_soa_folded_aux(&am, fl));
 }
 
+// The shift that makes a product by IMM a sum, x + (x << shift), for 3, 5 and 9, or 0.
+static inline uint32_t wf_b2_soa_lea_shift(int64_t imm)
+{
+    return imm == 3 ? 1 : imm == 5 ? 2 : imm == 9 ? 3 : 0;
+}
+
+// Row I, A + IMM, as one lea with A's own operation, if that is a sum or a product by 3, 5 or 9 that nothing else reads. Otherwise CUR_M as it is.
+static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_sum(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, uint8_t* restrict folded, uint64_t* restrict match_bits, WfOptMop* cur_m,
+                                                    uint32_t b, uint32_t i, uint8_t w, uint32_t vd, uint32_t a, int32_t imm)
+{
+    uint32_t* const restrict use_cnt = ctx->use_cnt;
+    const bool swap = sf->op[sf->op0[a]] == WF_IR_OP_ICONST;
+    const uint32_t x = swap ? sf->op1[a] : sf->op0[a];
+    const uint32_t y = swap ? sf->op0[a] : sf->op1[a];
+    const bool constant = sf->op[y] == WF_IR_OP_ICONST;
+    const uint32_t shift = constant && sf->op[a] == WF_IR_OP_MUL ? wf_b2_soa_lea_shift((int64_t)sf->aux[y].imm_u64) : 0;
+    const bool adds = sf->op[a] == WF_IR_OP_ADD && !constant && sf->op[x] != WF_IR_OP_ICONST;
+    if (use_cnt[a] == 1 && ctx->inst_bb[a] == b && (shift != 0 || adds))
+    {
+        wf_b2_soa_fold(folded, match_bits, a);
+        use_cnt[a] = 0;
+        if (constant && use_cnt[y] > 0 && --use_cnt[y] == 0)
+        {
+            wf_b2_soa_fold(folded, match_bits, y);
+        }
+        cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_SIB, w, wf_b2_pack_cc_scale(0u, (uint8_t)shift, wf_b2_fits_i8(imm)), 0u, i, vd, x, adds ? y : x, sf->val_count, imm, 0u);
+    }
+    return cur_m;
+}
+
 // Outlined integer ALU matcher (ADD/SUB/MUL/AND/OR/XOR; compact hot RI/RR path!).
 static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_alu(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
                                                         const uint64_t* restrict live_bar_bits,
@@ -5297,10 +5347,23 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_alu(const WfOptSoAFunc* sf, 
             {
                 wf_b2_soa_fold(folded, match_bits, rhs);
             }
-            if (op == WF_IR_OP_ADD && (w == 4u || w == 8u) && use_cnt[a] > 1u)
+            const uint32_t shift = op == WF_IR_OP_MUL ? wf_b2_soa_lea_shift(imm) : 0;
+            // What a lea adds for a constant that is subtracted, if there is such a number.
+            const bool adds = (op == WF_IR_OP_ADD || (op == WF_IR_OP_SUB && imm != INT32_MIN)) && (w == 4 || w == 8);
+            const int32_t disp = op == WF_IR_OP_SUB && adds ? -imm : imm;
+            WfOptMop* const sum = adds && (sf_op[a] == WF_IR_OP_ADD || sf_op[a] == WF_IR_OP_MUL) ? wf_b2_soa_match_sum(sf, ctx, folded, match_bits, cur_m, b, i, w, vd, a, disp) : cur_m;
+            if (sum != cur_m)
             {
-                cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_SIB, w, wf_b2_pack_cc_scale(0u, 0u, wf_b2_fits_i8(imm)), 0u,
-                                         i, vd, a, ni, ni, imm, 0u);
+                cur_m = sum;
+            }
+            else if (shift != 0 && (w == 4 || w == 8))
+            {
+                cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_SIB, w, wf_b2_pack_cc_scale(0u, (uint8_t)shift, false), 0u, i, vd, a, a, ni, 0, 0u);
+            }
+            else if (adds && use_cnt[a] > 1)
+            {
+                cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_SIB, w, wf_b2_pack_cc_scale(0u, 0u, wf_b2_fits_i8(disp)), 0u,
+                                         i, vd, a, ni, ni, disp, 0u);
             }
             else
             {

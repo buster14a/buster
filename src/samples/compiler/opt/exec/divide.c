@@ -204,9 +204,13 @@ static void others(u64 x)
     check("changed", (u64)y, 12, (u64)changed(y), (u64)(y / (s64)twelve * 31 + (y + 5) % (s64)twelve));
     check("ring", x, 48, ring((u32)x), ((u32)x + 1u) % 48u);
     check("minus_one", (u64)y, 1, (u64)minus_one(y), (u64)-y);
-    const s64 apart = (s64)(x >> 8) % 100000;
-    check("before", x, 24, (u64)before((const Three*)4096 + apart, (const Three*)4096), (u64)apart);
-    check("behind", x, 40, (u64)behind((const Large*)4096, (const Large*)4096 + apart), (u64)apart);
+    // Elements of one array, in both orders.
+    static const Three threes[1000];
+    static const Large larges[1000];
+    const s64 first = (s64)(x % 1000);
+    const s64 second = (s64)(x / 1000 % 1000);
+    check("before", x, sizeof(Three), (u64)before(threes + first, threes + second), (u64)(first - second));
+    check("behind", x, sizeof(Large), (u64)behind(larges + first, larges + second), (u64)(second - first));
     u64 a = x / nine;
     u64 b = x;
     for (int i = 0; i < 7; i += 1)

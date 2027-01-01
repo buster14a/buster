@@ -6332,6 +6332,192 @@ static bool wf_opt_divides(const WfGateCfg* cfg, const char* name, const char* i
     return ok;
 }
 
+// What a line `// CODE name what<=n ...` of a sample counts in the function NAME, by objdump's text:
+//   loads     what reads memory outside of the frame
+//   inside    those of them that stand between a jump back and its target
+//   jumps     all jumps, and branches those that may go on behind them
+//   moves     between two registers, but for the frame's
+// and cmov, lea, imul and bswap by those names.
+enum
+{
+    WF_GATE_LOADS,
+    WF_GATE_INSIDE,
+    WF_GATE_JUMPS,
+    WF_GATE_BRANCHES,
+    WF_GATE_MOVES,
+    WF_GATE_CMOV,
+    WF_GATE_LEA,
+    WF_GATE_IMUL,
+    WF_GATE_BSWAP,
+    WF_GATE_COUNTS,
+};
+static const char* const wf_gate_counts[WF_GATE_COUNTS] = { "loads", "inside", "jumps", "branches", "moves", "cmov", "lea", "imul", "bswap" };
+
+#define BUSTER_WF_GATE_CODE 1024 // instructions of a function
+
+// Counts the instructions of the function NAME in objdump's output DIS. False if it isn't there or too long.
+static bool wf_opt_code_counts(const char* dis, const char* name, uint32_t* counts)
+{
+    uint64_t loads[BUSTER_WF_GATE_CODE];
+    uint64_t from[BUSTER_WF_GATE_CODE];
+    uint64_t to[BUSTER_WF_GATE_CODE];
+    uint32_t jump_count = 0;
+    uint32_t load_count = 0;
+    bool in = false;
+    bool ok = false;
+    bool fits = true;
+    char line[512];
+    FILE* const file = fopen(dis, "r");
+    memset(counts, 0, WF_GATE_COUNTS * sizeof(*counts));
+    while (file != NULL && fits && fgets(line, sizeof(line), file) != NULL)
+    {
+        char word[128];
+        char operands[256] = "";
+        unsigned long at = 0;
+        if (sscanf(line, "%*x <%127[^>]>:", word) == 1 && line[0] != ' ')
+        {
+            in = strcmp(word, name) == 0;
+            ok = ok || in;
+        }
+        else if (in && sscanf(line, " %lx: %127s %255[^\n#]", &at, word, operands) >= 2)
+        {
+            const char* const memory = strchr(operands, '(');
+            const char* const last = strrchr(operands, ')');
+            const bool frame = memory != NULL && (strncmp(memory, "(%rbp", 5) == 0 || strncmp(memory, "(%rsp", 5) == 0);
+            const bool store = last != NULL && strchr(last, ',') == NULL && strncmp(word, "mov", 3) == 0;
+            const bool lea = strncmp(word, "lea", 3) == 0 && strcmp(word, "leave") != 0;
+            const bool load = memory != NULL && !frame && !store && !lea && strncmp(word, "nop", 3) != 0;
+            const bool jump = word[0] == 'j';
+            fits = jump_count < BUSTER_WF_GATE_CODE && load_count < BUSTER_WF_GATE_CODE;
+            if (load && fits)
+            {
+                loads[load_count] = at;
+                load_count += 1;
+            }
+            if (jump && fits)
+            {
+                from[jump_count] = at;
+                to[jump_count] = strtoul(operands, NULL, 16);
+                jump_count += 1;
+            }
+            counts[WF_GATE_LOADS] += load ? 1 : 0;
+            counts[WF_GATE_JUMPS] += jump ? 1 : 0;
+            counts[WF_GATE_BRANCHES] += jump && strncmp(word, "jmp", 3) != 0 ? 1 : 0;
+            counts[WF_GATE_MOVES] += strncmp(word, "mov", 3) == 0 && memory == NULL && operands[0] == '%' && strncmp(operands, "%rsp,%rbp", 9) != 0 ? 1 : 0;
+            counts[WF_GATE_CMOV] += strncmp(word, "cmov", 4) == 0 ? 1 : 0;
+            counts[WF_GATE_LEA] += lea ? 1 : 0;
+            counts[WF_GATE_IMUL] += strncmp(word, "imul", 4) == 0 ? 1 : 0;
+            counts[WF_GATE_BSWAP] += strncmp(word, "bswap", 5) == 0 || (strcmp(word, "rex") == 0 && strncmp(operands, "bswap", 5) == 0) ? 1 : 0;
+        }
+    }
+    for (uint32_t i = 0; i < load_count; i += 1)
+    {
+        bool inside = false;
+        for (uint32_t j = 0; j < jump_count; j += 1)
+        {
+            inside = inside || (to[j] <= loads[i] && loads[i] < from[j]);
+        }
+        counts[WF_GATE_INSIDE] += inside ? 1 : 0;
+    }
+    ok = ok && fits && file != NULL;
+    if (file != NULL)
+    {
+        (void)fclose(file);
+    }
+    return ok;
+}
+
+// Checks the functions of the sample SRC, whose code is DIS, against its lines with CODE. CHECKED gets how many numbers there were.
+static bool wf_opt_code(const char* src, const char* dis, uint32_t* checked)
+{
+    bool ok = true;
+    char line[512];
+    FILE* const file = fopen(src, "r");
+    *checked = 0;
+    while (file != NULL && fgets(line, sizeof(line), file) != NULL)
+    {
+        char name[64];
+        int place = 0;
+        uint32_t counts[WF_GATE_COUNTS];
+        if (sscanf(line, "// CODE %63s%n", name, &place) == 1)
+        {
+            bool good = wf_opt_code_counts(dis, name, counts);
+            char what[32];
+            char how[4];
+            unsigned number = 0;
+            int more = 0;
+            uint32_t asked = 0;
+            for (const char* at = line + place; good && sscanf(at, " %31[a-z]%3[<>=]%u%n", what, how, &number, &more) == 3; at += more)
+            {
+                uint32_t k = 0;
+                while (k < WF_GATE_COUNTS && strcmp(what, wf_gate_counts[k]) != 0)
+                {
+                    k += 1;
+                }
+                good = k < WF_GATE_COUNTS && (strcmp(how, "==") == 0 ? counts[k] == number : strcmp(how, "<=") == 0 ? counts[k] <= number : strcmp(how, ">=") == 0 && counts[k] >= number);
+                asked += 1;
+                if (!good)
+                {
+                    fprintf(stderr, "[self] FAIL: %s: %s should have %s%s%u and has %u\n", src, name, what, how, number, k < WF_GATE_COUNTS ? counts[k] : 0);
+                }
+            }
+            *checked += asked;
+            if (asked == 0)
+            {
+                fprintf(stderr, "[self] FAIL: %s: %s isn't in the object, or its line says nothing\n", src, name);
+            }
+            ok = ok && good && asked != 0;
+        }
+    }
+    ok = ok && file != NULL && *checked != 0;
+    if (file != NULL)
+    {
+        (void)fclose(file);
+    }
+    return ok;
+}
+
+// The samples of the passes in front of B2, whose functions are there twice (samples/compiler/opt/exec/pairs.h): buster-opt's do what clang's do, for three builds, and
+// -O2's look as the sample says.
+static bool wf_opt_pairs(const WfGateCfg* cfg)
+{
+    static const char* const names[] = { "reuse", "choose", "turns", "lea" };
+    static const char* const levels[][2] = { { "-O2", "-g0" }, { "-O1", "-g0" }, { "-O2", "-march=x86-64-v3" } };
+    bool all = true;
+    uint32_t checked = 0;
+    for (uint32_t i = 0; i < sizeof(names) / sizeof(names[0]); i += 1)
+    {
+        for (uint32_t k = 0; k < sizeof(levels) / sizeof(levels[0]); k += 1)
+        {
+            char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], log[PATH_MAX], dis[PATH_MAX];
+            snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/%s.c", cfg->repo, names[i]);
+            snprintf(obj, sizeof(obj), "%s/pairs_%s.%u.o", cfg->tmp_dir, names[i], k);
+            snprintf(exe, sizeof(exe), "%s/pairs_%s.%u", cfg->tmp_dir, names[i], k);
+            snprintf(log, sizeof(log), "%s/pairs_%s.%u.log", cfg->tmp_dir, names[i], k);
+            snprintf(dis, sizeof(dis), "%s/pairs_%s.%u.dis", cfg->tmp_dir, names[i], k);
+            char* cc[] = { (char*)cfg->wf_opt_cc_bin, (char*)levels[k][0], (char*)levels[k][1], "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+            char* dump[] = { "objdump", "-d", "--no-show-raw-insn", obj, NULL };
+            char* caller[] = { (char*)cfg->clang_bin, "-O2", "-no-pie", "-DCALLER", src, obj, "-o", exe, NULL };
+            bool ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0, 30) == 0 && wf_run_proc(dump, cfg->tmp_dir, NULL, dis, log, NULL, 0, 30) == 0 &&
+                      wf_run_proc(caller, cfg->tmp_dir, NULL, log, log, NULL, 0, 30) == 0 && wf_opt_run_to(exe, cfg->tmp_dir, log) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: %s.c with buster-opt %s %s and a clang caller (#7020, #7029, #7030, #7032, #7063, #6076)\n", names[i], levels[k][0], levels[k][1]);
+                wf_print_file_tail(log, 2048);
+            }
+            uint32_t count = 0;
+            ok = ok && (k != 0 || wf_opt_code(src, dis, &count));
+            checked += count;
+            all = all && ok;
+        }
+    }
+    if (all)
+    {
+        printf("  [self] values that are there already, conditional moves, loops and lea (#7020, #7029, #7030, #7032, #7063, #6076): 4 samples at 3 levels as clang's, and %u numbers about their code PASS\n", checked);
+    }
+    return all;
+}
+
 static bool wf_opt_divmod(const WfGateCfg* cfg)
 {
     static const WfGateDivides cases[] = {
@@ -6384,7 +6570,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg) && wf_opt_atomic_vol_args(cfg) && wf_opt_atomic_align_and_vol(cfg) && wf_opt_sync16(cfg) && wf_opt_c11_atomic_vol_and_align(cfg);
     const bool dead_locals = wf_opt_dead_locals(cfg);
-    const bool divmod = wf_opt_divmod(cfg);
+    const bool divmod = wf_opt_divmod(cfg) && wf_opt_pairs(cfg);
     const bool atomic = wf_opt_atomic(cfg) && wf_opt_atomic_char(cfg);
     const bool thread_pointer = wf_opt_thread_pointer(cfg);
     const bool abi = wf_opt_abi(cfg);

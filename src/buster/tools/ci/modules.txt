@@ -167,7 +167,8 @@ module recognize   src/buster/compiler/opt/recognize_t1.c src/buster/compiler/op
 module b2_verify   src/buster/compiler/opt/b2_verify.c
 module b2_interp   src/buster/compiler/opt/x86_64/b2_interp.c
 module capture     src/buster/compiler/opt/capture.c
-module b1          src/buster/compiler/opt/b1.h src/buster/compiler/opt/b1.c \
+module rewrite     src/buster/compiler/opt/rewrite.c
+module b1          src/buster/compiler/opt/b1.h src/buster/compiler/opt/b1.c src/buster/compiler/opt/divide.c \
                    src/buster/compiler/opt/b1_vec.c src/buster/compiler/opt/b1_c17.c \
                    src/buster/compiler/opt/b1_sink.c src/buster/compiler/opt/b1_asm.c src/buster/compiler/opt/b1_inline.c \
                    src/buster/compiler/opt/b1_tail.c src/buster/compiler/opt/promote.c src/buster/compiler/opt/ops.c
@@ -177,7 +178,7 @@ module b2          src/buster/compiler/opt/b2.h src/buster/compiler/opt/b2_order
 module enc         src/buster/compiler/opt/x86_64/enc.h src/buster/compiler/opt/x86_64/enc.c
 module emit        src/buster/compiler/opt/x86_64/emit.h src/buster/compiler/opt/x86_64/emit.c
 module period      src/buster/compiler/opt/period.c
-module divide      src/buster/compiler/opt/divide.c
+module values      src/buster/compiler/opt/values.c src/buster/compiler/opt/choose.c src/buster/compiler/opt/hoist.c
 module codegen     src/buster/compiler/opt/codegen.c
 module opt
 
