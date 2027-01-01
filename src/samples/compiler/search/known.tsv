@@ -1,0 +1,49 @@
+# Known gaps, fallbacks, oracle splits and reference exclusions for G1 hosted search (#5715).
+# Matched by tool, kind, cause glob and normalized diagnostic message glob — never by case number.
+# Each observation row in a case is matched independently, so a known refusal or fallback beside a
+# wrong result never hides the wrong result.
+#
+# Columns (tab-separated):
+#   TOOL        wf_gen, wf_calls, wf_tokfuzz, wf_opt_diff, wf_fuzz or *
+#   KIND        wrong, crash, malformed, timeout, refused, fallback, split, invalid, disagree, reference, message-diff
+#   CAUSE_GLOB  glob (*, ?) against the observation cause
+#   MSG_GLOB    glob (*, ?) against the normalized diagnostic message
+#   DISPOSITION known_gap, known_fallback, known_defect, oracle_split or reference_crash
+#   REF         tracking issue (#NNNN) or -
+#   NOTE        short explanation
+#
+# Policy enforced by src/buster/tools/ci/search.c:
+#   - known_gap and known_fallback may only match refused, fallback or message-diff.
+#   - wrong, crash, malformed and timeout may only be matched by known_defect with a #NNNN ref and
+#     a non-wildcard diagnostic pattern.
+
+# Documented relocation-mode refusals (PIE in optimizer until #7076, PIC everywhere until supported).
+*	refused	*	*-fPIC*	known_gap	#7187	documented -fPIC refusal
+*	refused	*	*-fpic*	known_gap	#7187	documented -fpic refusal
+*	refused	*	*-fPIE*	known_gap	#7076	optimizer refuses -fPIE until #7187 step 2
+*	refused	*	*-fpie*	known_gap	#7076	optimizer refuses -fpie until #7187 step 2
+*	refused	*	*position-independent*	known_gap	#7076	documented PIC or PIE refusal
+
+# Documented ABI gaps and optimizer fallbacks in wf_calls (#6265, #6352).
+wf_calls	refused	*	*a complex value*	known_gap	#6265	complex values in optimizer ABI
+wf_calls	fallback	*	*a complex value*	known_fallback	#6265	complex values fall back to -O0
+wf_calls	refused	*	*a _Complex type*	known_gap	#6265	_Complex type in optimizer ABI
+wf_calls	fallback	*	*a _Complex type*	known_fallback	#6265	_Complex type falls back to -O0
+wf_calls	refused	*	*a binary128 value*	known_gap	#6265	binary128 values in optimizer ABI
+wf_calls	fallback	*	*a binary128 value*	known_fallback	#6265	binary128 values fall back to -O0
+wf_calls	fallback	*	*an aggregate result aligned to more than 16 bytes*	known_fallback	#6352	over-aligned aggregate return falls back to -O0
+wf_calls	fallback	*	*arguments that trade general and vector registers*	known_fallback	#6352	mixed general and vector register arguments fall back to -O0
+wf_calls	fallback	*	*a parameter is read after other code*	known_fallback	#6352	late parameter read falls back to -O0
+wf_calls	split	*	*	oracle_split	#6284	clang and gcc disagree or unconfirmed mixed ABI pairing
+
+# Documented optimizer strict-mode fallbacks and size limits in wf_opt_diff (#5520, #5524).
+wf_opt_diff	fallback	*	*--opt-strict:*	known_fallback	#5520	documented -O0 fallback under --opt-strict
+wf_opt_diff	refused	*	*type or object size reaches 2^31 bytes*	known_gap	#5524	documented 2 GiB object size limit
+
+# Reference compiler crashes and oracle disagreements (never stop a search run).
+*	reference	*	*	reference_crash	-	reference compiler crashed or refused a generated case
+wf_gen	invalid	*	*	reference_crash	-	generated case invalid under both clang and gcc
+wf_gen	disagree	*	*	oracle_split	-	clang and gcc disagree on generated case
+
+# Driver diagnostic differences in wf_tokfuzz before #7187 step 2 unifies front ends (#6089).
+wf_tokfuzz	message-diff	*	*	known_gap	#6089	different refusal messages between buster-cc and buster-opt

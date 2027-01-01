@@ -110,6 +110,7 @@ struct CallsCfg
     bool keep_dir;
     bool quiet;
     uint32_t shrink; // the failures to shrink at most, the first ones
+    bool replay_shrink;
     CallsConfig config;
     bool has_config;
     bool has_cases;
@@ -2694,6 +2695,11 @@ static bool calls_replay(CallsCfg* cfg)
         char result[BUSTER_CALLS_RESULT] = "a compile, link, run or file that has to work failed";
         calls_print_case(cfg->config, &tape);
         ok = calls_judge(cfg, cfg->config, cfg->dir, BUSTER_CALLS_EVERY, &tape, 1u, verdict, cfg->search.output != NULL ? &obs : NULL);
+        if (ok && cfg->replay_shrink && !calls_right(verdict))
+        {
+            calls_shrink(cfg, cfg->dir, &tape, verdict);
+            ok = calls_judge(cfg, cfg->config, cfg->dir, BUSTER_CALLS_EVERY, &tape, 1u, verdict, cfg->search.output != NULL ? &obs : NULL);
+        }
         if (ok)
         {
             calls_result(cfg->config, verdict, result);
@@ -3093,6 +3099,11 @@ int main(int argc, char** argv)
                 cfg.shrink = 0u;
                 at += 1;
             }
+            else if (strcmp(argv[at], "--shrink") == 0)
+            {
+                cfg.replay_shrink = true;
+                at += 1;
+            }
             else
             {
                 ok = at + 1 < argc && calls_option(&cfg, argv[at], argv[at + 1]);
@@ -3106,6 +3117,7 @@ int main(int argc, char** argv)
         const bool aarch64 = active_config == CALLS_AARCH64;
         const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
         ok = ok && length > 0 && (!run || (cfg.has_config && cfg.has_cases));
+        ok = ok && (!cfg.replay_shrink || replay);
         ok = ok && (!replay || !cfg.has_config || cfg.config == token_config);
         ok = ok && (cfg.search.modes == NULL) == (cfg.search.profile == NULL);
         ok = ok && (!self_test || (!has_modes && !has_events && !has_seed));

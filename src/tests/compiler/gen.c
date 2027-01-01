@@ -107,6 +107,7 @@ struct GenCfg
     char dir[PATH_MAX - 512];
     bool keep_dir;
     uint32_t shrink; // the failures to shrink at most, the first ones
+    bool replay_shrink;
     bool quiet;
     GenMode mode;
     bool has_mode;
@@ -3211,6 +3212,11 @@ static bool gen_replay(const GenCfg* cfg)
     {
         gen_print_program(mode, &tape);
         ok = gen_judge(cfg, mode, cfg->dir, false, &tape, 1u, &verdict);
+        if (ok && cfg->replay_shrink && verdict.result != GEN_RIGHT && verdict.result != GEN_INVALID && verdict.result != GEN_DISAGREE)
+        {
+            (void)gen_shrink(cfg, mode, cfg->dir, &tape, verdict.result, verdict.reason);
+            ok = gen_judge(cfg, mode, cfg->dir, false, &tape, 1u, &verdict);
+        }
         if (ok)
         {
             gen_emit_events(cfg, mode, &tape, &verdict);
@@ -3675,6 +3681,11 @@ int main(int argc, char** argv)
                 cfg.shrink = 0u;
                 at += 1;
             }
+            else if (strcmp(argv[at], "--shrink") == 0)
+            {
+                cfg.replay_shrink = true;
+                at += 1;
+            }
             else
             {
                 ok = at + 1 < argc && gen_option(&cfg, argv[at], argv[at + 1]);
@@ -3686,8 +3697,9 @@ int main(int argc, char** argv)
         const bool level_ok = !cfg.has_level || has_modes;
         const bool seed_ok = cfg.search.seed == 0 || (run && cfg.known == NULL);
         const bool events_ok = cfg.search.events == NULL || (!self_test && cfg.known == NULL);
+        const bool shrink_ok = !cfg.replay_shrink || replay;
         const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
-        ok = ok && length > 0 && modes_ok && level_ok && seed_ok && events_ok && (!run || (cfg.has_mode && cfg.has_cases));
+        ok = ok && length > 0 && modes_ok && level_ok && seed_ok && events_ok && shrink_ok && (!run || (cfg.has_mode && cfg.has_cases));
         if (!ok)
         {
             fprintf(stderr, "usage: wf_gen run --mode init|expr|wide --cases A..B | replay TOKEN | self-test\n"
