@@ -55,6 +55,19 @@ inherit its portability layers, build system, or performance-acceptance machiner
   provide a layout map using greppable symbol names rather than line numbers.
   Comments explain *why* and non-obvious safety constraints, not obvious C.
 
+## Integer literals in new code
+
+- Prefer plain literals when the suffix makes no difference. For a
+  `uint32_t` counter, write `uint32_t i = 0;`, `i != 0` and `i += 1;`.
+  Don't add `u` just because the variable is unsigned.
+- For a mask, prefer `(uint32_t)1 << 31` to `1u << 31`, and write
+  `(uint64_t)1 << 63` for the high bit of a 64-bit mask. Cast **before**
+  shifting: the promoted left operand determines the shift width, not
+  the destination or a cast of the result.
+- Keep an explicit type when the expression depends on it. For example,
+  `~0u` and `~0` give different values when converted to `uint64_t` on
+  our hosts. Leave existing code alone; don't sweep it for suffixes.
+
 ## Base header and branch hints
 
 - `src/buster/base.h` is the shared internal base header, included as

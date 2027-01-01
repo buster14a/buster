@@ -183,9 +183,9 @@ or claim them. Wavefront issues go to #4961. Kept paths:
 
 ## Coding standards
 
-Write code in **C** unless the goal or action explicitly disallows C or requires
-another language. This applies to supporting tools, tests, and automation as
-well as compiler code.
+Use **C** for compiler, tools, tests and automation unless explicitly told
+otherwise. In new code, omit redundant `u` suffixes. Cast `1` to the mask
+width before shifting.
 
 Follow [the C coding style](docs/coding-style.md): 4-space Allman formatting,
 `snake_case` functions, `PascalCase` types, `BUSTER_` macros, one return per
