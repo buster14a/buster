@@ -2120,7 +2120,12 @@ static void wf_ke_cas(WfEmit* e, WfOptPhysMop m)
 static void wf_ke_divide(WfEmit* e, WfOptPhysMop m)
 {
     const bool is_signed = m.op == WF_MOP2_IDIV || m.op == WF_MOP2_IREM;
-    if (m.width < 4u)
+    uint8_t op = is_signed ? WF_MACH_IDIV : WF_MACH_DIV;
+    if (m.cc_scale == BUSTER_WF_B2_HIGH_PRODUCT)
+    {
+        op = is_signed ? WF_MACH_IMUL1 : WF_MACH_MUL;
+    }
+    else if (m.width < 4)
     {
         wf_ke_refuse(e, "a division narrower than 32 bits");
     }
@@ -2132,7 +2137,7 @@ static void wf_ke_divide(WfEmit* e, WfOptPhysMop m)
     {
         wf_ke_rr(e, WF_MACH_XOR_ZERO, 4u, BUSTER_WF_B2_GPR_RDX, BUSTER_WF_B2_GPR_RDX, BUSTER_WF_EMIT_NONE);
     }
-    wf_ke_rr(e, is_signed ? WF_MACH_IDIV : WF_MACH_DIV, m.width, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, m.src1_reg);
+    wf_ke_rr(e, op, m.width, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, m.src1_reg);
 }
 
 // Baseline rol/ror by immediate (C0/C1 /0 or /1 ib) or by %cl (D2/D3 /0 or /1), widths 1, 2, 4, 8.

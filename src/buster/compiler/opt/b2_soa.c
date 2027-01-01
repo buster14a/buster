@@ -6579,6 +6579,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
                             case WF_IR_OP_UREM:
                                 cur_m = wf_b2_soa_match_div(&work->arena, sf, ctx, cur_m, b, i, op, w);
                                 break;
+                            case WF_IR_OP_SMULH:
+                            case WF_IR_OP_UMULH:
+                                cur_m = wf_b2_soa_push_m(cur_m, op == WF_IR_OP_SMULH ? WF_MOP2_IREM : WF_MOP2_UREM, w, BUSTER_WF_B2_HIGH_PRODUCT, 0, i, vd,
+                                                         sf->op0[i], sf->op1[i], nval, 0, 0);
+                                break;
                             case WF_IR_OP_AGG_GET:
                             case WF_IR_OP_AGG_MAKE:
                             case WF_IR_OP_AGG_MAKE2:
@@ -7968,7 +7973,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_div(WfB2SoaEmitCtx* ec, uint32_t j, ui
     const bool pair = ec->ops[j].v_dst == ec->sf->val_count;
     const bool remainder = mop == WF_MOP2_IREM || mop == WF_MOP2_UREM;
     const uint8_t res_r = pair ? BUSTER_WF_B2_REG_NONE : remainder ? BUSTER_WF_B2_GPR_RDX : BUSTER_WF_B2_GPR_RAX;
-    WfOptPhysMop pm = { mop, mw, 0u, 0u, res_r, BUSTER_WF_B2_GPR_RAX, lr1, BUSTER_WF_B2_REG_NONE, 0, 0 };
+    WfOptPhysMop pm = { mop, mw, ec->ops[j].cc_scale, 0, res_r, BUSTER_WF_B2_GPR_RAX, lr1, BUSTER_WF_B2_REG_NONE, 0, 0 };
     wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(wf_b2_soa_op_at(ec, j), BUSTER_WF_B2_SLOT_NONE));
     if (ld != BUSTER_WF_B2_REG_NONE && ld != res_r)
     {

@@ -184,6 +184,7 @@ enum WfOptEncF
     X(MUL, WF_EA_W8, 0xF7, WF_ES_M_S1, 0, WF_EF_RM | WF_EF_4) \
     X(DIV, WF_EA_W8, 0xF7, WF_ES_M_S1, 0, WF_EF_RM | WF_EF_6) \
     X(IDIV, WF_EA_W8, 0xF7, WF_ES_M_S1, 0, WF_EF_RM | WF_EF_7) \
+    X(IMUL1, WF_EA_W8, 0xF7, WF_ES_M_S1, 0, WF_EF_RM | WF_EF_5) \
     X(CQO, WF_EA_W8, 0x99, 0, WF_ED_NOMEM, 0) \
     X(SETCC, WF_EA_0F | WF_EA_CC, 0x90, WF_ES_M_D, WF_ED_NOMEM, WF_EF_RM | WF_EF_BRM) \
     X(CMOV, WF_EA_0F | WF_EA_W8 | WF_EA_CC, 0x40, WF_ES_R_D | WF_ES_M_S1, WF_ED_TIED, WF_EF_RM) \
@@ -406,7 +407,8 @@ static const uint8_t wf_enc_delta[128] __attribute__((aligned(64))) = {
     X(WF_MACH_PCLMULQDQ, PCLMULQDQ, WF_ER_NONE) \
     X(WF_MACH_TZCNT, TZCNT, WF_ER_WIDE) \
     X(WF_MACH_LZCNT, LZCNT, WF_ER_WIDE) \
-    X(WF_MACH_POPCNT, POPCNT, WF_ER_WIDE)
+    X(WF_MACH_POPCNT, POPCNT, WF_ER_WIDE) \
+    X(WF_MACH_IMUL1, IMUL1, WF_ER_WIDE)
 
 static const uint8_t wf_enc_op_form[192] __attribute__((aligned(64))) = {
 #define BUSTER_WF_ENC_OP(op, form, rule) [op] = (uint8_t)(0x80 | WF_FORM_##form),

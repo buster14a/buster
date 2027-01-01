@@ -509,6 +509,9 @@ static EncText enc_print(const WfOptPhysMop* m, uint32_t chunk, bool evex)
         case WF_MACH_MUL:
             t = enc_fmt("mul%c %s", enc_suffix(w48), enc_rm(m, m->src1_reg, m->idx_reg, w48).s);
             break;
+        case WF_MACH_IMUL1:
+            t = enc_fmt("imul%c %s", enc_suffix(w48), enc_rm(m, m->src1_reg, m->idx_reg, w48).s);
+            break;
         case WF_MACH_DIV:
             t = enc_fmt("div%c %s", enc_suffix(w48), enc_rm(m, m->src1_reg, m->idx_reg, w48).s);
             break;
@@ -1392,6 +1395,8 @@ static const EncRule enc_rules[] = {
     { WF_MACH_MUL, WF_SHAPE_S1, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },
     { WF_MACH_DIV, WF_SHAPE_S1, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },
     { WF_MACH_IDIV, WF_SHAPE_S1, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },
+    { WF_MACH_IMUL1, WF_SHAPE_S1, WF_EK_G, BUSTER_WF_EW48, 0, WF_EM_NONE, false },
+    { WF_MACH_IMUL1, WF_SHAPE_M1, WF_EK_G, BUSTER_WF_EW48, 0, WF_EM_NONE, false },
     { WF_MACH_MUL, WF_SHAPE_M1, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },
     { WF_MACH_DIV, WF_SHAPE_M1, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },
     { WF_MACH_IDIV, WF_SHAPE_M1, WF_EK_G, BUSTER_WF_EW48, 0u, WF_EM_NONE, false },

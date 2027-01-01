@@ -177,6 +177,7 @@ module b2          src/buster/compiler/opt/b2.h src/buster/compiler/opt/b2_order
 module enc         src/buster/compiler/opt/x86_64/enc.h src/buster/compiler/opt/x86_64/enc.c
 module emit        src/buster/compiler/opt/x86_64/emit.h src/buster/compiler/opt/x86_64/emit.c
 module period      src/buster/compiler/opt/period.c
+module divide      src/buster/compiler/opt/divide.c
 module codegen     src/buster/compiler/opt/codegen.c
 module opt
 

@@ -27,6 +27,7 @@
 #include <buster/compiler/opt/b2_verify.c>
 #include <buster/compiler/opt/period.c>
 #include <buster/compiler/opt/gang.c>
+#include <buster/compiler/opt/divide.c>
 
 #define BUSTER_WF_OPT_CG_OPS (UINT32_C(1) << 20)
 
@@ -971,6 +972,15 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     {
         saved = wf_period_try(&cg->mod.arena, &cg->mod.funcs[built], eng, fn);
         if (saved != NULL && verify)
+        {
+            wf_opt_codegen_verify_ir(cg, eng, fn, built);
+        }
+    }
+    if (cg->why == NULL && !eng->failed)
+    {
+        WfOptFunc* const divided = wf_divide_try(&cg->mod.arena, &cg->mod.funcs[built]);
+        saved = saved == NULL ? divided : saved;
+        if (divided != NULL && verify)
         {
             wf_opt_codegen_verify_ir(cg, eng, fn, built);
         }

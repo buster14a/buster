@@ -762,14 +762,26 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 break;
             case WF_MOP2_IDIV:
             case WF_MOP2_IREM:
-                (void)wf_fin_put(f, w32 == 8u ? WF_ENC_CQO : WF_ENC_CDQ, 0u, BUSTER_WF_CORPUS_REG_NONE, BUSTER_WF_CORPUS_REG_NONE);
-                (void)wf_fin_put(f, WF_ENC_IDIV, w32, BUSTER_WF_CORPUS_REG_NONE, s1);
-                break;
             case WF_MOP2_UDIV:
             case WF_MOP2_UREM:
-                (void)wf_fin_put(f, WF_ENC_XOR, 4u, BUSTER_WF_B2_GPR_RDX, BUSTER_WF_B2_GPR_RDX);
-                (void)wf_fin_put(f, WF_ENC_DIV, w32, BUSTER_WF_CORPUS_REG_NONE, s1);
+            {
+                const bool is_signed = pm->op == WF_MOP2_IDIV || pm->op == WF_MOP2_IREM;
+                if (pm->cc_scale == BUSTER_WF_B2_HIGH_PRODUCT)
+                {
+                    (void)wf_fin_put(f, is_signed ? WF_ENC_IMUL1 : WF_ENC_MUL1, w32, BUSTER_WF_CORPUS_REG_NONE, s1);
+                }
+                else if (is_signed)
+                {
+                    (void)wf_fin_put(f, w32 == 8 ? WF_ENC_CQO : WF_ENC_CDQ, 0, BUSTER_WF_CORPUS_REG_NONE, BUSTER_WF_CORPUS_REG_NONE);
+                    (void)wf_fin_put(f, WF_ENC_IDIV, w32, BUSTER_WF_CORPUS_REG_NONE, s1);
+                }
+                else
+                {
+                    (void)wf_fin_put(f, WF_ENC_XOR, 4, BUSTER_WF_B2_GPR_RDX, BUSTER_WF_B2_GPR_RDX);
+                    (void)wf_fin_put(f, WF_ENC_DIV, w32, BUSTER_WF_CORPUS_REG_NONE, s1);
+                }
                 break;
+            }
             case WF_MOP2_SETCC:
                 wf_fin_put(f, WF_ENC_SETCC, 1u, BUSTER_WF_CORPUS_REG_NONE, dst)->cc_scale = wf_fin_cc(src_width);
                 break;

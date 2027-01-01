@@ -882,6 +882,8 @@ static const WfB2vForm wf_b2v_direct[WF_IR_OP_COUNT] = {
     [WF_IR_OP_UDIV] = { WF_MOP2_UDIV, 2u, 0u, 0u },
     [WF_IR_OP_SREM] = { WF_MOP2_IREM, 2u, 0u, 0u },
     [WF_IR_OP_UREM] = { WF_MOP2_UREM, 2u, 0u, 0u },
+    [WF_IR_OP_SMULH] = { WF_MOP2_IREM, 2, 0, 0 },
+    [WF_IR_OP_UMULH] = { WF_MOP2_UREM, 2, 0, 0 },
     [WF_IR_OP_SHL] = { WF_MOP2_SHLX, 2u, 0u, 0u },
     [WF_IR_OP_LSHR] = { WF_MOP2_SHRX, 2u, 0u, 0u },
     [WF_IR_OP_ASHR] = { WF_MOP2_SARX, 2u, 0u, 0u },
@@ -2851,7 +2853,9 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     const uint8_t from = f.operands > 0u ? wf_b2v_val_ty(c, ins->op0) : (uint8_t)WF_IR_TY_VOID;
     const uint32_t vec = ins->op >= WF_IR_OP_VEC_UN && ins->op <= WF_IR_OP_VEC_TER ? wf_ir_vec_what(want.aux) : (uint32_t)WF_VEC_COUNT;
     const bool by_mask = ins->op == WF_IR_OP_VEC_BIN && wf_ir_type_is_mask(wf_b2v_val_ty(c, ins->op1)); // mask logic, compress and expand
-    want.cc_scale = f.takes_from != 0u || by_mask || vec == WF_VEC_JOIN ? wf_b2_type_width(from) : 0u;
+    want.cc_scale = f.takes_from != 0 || by_mask || vec == WF_VEC_JOIN            ? wf_b2_type_width(from)
+                    : ins->op == WF_IR_OP_SMULH || ins->op == WF_IR_OP_UMULH ? BUSTER_WF_B2_HIGH_PRODUCT
+                                                                                 : 0;
     // A result that is written over an operand: vfmadd213 over a, or b in its place, 231 over c; vpermt2 over the first table, vpermi2 over the index.
     const uint32_t first = wf_ir_vec_imm(m->aux);
     const bool fused = vec >= WF_VEC_MADDF32 && vec <= WF_VEC_NMSUBF64;
