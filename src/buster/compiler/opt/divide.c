@@ -5,7 +5,7 @@
 // constant counts as well.
 //
 // Let 2^t / d < m and e = m d - 2^t. For 0 <= x < 2^n, floor(x m / 2^t) is floor(x / d) if e (2^n - 1) < 2^t, since the
-// product is then less than 1/d above x / d. For -2^n <= x < 0 and e 2^n < 2^t it is one less than the quotient that C
+// product is then less than 1/d above x / d. For -2^n <= x < 0 and e 2^n <= 2^t it is one less than the quotient that C
 // rounds towards zero, and adding x's sign bit makes up for it. wf_divide_by looks for the smallest t that has this.
 //   - A product that fits in 64 bits is one imul. Each 32-bit division has one, but for some unsigned ones of all 32 bits.
 //   - Otherwise it's the upper half of a 64 by 64 bit product, and t is at least 64.
@@ -68,7 +68,7 @@ static WfDivideBy wf_divide_by(uint64_t d, uint32_t bits, bool sign, uint32_t le
         const __uint128_t m = power / d + 1u;
         by.t = t;
         by.m = (uint64_t)m;
-        if ((m * d - power) * most < power)
+        if ((m * d - power) * most < power + (sign ? 1u : 0u))
         {
             by.carries = (m >> 64) != 0u;
             break;

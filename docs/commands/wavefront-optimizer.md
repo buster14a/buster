@@ -430,6 +430,7 @@ never in a second one here.
 **B1 folds constants** as it emits (`wf_b1_fold`): integer operations and conversions of up to 64 bits on constants, and
 operations that a constant leaves without effect. A multiplication by a power of two is a shift, which an address can hold. A
 division by zero, one that overflows, and a shift past the width stay as they are, since they may never run.
+Other divisions by constants go just before B2 ([how](../../src/buster/compiler/opt/divide.c)).
 
 **K-Emit** (`compiler/opt/x86_64/emit.c`) turns B2's allocated operations into the encoder's, one instruction each:
 
@@ -521,8 +522,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
 - musl's 1,336 units, and its run set against clang's build. 83 of their functions take `-O0`'s code, most of them
   for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `samples/compiler/opt/exec/verified.c`: valid functions that a verifier once rejected.
-- `samples/compiler/opt/exec/divmod.c` (#7153) checks both results against clang and counts divides in either order.
-  One block can share a divide through two `RESULT`s. A reloaded divisor has a new value ID.
+- `samples/compiler/opt/exec/divmod.c` (#7153) and, for constants, `divide.c` (#7019) check results against clang and count
+  divides.
 - `samples/compiler/opt/exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and
   `-v4`, and
   `__builtin_memset`, `__builtin_memcpy` and `__builtin_memmove` with sizes that aren't constant. A part whose

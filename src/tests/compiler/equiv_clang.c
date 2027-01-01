@@ -974,7 +974,14 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
         const char* const at = (divide != NULL ? divide : rest) + 6;
         const bool exact = strncmp(at, "exact ", 6u) == 0;
         const char* const type = at + (exact ? 6 : 0);
-        const char* const comma = (const char*)memchr(type, ',', (size_t)(end - type));
+        // The dividend can be an expression with commas of its own, such as the distance of two symbols.
+        const char* comma = type;
+        for (uint32_t depth = 0u; comma < end && (*comma != ',' || depth != 0u); comma += 1)
+        {
+            depth += *comma == '(' ? 1u : 0u;
+            depth -= *comma == ')' && depth != 0u ? 1u : 0u;
+        }
+        comma = comma < end ? comma : NULL;
         const uint64_t bits = type[0] == 'i' ? strtoull(type + 1, NULL, 10) : 128u;
         EqIrDivision d = { .exact = exact };
         d.by = comma != NULL && comma[2] >= '1' && comma[2] <= '9' ? strtoull(comma + 2, NULL, 10) : 0u;
