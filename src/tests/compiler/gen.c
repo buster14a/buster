@@ -2167,6 +2167,7 @@ struct GenUnit
     uint64_t* expect[BUSTER_GEN_UNIT];
     uint32_t expect_count[BUSTER_GEN_UNIT];
     GenVerdict* verdicts;
+    bool all_refused;
 };
 
 // The program around the cases. It prints each one's number, size and bytes. A pointer becomes what it points to: 0x1000 and the
@@ -2464,7 +2465,35 @@ static bool gen_test_object(GenUnit* u)
             free(text);
         }
     }
-    return gen_compile(u, 0u, u->count, object, log) == 0;
+    uint32_t kept = 0;
+    uint32_t refused = 0;
+    bool exec_failed = false;
+    for (uint32_t i = 0; i < u->count; i += 1)
+    {
+        if (u->in_test[i])
+        {
+            kept += 1;
+        }
+        else if (u->verdicts[i].result == GEN_REFUSED || u->verdicts[i].result == GEN_CRASH)
+        {
+            refused += 1;
+            if (strstr(u->verdicts[i].reason, "status 127:") != NULL || strstr(u->verdicts[i].reason, "status -1:") != NULL)
+            {
+                exec_failed = true;
+            }
+        }
+    }
+    bool ok = false;
+    if (kept == 0 && refused > 0 && !exec_failed)
+    {
+        u->all_refused = true;
+        ok = true;
+    }
+    else
+    {
+        ok = gen_compile(u, 0u, u->count, object, log) == 0;
+    }
+    return ok;
 }
 
 // Links NAME.o with the program around it and runs it, the stack filled with FILL.
@@ -2644,9 +2673,13 @@ static bool gen_judge(const GenCfg* cfg, GenMode mode, const char* dir, bool qui
     if (ok)
     {
         memcpy(u->in_test, u->in_reference, sizeof(u->in_test));
-        ok = gen_test_object(u) && gen_answers(u, "test", "195", &answers[2]);
-        ok = ok && (expected ? gen_expected(u, &answers[0]) : gen_answers(u, "clang", "165", &answers[0]));
-        ok = ok && (expected ? gen_expected(u, &answers[1]) : gen_answers(u, quick ? "clang" : "gcc", "90", &answers[1]));
+        ok = gen_test_object(u);
+        if (ok && !u->all_refused)
+        {
+            ok = gen_answers(u, "test", "195", &answers[2]);
+            ok = ok && (expected ? gen_expected(u, &answers[0]) : gen_answers(u, "clang", "165", &answers[0]));
+            ok = ok && (expected ? gen_expected(u, &answers[1]) : gen_answers(u, quick ? "clang" : "gcc", "90", &answers[1]));
+        }
     }
     if (ok && (answers[0].status != 0 || answers[1].status != 0))
     {
