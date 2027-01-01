@@ -7,6 +7,8 @@
 #include <buster/compiler/opt/ir_text.c>
 #include <buster/compiler/opt/interp.c>
 #include <buster/compiler/opt/promote.c>
+#include <buster/compiler/opt/choose.c>
+#include <buster/compiler/opt/hoist.c>
 
 static WfEngine ir_t_eng;
 static WfOptCtx ir_t_opt;
@@ -4769,6 +4771,196 @@ static bool test_arena_dirty_top_and_reuse(void)
     return ok;
 }
 
+// What B1 writes for a loop that has work for each pass in front of B2: a value and a load that are the same in each turn, a load that is there twice, and a branch that becomes a
+// conditional move. The second call has no turn and no pointer to what the first load reads.
+static const char wf_test_passes_ir[] =
+    "fn @work(ptr, ptr, i64, i64) -> i64 [leaf, loop_count=1] {\n"
+    "homes [i64, i64]\n"
+    "bb0:\n"
+    "  %0:ptr = param 0\n"
+    "  %1:ptr = param 1\n"
+    "  %2:i64 = param 2\n"
+    "  %3:i64 = param 3\n"
+    "  %4:i64 = iconst 0x0000000000000000\n"
+    "  %5:i64 = iconst 0x0000000000000000\n"
+    "  %6:i32 = iconst 0x0000000000000000\n"
+    "  home_write %h0 = %4\n"
+    "  home_write %h1 = %5\n"
+    "  br bb1#0\n"
+    "bb1:\n"
+    "  %8:i1 = icmp slt %h1, %2\n"
+    "  cond_br %8, bb2#0, bb6#0\n"
+    "bb2:\n"
+    "  %10:i64 = iconst 0x0000000000000007\n"
+    "  %11:i64 = mul %3, %10\n"
+    "  %12:i32 = load %1 align 4 alias 0\n"
+    "  %13:i64 = sext %12\n"
+    "  %14:i64 = add %11, %13\n"
+    "  %15:i64 = add %h0, %14\n"
+    "  %16:i64 = iconst 0x0000000000000004\n"
+    "  %17:i64 = iconst 0x0000000000000002\n"
+    "  %18:i64 = shl %h1, %17\n"
+    "  %19:ptr = ptradd %0, %18\n"
+    "  %20:i32 = load %19 align 4 alias 0\n"
+    "  %21:i32 = iconst 0x0000000000000003\n"
+    "  %22:i1 = icmp sgt %20, %21\n"
+    "  home_write %h0 = %15\n"
+    "  cond_br %22, bb3#0, bb4#0\n"
+    "bb3:\n"
+    "  %24:i64 = iconst 0x0000000000000004\n"
+    "  %25:i64 = iconst 0x0000000000000002\n"
+    "  %26:i64 = shl %h1, %25\n"
+    "  %27:ptr = ptradd %0, %26\n"
+    "  %28:i32 = load %27 align 4 alias 0\n"
+    "  %29:i64 = sext %28\n"
+    "  %30:i64 = xor %h0, %29\n"
+    "  home_write %h0 = %30\n"
+    "  br bb4#1\n"
+    "bb4:\n"
+    "  br bb5#0\n"
+    "bb5:\n"
+    "  %33:i64 = iconst 0x0000000000000001\n"
+    "  %34:i64 = add %h1, %33\n"
+    "  home_write %h1 = %34\n"
+    "  br bb1#1\n"
+    "bb6:\n"
+    "  ret %h0\n"
+    "}\n"
+    "fn @go() -> i64 [acyclic, loop_count=0] {\n"
+    "bb0:\n"
+    "  %0:ptr = alloca size 16 align 4\n"
+    "  %1:i64 = iconst 4\n"
+    "  %2:i64 = iconst 8\n"
+    "  %3:i64 = iconst 12\n"
+    "  %4:ptr = ptradd %0, %1\n"
+    "  %5:ptr = ptradd %0, %2\n"
+    "  %6:ptr = ptradd %0, %3\n"
+    "  %7:i32 = iconst 1\n"
+    "  %8:i32 = iconst 5\n"
+    "  %9:i32 = iconst 2\n"
+    "  %10:i32 = iconst 9\n"
+    "  store %0, %7 align 4 alias 0\n"
+    "  store %4, %8 align 4 alias 0\n"
+    "  store %5, %9 align 4 alias 0\n"
+    "  store %6, %10 align 4 alias 0\n"
+    "  %15:ptr = alloca size 4 align 4\n"
+    "  %16:i32 = iconst 3\n"
+    "  store %15, %16 align 4 alias 0\n"
+    "  %18:i64 = iconst 4\n"
+    "  %19:i64 = iconst 11\n"
+    "  %20:i64 = call @work(%0, %15, %18, %19)\n"
+    "  %21:i64 = iconst 0\n"
+    "  %22:ptr = inttoptr %21\n"
+    "  %23:i64 = iconst 0\n"
+    "  %24:i64 = iconst 5\n"
+    "  %25:i64 = call @work(%0, %22, %23, %24)\n"
+    "  %26:i64 = add %20, %25\n"
+    "  ret %26\n"
+    "}\n";
+
+// The bytes of FN's rows, blocks and edges, one behind the other, in TO, which has ROOM for them. Returns how many there are.
+static size_t wf_test_passes_bytes(const WfOptFunc* fn, uint8_t* to, size_t room)
+{
+    const void* const from[] = { fn->insts, fn->aux, fn->blocks, fn->preds, fn->succs, fn->home_writes, fn->home_tys };
+    const size_t sizes[] = { fn->inst_count * sizeof(*fn->insts), fn->inst_count * sizeof(*fn->aux), fn->block_count * sizeof(*fn->blocks), fn->pred_count * sizeof(*fn->preds),
+                             fn->succ_count * sizeof(*fn->succs), fn->home_write_count * sizeof(*fn->home_writes), fn->home_count * sizeof(*fn->home_tys) };
+    size_t at = 0;
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i += 1)
+    {
+        if (at + sizes[i] <= room)
+        {
+            memcpy(to + at, from[i], sizes[i]);
+        }
+        at += sizes[i];
+    }
+    return at;
+}
+
+// The passes in front of B2 with an arena that ends after ROOM bytes more: what they leave is valid and computes the same, and the rows that they began with, which the inliner
+// may still need, are as they were. DONE gets how many of the passes changed something.
+static bool wf_test_passes_with(size_t room, uint32_t* done)
+{
+    static uint8_t before[1 << 14];
+    static uint8_t after[1 << 14];
+    WfOptModule mod;
+    WfOptIrArena scratch;
+    char why[256] = "";
+    *done = 0;
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20);
+    if (ok)
+    {
+        ok = wf_opt_parse_ir(wf_test_passes_ir, strlen(wf_test_passes_ir), &mod, why, sizeof(why)) && wf_opt_verify_module(&scratch, &mod).ok;
+        if (ok)
+        {
+            const WfOptFunc first = mod.funcs[0];
+            const size_t size = wf_test_passes_bytes(&first, before, sizeof(before));
+            const size_t cap = mod.arena.cap;
+            WfOptFunc* saved = NULL;
+            bool shared = true;
+            WfValues rows;
+            mod.arena.cap = mod.arena.used + room < cap ? mod.arena.used + room : cap;
+            const uint32_t asks = wf_values_begin(&mod.arena, &rows, &mod.funcs[0]);
+            for (uint32_t pass = 0; pass < 3 && rows.calls != NULL; pass += 1)
+            {
+                const bool changed = pass == 0   ? wf_values_run(&mod.arena, &rows, asks, &saved, &shared)
+                                     : pass == 1 ? wf_choose_run(&mod.arena, &rows, &saved, &shared)
+                                                 : wf_hoist_run(&mod.arena, &rows, &saved);
+                *done += changed ? 1 : 0;
+            }
+            mod.arena.cap = cap;
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            const WfOptVerifyResult v = wf_opt_verify_module(&scratch, &mod);
+            (void)wf_opt_interp_run(&mod, "go", NULL, 0, UINT64_C(100000), &r);
+            // ((((0 + 80) + 80) ^ 5) + 80 + 80) ^ 9
+            ok = v.ok && r.ok && r.ret_u64 == 332;
+            if (!ok)
+            {
+                fprintf(stderr, "  with %zu bytes: verified %d (%s), ran %d, result %llu\n", room, v.ok ? 1 : 0, v.msg, r.ok ? 1 : 0, (unsigned long long)r.ret_u64);
+            }
+            wf_opt_interp_result_destroy(&r);
+            const WfOptFunc* const old = saved != NULL ? saved : &mod.funcs[0];
+            const bool kept = wf_test_passes_bytes(old, after, sizeof(after)) == size && size <= sizeof(before) && memcmp(before, after, size) == 0 && (saved != NULL || *done == 0);
+            if (!kept)
+            {
+                fprintf(stderr, "  with %zu bytes: the rows before the passes have changed\n", room);
+            }
+            ok = ok && kept;
+        }
+        else
+        {
+            fprintf(stderr, "  parse failed: %s\n", why);
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+static bool test_passes_without_room(void)
+{
+    uint32_t most = 0;
+    uint32_t seen = 0; // a bit for each number of passes that changed something
+    bool ok = wf_test_passes_with((size_t)1 << 20, &most) && most == 3;
+    size_t room = 0;
+    // To where all three have what they need, and one step at a time of what the arena gives out.
+    for (uint32_t done = 0; ok && done < 3 && room < (size_t)1 << 18; room += 64)
+    {
+        ok = wf_test_passes_with(room, &done);
+        seen |= (uint32_t)1 << done;
+    }
+    ok = ok && (seen & 1) != 0 && (seen & 8) != 0;
+    if (ok)
+    {
+        printf("  [passes] values, choices and loops in an arena that ends after each 64 bytes up to %zu: the function is valid, computes the same, and its first rows are kept (#7223) PASS\n", room);
+    }
+    else
+    {
+        fprintf(stderr, "  FAIL: test_passes_without_room (%u passes change something with room, seen %x)\n", most, seen);
+    }
+    return ok;
+}
+
 // The two tables of the text's reader (#6125). A name is one symbol wherever the text has it, before its definition too, and also where another
 // name begins with it. A value's number belongs to one function. Both tables start anew with each text, also behind one that is refused in
 // the middle of a function.
@@ -8030,11 +8222,12 @@ static bool wf_opt_ir_test_run(void)
     ok = test_promote_pass() && ok;
     ok = test_c_op_family_opt1_integration() && ok;
     ok = test_arena_dirty_top_and_reuse() && ok;
+    ok = test_passes_without_room() && ok;
     ok = test_table_growth() && ok;
     ok = test_opcode_traits_against_interp() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 27 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 28 TEST GROUPS PASS ===\n");
     }
     else
     {

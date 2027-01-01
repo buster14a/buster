@@ -3042,58 +3042,79 @@ static BUSTER_WF_OPT_B1_COLD_OZ uint32_t wf_b1_emit_iconst128_pair_cold(WfB1FnCt
 BUSTER_WF_OPT_B1_COLD_OZ static uint32_t wf_b1_divide(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint16_t flags, uint32_t x, uint32_t v);
 BUSTER_WF_OPT_B1_COLD_OZ static uint32_t wf_b1_remainder_bits(WfB1FnCtx* fc, uint32_t rem);
 
-// Where each byte of a value comes from: byte N of row OF is N + 1, and zeros are 0.
-typedef struct WfB1Bytes WfB1Bytes;
-struct WfB1Bytes
+#define BUSTER_WF_B1_SWAP_PARTS 16 // values that wait
+#define BUSTER_WF_B1_SWAP_STEPS 64 // rows that are looked at
+
+// A value whose byte N goes to byte N + SHIFT of the whole, if that is one of INTO.
+typedef struct WfB1Part WfB1Part;
+struct WfB1Part
 {
-    uint64_t from; // a byte for each, the lowest first
-    uint32_t of;   // WF_VAL_NONE until one is known
-    bool ok;
+    uint32_t v;
+    int32_t shift;
+    uint32_t into; // a bit for each byte
 };
 
-// Follows value V of COUNT bytes through shifts by whole bytes, masks of whole bytes and OR, at most DEEP rows down.
-BUSTER_WF_OPT_B1_COLD_OZ
-static WfB1Bytes wf_b1_bytes(const WfOptSsaBuilder* ssa, uint32_t v, uint32_t count, uint32_t deep)
-{
-    const uint64_t all = _bzhi_u64(UINT64_C(0x0807060504030201), 8 * count);
-    const WfOptInst in = v < ssa->draft_count ? ssa->draft_inst[v] : (WfOptInst){ .op = WF_IR_OP_INVALID };
-    WfB1Bytes out = { all, v, true };
-    uint64_t by = 0;
-    const bool constant = (in.op == WF_IR_OP_AND || in.op == WF_IR_OP_SHL || in.op == WF_IR_OP_LSHR) && wf_b1_const_int(ssa, in.op1, &by);
-    if (deep != 0 && in.op == WF_IR_OP_OR)
-    {
-        const WfB1Bytes x = wf_b1_bytes(ssa, in.op0, count, deep - 1);
-        const WfB1Bytes y = wf_b1_bytes(ssa, in.op1, count, deep - 1);
-        // No byte may come from both sides.
-        const __m128i both = _mm_min_epu8(_mm_cvtsi64_si128((long long)x.from), _mm_cvtsi64_si128((long long)y.from));
-        out = (WfB1Bytes){ x.from | y.from, x.of, x.ok && y.ok && x.of == y.of && _mm_cvtsi128_si64(both) == 0 };
-    }
-    else if (deep != 0 && constant && in.op == WF_IR_OP_AND)
-    {
-        const __m128i mask = _mm_cvtsi64_si128((long long)_bzhi_u64(by, 8 * count));
-        const __m128i whole = _mm_or_si128(_mm_cmpeq_epi8(mask, _mm_setzero_si128()), _mm_cmpeq_epi8(mask, _mm_set1_epi8(-1)));
-        out = wf_b1_bytes(ssa, in.op0, count, deep - 1);
-        out.from &= (uint64_t)_mm_cvtsi128_si64(mask);
-        out.ok = out.ok && _mm_movemask_epi8(whole) == 0xFFFF;
-    }
-    else if (deep != 0 && constant && by % 8 == 0 && by < 8 * count)
-    {
-        out = wf_b1_bytes(ssa, in.op0, count, deep - 1);
-        out.from = in.op == WF_IR_OP_SHL ? _bzhi_u64(out.from << by, 8 * count) : out.from >> by;
-    }
-    return out;
-}
-
-// The value whose bytes, in the other order, X | Y of type TY is, or WF_VAL_NONE (#7032).
+// The value whose bytes, in the other order, X | Y of type TY is, or WF_VAL_NONE (#7032). Shifts by whole bytes, masks of whole bytes and OR are followed down to one value, and no
+// byte of the whole may get two of its bytes.
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_swaps(const WfOptSsaBuilder* ssa, uint8_t ty, uint32_t x, uint32_t y)
 {
     const uint32_t count = wf_ir_type_bits(ty) / 8;
-    const WfB1Bytes a = wf_b1_bytes(ssa, x, count, 8);
-    const WfB1Bytes b = a.ok ? wf_b1_bytes(ssa, y, count, 8) : a;
-    const uint64_t other = __builtin_bswap64(UINT64_C(0x0807060504030201)) >> (64 - 8 * count);
-    const uint64_t order = count == 4 ? UINT64_C(0x01020304) : other;
-    return a.ok && b.ok && a.of == b.of && (a.from & b.from) == 0 && (a.from | b.from) == order ? a.of : BUSTER_WF_IR_VAL_NONE;
+    const uint32_t all = _bzhi_u32(UINT32_MAX, count);
+    WfB1Part todo[BUSTER_WF_B1_SWAP_PARTS];
+    uint32_t left = 2;
+    uint32_t done = 0; // the bytes of the whole that are known
+    uint32_t of = BUSTER_WF_IR_VAL_NONE;
+    bool ok = true;
+    todo[0] = (WfB1Part){ x, 0, all };
+    todo[1] = (WfB1Part){ y, 0, all };
+    for (uint32_t step = 0; step < BUSTER_WF_B1_SWAP_STEPS && left != 0 && ok; step += 1)
+    {
+        left -= 1;
+        const WfB1Part part = todo[left];
+        const WfOptInst in = part.v < ssa->draft_count ? ssa->draft_inst[part.v] : (WfOptInst){ .op = WF_IR_OP_INVALID };
+        uint64_t by = 0;
+        const bool constant = (in.op == WF_IR_OP_AND || in.op == WF_IR_OP_SHL || in.op == WF_IR_OP_LSHR) && wf_b1_const_int(ssa, in.op1, &by);
+        const bool shifts = constant && in.op != WF_IR_OP_AND && by % 8 == 0 && by < 8 * count;
+        // Which bytes of V its operand has: those that the mask keeps, or that aren't shifted in. Then to their places in the whole.
+        uint32_t keeps = all;
+        int32_t shift = part.shift;
+        if (shifts)
+        {
+            const uint32_t n = (uint32_t)by / 8;
+            keeps = in.op == WF_IR_OP_SHL ? all & (all << n) : all >> n;
+            shift += in.op == WF_IR_OP_SHL ? (int32_t)n : -(int32_t)n;
+        }
+        else if (constant && in.op == WF_IR_OP_AND)
+        {
+            const __m128i mask = _mm_cvtsi64_si128((long long)by);
+            keeps = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(mask, _mm_set1_epi8(-1))) & all;
+            const uint32_t drops = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(mask, _mm_setzero_si128())) & all;
+            ok = (keeps | drops) == all;
+        }
+        const uint32_t into = part.into & (part.shift >= 0 ? keeps << part.shift : keeps >> -part.shift);
+        if (in.op == WF_IR_OP_OR)
+        {
+            ok = left + 2 <= BUSTER_WF_B1_SWAP_PARTS;
+            todo[left] = (WfB1Part){ in.op0, part.shift, part.into };
+            todo[ok ? left + 1 : left] = (WfB1Part){ in.op1, part.shift, part.into };
+            left += 2;
+        }
+        else if (shifts || (constant && in.op == WF_IR_OP_AND))
+        {
+            todo[left] = (WfB1Part){ in.op0, shift, into };
+            left += 1;
+        }
+        else
+        {
+            // Byte N of a swap is the value's byte COUNT - 1 - N, so one shift is right for no more than one byte.
+            const int32_t at = ((int32_t)count - 1 + part.shift) / 2;
+            ok = (of == BUSTER_WF_IR_VAL_NONE || of == part.v) && ((int32_t)count - 1 + part.shift) % 2 == 0 && at >= 0 && at < (int32_t)count && into == (uint32_t)1 << at && (done & into) == 0;
+            of = part.v;
+            done |= into;
+        }
+    }
+    return ok && left == 0 && done == all ? of : BUSTER_WF_IR_VAL_NONE;
 }
 
 // Whether X | Y may be the last of a swap: one side is such a sum already.
@@ -3108,21 +3129,45 @@ static inline bool wf_b1_divides(uint8_t op)
     return (uint8_t)(op - WF_IR_OP_SDIV) <= WF_IR_OP_UREM - WF_IR_OP_SDIV;
 }
 
+// What folds of OP, which may come to another operation with another OP1, or WF_VAL_NONE.
+static inline uint32_t wf_b1_fold_op2(WfB1FnCtx* fc, uint8_t* op, uint8_t ty, uint32_t op0, uint32_t* op1)
+{
+    uint32_t id = BUSTER_WF_IR_VAL_NONE;
+    if (ty == WF_IR_TY_I128 && *op != WF_IR_OP_I128_MAKE)
+    {
+        id = wf_b1_fold_i128_cold(fc, *op, ty, op0, *op1);
+    }
+    else if (wf_b1_op2_might_fold(fc->ssa, *op, ty, op0, *op1))
+    {
+        id = wf_b1_fold(fc, op, ty, op0, op1, 0);
+    }
+    return id;
+}
+
+// An operation that a division is made of, or a test of its remainder. wf_b1_emit_op2 would ask whether it is a division again, and the engine has no recursion.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_emit_part(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint32_t op0, uint32_t op1)
+{
+    uint32_t id = BUSTER_WF_IR_VAL_NONE;
+    if (wf_b1_ok(fc))
+    {
+        id = wf_b1_fold_op2(fc, &op, ty, op0, &op1);
+        if (id == BUSTER_WF_IR_VAL_NONE)
+        {
+            id = wf_b1_emit_checked(fc, op, ty, 0, op0, op1, BUSTER_WF_IR_VAL_NONE, 0, 0, 0);
+        }
+    }
+    return id;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_emit_op2_slow_cold(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint32_t op0, uint32_t op1)
 {
     uint32_t id = BUSTER_WF_IR_VAL_NONE;
     if (wf_b1_ok(fc))
     {
-        WfOptSsaBuilder* const ssa = fc->ssa;
-        if (ty == WF_IR_TY_I128 && op != WF_IR_OP_I128_MAKE)
-        {
-            id = wf_b1_fold_i128_cold(fc, op, ty, op0, op1);
-        }
-        else if (wf_b1_op2_might_fold(ssa, op, ty, op0, op1))
-        {
-            id = wf_b1_fold(fc, &op, ty, op0, &op1, 0u);
-        }
+        const WfOptSsaBuilder* const ssa = fc->ssa;
+        id = wf_b1_fold_op2(fc, &op, ty, op0, &op1);
         if (id == BUSTER_WF_IR_VAL_NONE && wf_b1_divides(op))
         {
             id = wf_b1_divide(fc, op, ty, 0, op0, op1);

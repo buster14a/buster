@@ -216,7 +216,7 @@ static bool wf_values_written(const WfValues* w, uint32_t from, uint32_t to, uin
 }
 
 // Whether row I of block B, which reads X, Y or behind PLACE for a load, can take what row J has.
-static BUSTER_B2_OUTLINE bool wf_values_holds(const WfValues* w, uint32_t j, uint32_t i, uint32_t b, uint32_t x, uint32_t y, const WfValuesPlace* place)
+static BUSTER_WF_PASS_OUTLINE bool wf_values_holds(const WfValues* w, uint32_t j, uint32_t i, uint32_t b, uint32_t x, uint32_t y, const WfValuesPlace* place)
 {
     const WfOptFunc* const fn = w->fn;
     const uint32_t n = fn->inst_count;
@@ -263,7 +263,7 @@ static inline __attribute__((always_inline)) uint32_t wf_values_block(const uint
 }
 
 // Looks closely at row I, whose hash is that of row J, and notes J's value for it if it's the same. Returns whether it is.
-static BUSTER_B2_OUTLINE bool wf_values_match(WfValues* w, uint32_t j, uint32_t i)
+static BUSTER_WF_PASS_OUTLINE bool wf_values_match(WfValues* w, uint32_t j, uint32_t i)
 {
     const WfOptFunc* const fn = w->fn;
     const WfValuesRows r = wf_values_rows(w);
@@ -304,7 +304,7 @@ static BUSTER_B2_OUTLINE bool wf_values_match(WfValues* w, uint32_t j, uint32_t 
 }
 
 // Notes which rows have the hash of an earlier one on their path, the last of those each time. Returns how many there are.
-static BUSTER_B2_OUTLINE uint32_t wf_values_pairs(const WfValues* w, uint32_t words, WfValuesSlot* restrict slots, uint32_t shift)
+static BUSTER_WF_PASS_OUTLINE uint32_t wf_values_pairs(const WfValues* w, uint32_t words, WfValuesSlot* restrict slots, uint32_t shift)
 {
     const uint64_t* const restrict asks = w->asks;
     const uint64_t* const restrict starts = w->starts;
@@ -433,7 +433,7 @@ static inline __attribute__((always_inline)) __m512i wf_values_above(__m512i v, 
 
 // Gives each row of FN a hash of what it computes, by the hashes of its operands, or its number if it isn't known by that. So rows that compute the same by rows that do get the
 // same, wherever these stand.
-static BUSTER_B2_OUTLINE void wf_values_hash(const WfValues* w)
+static BUSTER_WF_PASS_OUTLINE void wf_values_hash(const WfValues* w)
 {
     const WfOptFunc* const fn = w->fn;
     const __m512i low = _mm512_load_si512((const void*)wf_values_ops);

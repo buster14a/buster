@@ -120,6 +120,22 @@ long F(not_unsigned)(int* p, int* q, long n, long k)
     return (x >> 24) | ((x >> 8) & 0xff00) | (int)(((unsigned)x << 8) & 0xff0000) | (int)((unsigned)x << 24);
 }
 
+// One byte of the whole gets two bytes of the value, whose numbers together are the number of the right one.
+// CODE not_apart bswap==0
+long F(not_apart)(int* p, int* q, long n, long k)
+{
+    const unsigned x = (unsigned)k;
+    return (x >> 24) | ((x << 8) & 0xffff00) | (x << 24) | (x & 0xff00);
+}
+
+// CODE not_apart_long bswap==0
+long F(not_apart_long)(int* p, int* q, long n, long k)
+{
+    const unsigned long x = (unsigned long)k;
+    return (long)(((x >> 56) | ((x >> 40) & 0xff00) | ((x >> 24) & 0xff0000) | ((x >> 8) & 0xff000000) | ((x << 40) & 0xff0000000000)) |
+                  (((x << 8) & 0xff00000000) | ((x << 32) & 0xff0000000000) | ((x << 40) & 0xff000000000000) | (x << 56)));
+}
+
 // More values than registers that a call leaves alone: one that the last sum adds stands in the frame, and a lea can't read it there.
 long F(pressed)(int* p, int* q, long n, long k)
 {
@@ -147,7 +163,7 @@ long F(pressed_sum)(int* p, int* q, long n, long k)
 }
 
 #define ALL(X) \
-    X(add) X(three) X(five) X(nine) X(odd) X(sum) X(forty) X(seven) X(element) X(wraps) X(swap) X(swap_masked) X(swap_long) X(not_shift) X(not_mask) X(not_one) X(not_unsigned) X(pressed) X(pressed_sum)
+    X(add) X(three) X(five) X(nine) X(odd) X(sum) X(forty) X(seven) X(element) X(wraps) X(swap) X(swap_masked) X(swap_long) X(not_shift) X(not_mask) X(not_one) X(not_unsigned) X(not_apart) X(not_apart_long) X(pressed) X(pressed_sum)
 
 ALL(EACH)
 

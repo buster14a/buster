@@ -65,5 +65,7 @@ are kept together: rare blocks of the others stay where they were.
 - **The code:** a line `// CODE name loads==1 branches<=2` in front of a function says what `-O2`'s may have. `wf_opt_code_counts` in `gates_opt.c` has the names of what it counts.
 - `--opt-verify` and comparisons of objects can't see a store that is gone or a load that came too early. Only running programs does. Csmith's pointers are never null, so it doesn't see
   the second either.
+- `wf_opt_test --ir` runs the three passes in an arena that ends after each possible number of bytes: the function stays valid, and the rows that it had are kept.
+- `./build.sh check-call-graph` has to pass: the engine has no recursion, so a pass keeps what waits in an array.
 - B2's checker knows each form of `lea`, and `--faults` plants wrong scales and displacements.
 - [`wf_equiv`](wavefront-equiv.md) takes a product and a shift for the quotient that it is.
