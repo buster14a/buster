@@ -56,6 +56,7 @@ struct WfEmit
     uint32_t* block_label;  // where a block's address leads: the block, or the stub of the computed goto's edge to it
     WfEmitStub* stubs;
     uint32_t op_count;
+    uint32_t placed_at; // where the last label is
     uint32_t op_cap;
     uint32_t label_count;
     uint32_t label_cap;
@@ -486,6 +487,7 @@ static uint32_t wf_ke_new_label(WfEmit* e)
 static void wf_ke_place(WfEmit* e, uint32_t label)
 {
     e->out->label_op[label] = e->op_count;
+    e->placed_at = e->op_count;
 }
 
 __attribute__((noinline, cold))
@@ -636,7 +638,9 @@ static void wf_ke_cond(WfEmit* e, uint8_t cc)
     const uint32_t no = yes + 1u;
     const bool yes_moves = wf_ke_edge_critical(e, yes);
     const bool no_moves = wf_ke_edge_critical(e, no);
-    const bool yes_follows = yes_moves != no_moves ? yes_moves : e->fn->succs[yes] == e->next_label;
+    // If neither block is next, the branch goes to the one in the deeper loop, and a jump behind it to the other.
+    const bool yes_rare = e->fn->succs[no] != e->next_label && e->b2->loop_depth[e->fn->succs[yes]] < e->b2->loop_depth[e->fn->succs[no]];
+    const bool yes_follows = yes_moves != no_moves ? yes_moves : e->fn->succs[yes] == e->next_label || yes_rare;
     // A lone critical edge always follows. Only two critical edges need a stub.
     const uint32_t taken = yes_follows ? no : yes;
     wf_ke_branch(e, yes_follows ? cc ^ 1u : cc, yes_moves && no_moves ? wf_ke_stub(e, taken) : e->fn->succs[taken]);
@@ -1358,6 +1362,34 @@ static void wf_ke_prologue(WfEmit* e)
 static void wf_ke_copy(WfEmit* e, WfOptPhysMop m);
 static void wf_ke_memory_call(WfEmit* e, WfOptPhysMop m);
 
+// Lets the operation just emitted make VALUE, which a return takes, in rax at once, if it's one that can, and nothing jumps in behind it. VALUE's register
+// is free after that.
+static bool wf_ke_returns_it(WfEmit* e, uint8_t value)
+{
+    bool done = false;
+    if (e->op_count > e->placed_at && value != BUSTER_WF_EMIT_RAX)
+    {
+        WfOptPhysMop* const last = &e->ops[e->op_count - 1];
+        const bool whole = last->width == 4 || last->width == 8;
+        const bool mine = last->dst_reg == value;
+        const bool extends = last->op == WF_MOP2_ZEXT_RR || last->op == WF_MOP2_ZEXT_RM || last->op == WF_MOP2_SEXT_RR || last->op == WF_MOP2_SEXT_RM;
+        const bool plain = last->op == WF_MOP2_MOV_RR || last->op == WF_MOP2_MOV_RI32 || last->op == WF_MOP2_LEA_SIB || last->op == WF_MOP2_LOAD || last->op == WF_MOP2_RELOAD_LOAD;
+        // What is added may stand in memory, in the frame for one, and a lea has no such form.
+        const bool sum = (last->op == WF_MOP2_ADD_RR || last->op == WF_MOP2_ADD_RI) && last->src0_reg == value && (last->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0;
+        if (mine && whole && sum)
+        {
+            last->src1_reg = last->op == WF_MOP2_ADD_RR ? last->src1_reg : BUSTER_WF_EMIT_NONE;
+            last->disp = last->op == WF_MOP2_ADD_RR ? 0 : last->disp;
+            last->op = WF_MOP2_LEA_SIB;
+            last->flags = 0;
+            last->cc_scale = wf_b2_pack_cc_scale(0u, 0u, wf_b2_fits_i8(last->disp));
+        }
+        done = mine && ((whole && (sum || plain)) || extends);
+        last->dst_reg = done ? BUSTER_WF_EMIT_RAX : last->dst_reg;
+    }
+    return done;
+}
+
 static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
 {
     const uint8_t value = m.src0_reg;
@@ -1451,7 +1483,7 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
     {
         wf_ke_extend(e, BUSTER_WF_EMIT_RAX, value, m.width, (m.cc_scale & BUSTER_WF_B2_ARG_SIGNED) != 0u);
     }
-    else if (value != BUSTER_WF_EMIT_NONE)
+    else if (value != BUSTER_WF_EMIT_NONE && !(value < BUSTER_WF_B2_XMM_BASE && wf_ke_returns_it(e, value)))
     {
         wf_ke_move(e, value < BUSTER_WF_B2_XMM_BASE ? BUSTER_WF_EMIT_RAX : (uint8_t)BUSTER_WF_B2_XMM_BASE, value, m.width > 16u ? m.width : 8u);
     }
@@ -3969,6 +4001,149 @@ static WfEmitNeeds wf_ke_needs(const WfOptPhysMop* ops, uint32_t count)
     return needs;
 }
 
+#define BUSTER_WF_EMIT_LOOPS 1024 // that are turned in a function
+
+// The last place in ORDER of the loop whose header B is at START, or START if B is no header. K-LiveDCE has the blocks of a loop next to
+// each other, its header first. Those of a loop inside it can stand behind its last jump back, and are deeper than B.
+static uint32_t wf_ke_loop_end(const WfOptFunc* fn, const WfOptB2FuncOut* b2, uint32_t b, uint32_t start, uint32_t* latches)
+{
+    const WfOptBlock* const blk = &fn->blocks[b];
+    uint32_t end = start;
+    *latches = 0;
+    for (uint32_t p = blk->pred_off; p < blk->pred_off + blk->pred_count; p += 1)
+    {
+        const uint32_t from = b2->rpo_num[fn->preds[p]];
+        const bool back = from != UINT32_MAX && from >= start;
+        end = back && from > end ? from : end;
+        *latches += back ? 1 : 0;
+    }
+    while (*latches != 0 && end + 1 < b2->rpo_count && b2->loop_depth[b2->rpo_order[end + 1]] > b2->loop_depth[b])
+    {
+        end += 1;
+    }
+    return end;
+}
+
+// Whether block B, which is at place AT of a loop from START to END, ends with a test that leaves the loop or goes on to the block behind it.
+static bool wf_ke_leaves(const WfOptFunc* fn, const WfOptB2FuncOut* b2, const uint32_t* order, uint32_t start, uint32_t end, uint32_t at)
+{
+    const WfOptBlock* const blk = &fn->blocks[order[at]];
+    bool leaves = false;
+    if (blk->succ_count == 2)
+    {
+        // Turning the loops inside this one changes places, but not which blocks are between START and END.
+        const uint32_t yes = b2->rpo_num[fn->succs[blk->succ_off]] - start;
+        const uint32_t no = b2->rpo_num[fn->succs[blk->succ_off + 1]] - start;
+        leaves = (yes <= end - start) != (no <= end - start);
+    }
+    return leaves;
+}
+
+// The order of FN's blocks in the code (#6076). A loop is turned so that the block that decides whether there is another turn is the last one: a turn then
+// takes one jump, backward, and the loop is left by falling out of it. Control enters by a jump, which the test at the top would have saved. The blocks of a turned
+// loop stand together where its header was. All others stay in the order that K-LiveDCE found, which has the way out of a loop behind its header: a loop that
+// can't be turned is often a rare way back in code that runs once.
+static BUSTER_B2_OUTLINE const uint32_t* wf_ke_turned(WfOptIrArena* arena, const WfOptFunc* fn, const WfOptB2FuncOut* b2)
+{
+    const uint32_t n = b2->rpo_count;
+    // First, where it is aligned, since it has the headers' bits before anything else.
+    uint32_t* const spare = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)n * 4 + 1) * sizeof(*spare), 64);
+    const uint32_t* turned_order = b2->layout;
+    if (spare != NULL)
+    {
+        uint32_t turned = 0;
+        uint32_t* const order = spare + n;
+        uint32_t* const last_of = order + n; // for the place of a turned loop's header in the order of B2, its last block's. 0 for the others
+        // The headers are the places that a jump leads back to. Most blocks have one or two ways on.
+        uint64_t* const heads = (uint64_t*)(void*)spare;
+        uint32_t left = 0;
+        memset(heads, 0, ((size_t)n + 63) / 64 * sizeof(*heads));
+        for (uint32_t ri = 0; ri < n; ri += 1)
+        {
+            const WfOptBlock* const blk = &fn->blocks[b2->rpo_order[ri]];
+            // A block without a way on looks at some other edge, and one with one way twice at it: whether there are one or two is nothing to foresee.
+            const uint32_t s0 = blk->succ_off < fn->succ_count ? blk->succ_off : 0;
+            const uint32_t to = b2->rpo_num[fn->succs[s0]];
+            const uint32_t too = b2->rpo_num[fn->succs[__builtin_unpredictable(blk->succ_count > 1) ? s0 + 1 : s0]];
+            const uint64_t is = blk->succ_count != 0 ? 1 : 0;
+            heads[to < n ? to >> 6 : 0] |= (is & (uint64_t)(to <= ri)) << (to & 63);
+            heads[too < n ? too >> 6 : 0] |= (is & (uint64_t)(too <= ri)) << (too & 63);
+            for (uint32_t s = 2; BUSTER_UNLIKELY(s < blk->succ_count); s += 1)
+            {
+                const uint32_t other = b2->rpo_num[fn->succs[blk->succ_off + s]];
+                heads[other >> 6] |= (uint64_t)(other <= ri) << (other & 63);
+            }
+        }
+        uint32_t starts[BUSTER_WF_EMIT_LOOPS];
+        for (uint32_t word = 0; word < (n + 63) / 64; word += 1)
+        {
+            for (uint64_t some = heads[word]; some != 0 && left < BUSTER_WF_EMIT_LOOPS; some &= some - 1)
+            {
+                starts[left] = (word << 6) + (uint32_t)_tzcnt_u64(some);
+                left += 1;
+            }
+        }
+        memcpy(order, b2->rpo_order, (size_t)n * sizeof(*order));
+        memset(last_of, 0, (size_t)n * sizeof(*last_of));
+        // Inner loops first, so that an outer one is turned around finished ones.
+        while (left-- > 0)
+        {
+            const uint32_t start = starts[left];
+            const uint32_t h = order[start];
+            uint32_t latches = 0;
+            const uint32_t end = b2->loop_depth[h] != 0 ? wf_ke_loop_end(fn, b2, h, start, &latches) : start;
+            if (end > start)
+            {
+                const WfOptBlock* const last = &fn->blocks[order[end]];
+                const uint32_t next = end + 1 < n ? order[end + 1] : UINT32_MAX;
+                bool jumps = false; // the last block goes back to the header, and not by a branch that falls out of the loop
+                for (uint32_t s = last->succ_off; s < last->succ_off + last->succ_count && last->succ_count <= 2; s += 1)
+                {
+                    jumps = jumps || (fn->succs[s] == h && (last->succ_count == 1 || fn->succs[last->succ_off + last->succ_off + 1 - s] != next));
+                }
+                uint32_t at = jumps && wf_ke_leaves(fn, b2, order, start, end, start) ? start : end;
+                // A loop that is left in the middle. Another block that goes back would jump to the middle for nothing.
+                for (uint32_t k = end - 1; jumps && at == end && latches == 1 && k > start; k -= 1)
+                {
+                    at = b2->loop_depth[order[k]] == b2->loop_depth[h] && wf_ke_leaves(fn, b2, order, start, end, k) ? k : at;
+                }
+                if (at != end)
+                {
+                    const uint32_t front = at + 1 - start;
+                    memcpy(spare, order + start, (size_t)front * sizeof(*order));
+                    memmove(order + start, order + at + 1, (size_t)(end - at) * sizeof(*order));
+                    memcpy(order + end + 1 - front, spare, (size_t)front * sizeof(*order));
+                    last_of[start] = end;
+                    turned += 1;
+                }
+            }
+        }
+        uint32_t* const code = last_of + n;
+        uint32_t at = 0;
+        uint8_t* const done = (uint8_t*)spare;
+        memset(done, 0, turned != 0 ? n : 0);
+        for (uint32_t k = 0; k < n && turned != 0; k += 1)
+        {
+            const uint32_t place = b2->rpo_num[b2->layout[k]];
+            code[at] = order[place];
+            if (BUSTER_UNLIKELY(last_of[place] != 0) && done[place] == 0)
+            {
+                // A turned loop that isn't in another one: all of it.
+                const uint32_t count = last_of[place] + 1 - place;
+                memcpy(code + at, order + place, (size_t)count * sizeof(*order));
+                memset(done + place, 1, count);
+                at += count;
+            }
+            else
+            {
+                at += done[place] ^ 1;
+            }
+        }
+        turned_order = turned != 0 ? code : b2->layout;
+    }
+    return turned_order;
+}
+
 // Emits FN, which B2 allocated as B2 (without certificates or with them). OUT's buffers come from ARENA. HAS_THREAD_LOCALS
 // says that some symbol of the module is a thread-local object's.
 static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const WfOptFunc* fn, const WfOptB2FuncOut* b2,
@@ -4094,10 +4269,11 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
         const uint32_t param_ops = wf_ke_param_ops(params, b2->bb_pmop_cnt[entry]);
         wf_ke_params(&e, params, param_ops, &e.places);
         e.cur_bb = UINT32_MAX;
+        const uint32_t* const order = (fn->flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u ? b2->layout : wf_ke_turned(arena, fn, b2);
         for (uint32_t ri = 0u; ri < b2->rpo_count && e.refused == NULL; ri += 1u)
         {
-            e.next_label = ri + 1u < b2->rpo_count ? b2->layout[ri + 1u] : UINT32_MAX;
-            const uint32_t b = b2->layout[ri];
+            e.next_label = ri + 1u < b2->rpo_count ? order[ri + 1u] : UINT32_MAX;
+            const uint32_t b = order[ri];
             wf_ke_block(&e, arena, b, b == entry ? param_ops : 0u);
         }
         e.next_label = UINT32_MAX;
