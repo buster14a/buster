@@ -254,18 +254,21 @@ static void wf_hoist_take(WfHoist* w, uint32_t h, uint32_t i, uint32_t where)
     }
 }
 
-// How many rows row I takes along, itself included, up to 32.
-static uint32_t wf_hoist_size(const WfHoist* w, uint32_t i, uint32_t start)
+// How many rows row I takes along, itself included, up to 32. FAULTS says whether one of them could fault and stands behind the header, whose rows end at BEHIND: then none of
+// them may be done unless the loop's first turn is.
+static uint32_t wf_hoist_size(const WfHoist* w, uint32_t i, uint32_t start, uint32_t behind, bool* faults)
 {
     const WfOptFunc* const fn = w->fn;
     uint32_t todo[32];
     uint32_t count = 1;
     uint32_t size = 0;
     todo[0] = i;
+    *faults = false;
     while (count != 0 && size < 32)
     {
         count -= 1;
         const WfOptInst in = fn->insts[todo[count]];
+        *faults = *faults || ((wf_hoist_ops[in.op] & BUSTER_WF_HOIST_FAULTS) != 0 && todo[count] >= behind);
         const uint8_t reads = wf_copy_operands[in.op];
         size += 1;
         const uint32_t ops[3] = { (reads & 2) != 0 ? in.op0 : BUSTER_WF_IR_VAL_NONE, (reads & 4) != 0 ? in.op1 : BUSTER_WF_IR_VAL_NONE, (reads & 8) != 0 ? in.op2 : BUSTER_WF_IR_VAL_NONE };
@@ -333,7 +336,7 @@ static void wf_hoist_loop(WfHoist* w, uint32_t h)
         }
     }
     uint32_t values = 0;
-    uint32_t waiting[BUSTER_WF_HOIST_VALUES]; // rows that could fault, behind the test
+    uint32_t waiting[BUSTER_WF_HOIST_VALUES]; // rows that could fault, behind the test, and those that take one along
     uint32_t waits = 0;
     if (ok && homes <= BUSTER_WF_HOIST_HOMES)
     {
@@ -379,9 +382,10 @@ static void wf_hoist_loop(WfHoist* w, uint32_t h)
         for (uint32_t k = count; k-- > 0 && values + waits < BUSTER_WF_HOIST_VALUES;)
         {
             const uint32_t i = found[k];
-            if (w->to[i] == 0 && wf_hoist_size(w, i, start) < 32)
+            bool faults = false;
+            if (w->to[i] == 0 && wf_hoist_size(w, i, start, start + fn->blocks[h].inst_count, &faults) < 32)
             {
-                if ((wf_hoist_ops[fn->insts[i].op] & BUSTER_WF_HOIST_FAULTS) != 0 && i >= start + fn->blocks[h].inst_count)
+                if (faults)
                 {
                     waiting[waits] = i;
                     waits += 1;
