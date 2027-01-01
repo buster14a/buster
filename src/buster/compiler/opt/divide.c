@@ -21,8 +21,6 @@
 
 // The rows that one division may become. K-LiveDCE drops those that nobody reads.
 #define BUSTER_WF_DIVIDE_ROWS 20
-// A new row's number while the copy is made. The others are the source's until wf_divide_renumber.
-#define BUSTER_WF_DIVIDE_NEW UINT32_C(0x80000000)
 // Quotients of the current block that a later remainder or quotient may share.
 #define BUSTER_WF_DIVIDE_KNOWN 4
 
@@ -39,9 +37,7 @@ struct WfDivideKnown
 typedef struct WfDivide WfDivide;
 struct WfDivide
 {
-    WfRewrite out;
-    const WfOptFunc* src;
-    uint32_t* map;  // each of the source's rows in the copy
+    WfCopy copy;
     uint64_t* rows; // a bit for each row that changes
     WfDivideKnown known[BUSTER_WF_DIVIDE_KNOWN];
     uint32_t known_count;
@@ -79,13 +75,13 @@ static WfDivideBy wf_divide_by(uint64_t d, uint32_t bits, bool sign, uint32_t le
 
 static uint32_t wf_divide_op(WfDivide* w, uint8_t op, uint8_t ty, uint32_t a, uint32_t b)
 {
-    return wf_rewrite_op(&w->out, op, ty, a, b, 0) | BUSTER_WF_DIVIDE_NEW;
+    return wf_rewrite_op(&w->copy.out, op, ty, a, b, 0) | BUSTER_WF_COPY_NEW;
 }
 
 static uint32_t wf_divide_literal(WfDivide* w, uint8_t ty, uint64_t n)
 {
     const uint64_t value = ty == WF_IR_TY_I32 ? (uint64_t)(int64_t)(int32_t)(uint32_t)n : n;
-    return wf_rewrite_literal(&w->out, ty, value) | BUSTER_WF_DIVIDE_NEW;
+    return wf_rewrite_literal(&w->copy.out, ty, value) | BUSTER_WF_COPY_NEW;
 }
 
 // X shifted by N places, which may be none.
@@ -148,7 +144,7 @@ static uint32_t wf_divide_unsigned(WfDivide* w, uint8_t ty, uint32_t x, uint64_t
     uint32_t q = 0;
     if (once)
     {
-        const uint32_t reaches = wf_rewrite_op(&w->out, WF_IR_OP_ICMP, WF_IR_TY_I1, x, wf_divide_literal(w, WF_IR_TY_I64, d), WF_IR_ICMP_UGE) | BUSTER_WF_DIVIDE_NEW;
+        const uint32_t reaches = wf_rewrite_op(&w->copy.out, WF_IR_OP_ICMP, WF_IR_TY_I1, x, wf_divide_literal(w, WF_IR_TY_I64, d), WF_IR_ICMP_UGE) | BUSTER_WF_COPY_NEW;
         q = wf_divide_op(w, WF_IR_OP_ZEXT, WF_IR_TY_I64, reaches, BUSTER_WF_IR_VAL_NONE);
     }
     else if (!low.carries && low.t < 64 && (most * low.m) >> 64 == 0)
@@ -235,7 +231,7 @@ static uint32_t wf_divide_exact(WfDivide* w, uint8_t ty, uint32_t x, uint64_t d,
 // Makes row I of the source, a division by a constant, out of others.
 static void wf_divide_row(WfDivide* w, uint32_t i)
 {
-    const WfOptFunc* const fn = w->src;
+    const WfOptFunc* const fn = w->copy.src;
     const WfOptInst in = fn->insts[i];
     const uint8_t ty = in.ty;
     const uint32_t x = in.op0;
@@ -287,18 +283,18 @@ static void wf_divide_row(WfDivide* w, uint32_t i)
     {
         out = minus ? wf_divide_op(w, WF_IR_OP_NEG, ty, q, BUSTER_WF_IR_VAL_NONE) : q;
     }
-    w->map[i] = out & ~BUSTER_WF_DIVIDE_NEW;
+    w->copy.map[i] = out & ~BUSTER_WF_COPY_NEW;
 }
 
 // Row I asks whether a remainder by a power of two is zero, whose sign doesn't matter.
 static void wf_divide_test(WfDivide* w, uint32_t i)
 {
-    const WfOptFunc* const fn = w->src;
+    const WfOptFunc* const fn = w->copy.src;
     WfOptInst in = fn->insts[i];
     const WfOptInst rem = fn->insts[in.op0];
     const uint64_t c = fn->aux[rem.op1].imm_u64;
     in.op0 = wf_divide_op(w, WF_IR_OP_AND, rem.ty, rem.op0, wf_divide_literal(w, rem.ty, (c & (0 - c)) - 1));
-    w->map[i] = wf_rewrite_emit(&w->out, in, fn->aux[i]);
+    w->copy.map[i] = wf_rewrite_emit(&w->copy.out, in, fn->aux[i]);
 }
 
 // Whether row I divides an integer of 32 or 64 bits by a constant that there is something to do for.
@@ -326,7 +322,7 @@ static inline uint32_t wf_divide_some(const WfOptFunc* fn, uint32_t i)
 // Marks the rows that change, and returns how many there are. The test behind a remainder by a power of two stands close.
 static uint32_t wf_divide_find(WfDivide* w)
 {
-    const WfOptFunc* const fn = w->src;
+    const WfOptFunc* const fn = w->copy.src;
     uint32_t count = 0;
     for (uint32_t at = 0; at < fn->inst_count; at += 16)
     {
@@ -358,136 +354,22 @@ static uint32_t wf_divide_find(WfDivide* w)
     return count;
 }
 
-// The lanes of a register that the next LEFT words fill. bzhi alone reads no more than the low byte of a count.
-static inline __mmask16 wf_divide_lanes(uint32_t left)
-{
-    return (__mmask16)_bzhi_u32(0xFFFF, left < 16 ? left : 16);
-}
-
-// Copies the rows [FROM, TO), which stay as they are but for their numbers.
-static void wf_divide_copy(WfDivide* w, uint32_t from, uint32_t to)
-{
-    WfOptFunc* const fn = &w->out.fn;
-    const uint32_t n = to - from;
-    if (n > fn->inst_cap - fn->inst_count)
-    {
-        w->out.full = true;
-    }
-    else if (n != 0)
-    {
-        const uint32_t at = fn->inst_count;
-        memcpy(fn->insts + at, w->src->insts + from, (size_t)n * sizeof(*fn->insts));
-        memcpy(fn->aux + at, w->src->aux + from, (size_t)n * sizeof(*fn->aux));
-        __m512i v = _mm512_add_epi32(_mm512_set1_epi32((int)at), _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
-        for (uint32_t k = 0; k < n; k += 16)
-        {
-            _mm512_mask_storeu_epi32((void*)(w->map + from + k), wf_divide_lanes(n - k), v);
-            v = _mm512_add_epi32(v, _mm512_set1_epi32(16));
-        }
-        fn->inst_count += n;
-    }
-}
-
-// The copy's numbers for the values in the lanes WANT of V: rows that were copied, homes, which come behind the rows, and
-// new rows. What is no value stays.
-static inline __m512i wf_divide_numbers(const WfDivide* w, __m512i v, __mmask16 want)
-{
-    const uint32_t ni = w->src->inst_count;
-    const __m512i rows = _mm512_set1_epi32((int)ni);
-    const __m512i homes = _mm512_set1_epi32((int)(ni + w->src->home_count));
-    const __mmask16 row = _mm512_mask_cmplt_epu32_mask(want, v, rows);
-    const __mmask16 home = _mm512_mask_cmplt_epu32_mask((__mmask16)(want & ~row), v, homes);
-    const __mmask16 made = _mm512_mask_cmpneq_epi32_mask((__mmask16)(want & _mm512_movepi32_mask(v)), v, _mm512_set1_epi32(-1));
-    __m512i out = _mm512_mask_i32gather_epi32(v, row, v, (const void*)w->map, 4);
-    out = _mm512_mask_add_epi32(out, home, v, _mm512_set1_epi32((int)(w->out.fn.inst_count - ni)));
-    return _mm512_mask_blend_epi32(made, out, _mm512_and_si512(v, _mm512_set1_epi32((int)~BUSTER_WF_DIVIDE_NEW)));
-}
-
-// The same for COUNT words at V, of which each group of 16 has the lanes WANT.
-static void wf_divide_renumber_words(const WfDivide* w, uint32_t* v, uint32_t count, __mmask16 want)
-{
-    for (uint32_t k = 0; k < count; k += 16)
-    {
-        const __mmask16 live = wf_divide_lanes(count - k);
-        const __m512i words = _mm512_maskz_loadu_epi32(live, (const void*)(v + k));
-        _mm512_mask_storeu_epi32((void*)(v + k), live, wf_divide_numbers(w, words, (__mmask16)(live & want)));
-    }
-}
-
-// Which of an operation's three operands are values. What a call and a phi of many take stands elsewhere.
-static const _Alignas(64) uint8_t wf_divide_operands[128] = {
-#define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits)                                                                             \
-    [WF_IR_OP_##name] = WF_IR_OP_##name == WF_IR_OP_PHI2 ? 6                                                                         \
-                        : WF_IR_OP_##name == WF_IR_OP_RET || WF_IR_OP_##name == WF_IR_OP_ALLOCA || WF_IR_OP_##name == WF_IR_OP_CALL_IND \
-                            ? 2                                                                                                      \
-                            : (uint8_t)((((uint32_t)1 << (nops)) - 1) << 1),
-    BUSTER_WF_IR_OP_LIST
-#undef BUSTER_WF_IR_OP
-};
-_Static_assert(WF_IR_OP_COUNT <= 128, "wf_divide_operands has a place for each operation");
-
-static void wf_divide_renumber(const WfDivide* w)
-{
-    const WfOptFunc* const fn = &w->out.fn;
-    const __m512i low = _mm512_load_si512((const void*)wf_divide_operands);
-    const __m512i high = _mm512_load_si512((const void*)(wf_divide_operands + 64));
-    const __m512i places = _mm512_broadcast_i32x4(_mm_setr_epi32(1, 2, 4, 8));
-    for (uint32_t i = 0; i < fn->inst_count; i += 4)
-    {
-        const __mmask16 live = wf_divide_lanes(4 * (fn->inst_count - i));
-        const __m512i rows = _mm512_maskz_loadu_epi32(live, (const void*)(fn->insts + i));
-        // Each row's operation is its first byte.
-        const __m512i which = _mm512_shuffle_epi8(_mm512_permutex2var_epi8(low, rows, high), _mm512_setzero_si512());
-        const __mmask16 want = _mm512_mask_test_epi32_mask(live, which, places);
-        _mm512_mask_storeu_epi32((void*)(fn->insts + i), live, wf_divide_numbers(w, rows, want));
-    }
-    wf_divide_renumber_words(w, fn->phi_args, fn->phi_arg_count, 0xFFFF);
-    wf_divide_renumber_words(w, fn->call_args, fn->call_arg_count, 0xFFFF);
-    _Static_assert(sizeof(WfOptHomeWrite) == 8 && offsetof(WfOptHomeWrite, val) == 4, "every other word of the home writes is a value");
-    wf_divide_renumber_words(w, (uint32_t*)fn->home_writes, 2 * fn->home_write_count, 0xAAAA);
-}
-
-static bool wf_divide_room(WfOptIrArena* arena, WfDivide* w, uint32_t count)
-{
-    const WfOptFunc* const src = w->src;
-    WfOptFunc* const fn = &w->out.fn;
-    *fn = *src;
-    fn->inst_count = 0;
-    fn->inst_cap = src->inst_count + count * BUSTER_WF_DIVIDE_ROWS;
-    fn->blocks = wf_opt_ir_arena_alloc(arena, (size_t)src->block_count * sizeof(*fn->blocks), 64);
-    fn->insts = wf_opt_ir_arena_alloc(arena, (size_t)fn->inst_cap * sizeof(*fn->insts), 64);
-    fn->aux = wf_opt_ir_arena_alloc(arena, (size_t)fn->inst_cap * sizeof(*fn->aux), 64);
-    fn->phi_args = wf_opt_ir_arena_alloc(arena, ((size_t)src->phi_arg_count + 1) * sizeof(*fn->phi_args), 64);
-    fn->call_args = wf_opt_ir_arena_alloc(arena, ((size_t)src->call_arg_count + 1) * sizeof(*fn->call_args), 64);
-    fn->home_writes = wf_opt_ir_arena_alloc(arena, ((size_t)src->home_write_count + 1) * sizeof(*fn->home_writes), 64);
-    w->map = wf_opt_ir_arena_alloc(arena, ((size_t)src->inst_count + 1) * sizeof(*w->map), 64);
-    const bool ok = fn->blocks != NULL && fn->insts != NULL && fn->aux != NULL && fn->phi_args != NULL && fn->call_args != NULL && fn->home_writes != NULL && w->map != NULL;
-    if (ok)
-    {
-        memcpy(fn->blocks, src->blocks, (size_t)src->block_count * sizeof(*fn->blocks));
-        memcpy(fn->phi_args, src->phi_args, (size_t)src->phi_arg_count * sizeof(*fn->phi_args));
-        memcpy(fn->call_args, src->call_args, (size_t)src->call_arg_count * sizeof(*fn->call_args));
-        memcpy(fn->home_writes, src->home_writes, (size_t)src->home_write_count * sizeof(*fn->home_writes));
-    }
-    return ok;
-}
-
 // Takes the divisions by constants out of FN, and returns the function as it was, or NULL if it has none or there is no
 // room, which leaves FN alone.
 static BUSTER_WF_COLD WfOptFunc* wf_divide_rewrite(WfOptIrArena* arena, WfOptFunc* fn)
 {
     WfOptFunc* saved = NULL;
     const size_t mark = arena->used;
-    WfDivide w = { .src = fn };
+    WfDivide w = { .copy.src = fn };
     w.rows = wf_opt_ir_arena_zalloc(arena, ((size_t)fn->inst_count / 64 + 1) * sizeof(*w.rows), 64);
     const uint32_t count = w.rows != NULL ? wf_divide_find(&w) : 0;
-    if (count != 0 && wf_divide_room(arena, &w, count))
+    if (count != 0 && wf_copy_room(arena, &w.copy, count * BUSTER_WF_DIVIDE_ROWS, 0, 0))
     {
         for (uint32_t b = 0; b < fn->block_count; b += 1)
         {
             const uint32_t first = fn->blocks[b].inst_off;
             const uint32_t end = first + fn->blocks[b].inst_count;
-            const uint32_t start = w.out.fn.inst_count;
+            const uint32_t start = w.copy.out.fn.inst_count;
             uint32_t done = first;
             w.known_count = 0;
             for (uint32_t word = first >> 6; word < (end + 63) >> 6; word += 1)
@@ -497,7 +379,7 @@ static BUSTER_WF_COLD WfOptFunc* wf_divide_rewrite(WfOptIrArena* arena, WfOptFun
                     const uint32_t i = (word << 6) + (uint32_t)_tzcnt_u64(some);
                     if (i >= first && i < end)
                     {
-                        wf_divide_copy(&w, done, i);
+                        wf_copy_rows(&w.copy, done, i);
                         if (fn->insts[i].op == WF_IR_OP_ICMP)
                         {
                             wf_divide_test(&w, i);
@@ -510,17 +392,11 @@ static BUSTER_WF_COLD WfOptFunc* wf_divide_rewrite(WfOptIrArena* arena, WfOptFun
                     }
                 }
             }
-            wf_divide_copy(&w, done, end);
-            w.out.fn.blocks[b].inst_off = start;
-            w.out.fn.blocks[b].inst_count = w.out.fn.inst_count - start;
+            wf_copy_rows(&w.copy, done, end);
+            w.copy.out.fn.blocks[b].inst_off = start;
+            w.copy.out.fn.blocks[b].inst_count = w.copy.out.fn.inst_count - start;
         }
-        saved = w.out.full ? NULL : (WfOptFunc*)wf_opt_ir_arena_alloc(arena, sizeof(*saved), 64);
-        if (saved != NULL)
-        {
-            wf_divide_renumber(&w);
-            *saved = *fn;
-            *fn = w.out.fn;
-        }
+        saved = wf_copy_take(arena, &w.copy, fn);
     }
     if (saved == NULL)
     {
