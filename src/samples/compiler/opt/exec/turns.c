@@ -116,6 +116,19 @@ long F(again)(int* p, int* q, long n, long k)
     return s;
 }
 
+// Nor does a load leave a loop with a fence, which another thread's store may come behind.
+// CODE fenced inside==1
+long F(fenced)(int* p, int* q, long n, long k)
+{
+    long s = 0;
+    for (int i = 0; i < n; i += 1)
+    {
+        s += *q;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    }
+    return s;
+}
+
 long F(calls)(int* p, int* q, long n, long k)
 {
     long s = 0;
@@ -275,7 +288,7 @@ long F(counted)(int* p, int* q, long n, long k)
 }
 
 #define ALL(X) \
-    X(sum, 0) X(search, 0) X(middle, 0) X(fixed, 1) X(product, 0) X(bound, 0) X(stored, 1) X(beside, 0) X(again, 0) X(calls, 1) X(early, 1) X(divides, 0) X(nested, 0) X(written, 0) X(until, 0) X(into, 0) \
+    X(sum, 0) X(search, 0) X(middle, 0) X(fixed, 1) X(product, 0) X(bound, 0) X(stored, 1) X(beside, 0) X(again, 0) X(fenced, 1) X(calls, 1) X(early, 1) X(divides, 0) X(nested, 0) X(written, 0) X(until, 0) X(into, 0) \
         X(many, 1) X(back, 0) X(floats, 0) X(counted, 1)
 
 #define EACH1(name, null) EACH(name)

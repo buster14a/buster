@@ -79,6 +79,39 @@ long F(stays)(int* p, int* q, long n, long k)
     return (long)v[1] + v[1];
 }
 
+// Another thread may have written what P has by the time that the flag is seen, and behind a fence, and inline assembly may write it.
+// CODE acquired loads==3
+long F(acquired)(int* p, int* q, long n, long k)
+{
+    const long s = p[1];
+    const long flag = __atomic_load_n(q + 30, __ATOMIC_ACQUIRE);
+    return s * 3 + p[1] + flag;
+}
+
+// CODE fenced loads==2
+long F(fenced)(int* p, int* q, long n, long k)
+{
+    const long s = p[1];
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return s * 3 + p[1];
+}
+
+// CODE barrier loads==2
+long F(barrier)(int* p, int* q, long n, long k)
+{
+    const long s = p[1];
+    __asm__ volatile("" ::: "memory");
+    return s * 3 + p[1];
+}
+
+// CODE updated loads>=2
+long F(updated)(int* p, int* q, long n, long k)
+{
+    const long s = p[1];
+    __atomic_fetch_add(q + 1, (int)(k & 15), __ATOMIC_RELAXED);
+    return s * 3 + p[1];
+}
+
 // A test and what it guards.
 // CODE guarded loads==1
 long F(guarded)(int* p, int* q, long n, long k)
@@ -184,7 +217,7 @@ long F(divided)(int* p, int* q, long n, long k)
 }
 
 #define ALL(X) \
-    X(twice) X(fields) X(indexes) X(beside) X(over) X(maybe) X(bytes) X(indexed) X(called) X(stays) X(guarded) X(chain) X(arms) X(changed) X(product) X(widths) X(search) X(local) X(divided)
+    X(twice) X(fields) X(indexes) X(beside) X(over) X(maybe) X(bytes) X(indexed) X(called) X(stays) X(acquired) X(fenced) X(barrier) X(updated) X(guarded) X(chain) X(arms) X(changed) X(product) X(widths) X(search) X(local) X(divided)
 
 ALL(EACH)
 
