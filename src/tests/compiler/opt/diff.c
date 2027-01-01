@@ -456,8 +456,11 @@ struct DiffCase
     DiffLeftOut left_out;
     DiffVerdict verdict[DIFF_COMPILERS];
     bool crashed[DIFF_COMPILERS];
+    bool link_failed[DIFF_COMPILERS];
     char reason[DIFF_COMPILERS][160];
     DiffCulprit culprit; // of the first optimized level that is wrong, or else of buster-cc's program
+    uint32_t opt_culprit_level;
+    DiffCulprit plain_culprit;
 };
 
 // Csmith's options by seed, so that a range of seeds covers each. Every set keeps the programs' behavior defined.
@@ -644,15 +647,17 @@ static bool diff_is_undefined(const DiffCfg* cfg, const char* unit, const char* 
 }
 
 // Links OBJECT and compares its answer with clang's.
-static DiffVerdict diff_answers(const DiffCfg* cfg, const char* object, const char* dir, const char* name, const char* answer, int status, char* reason, size_t cap)
+static DiffVerdict diff_answers(const DiffCfg* cfg, const char* object, const char* dir, const char* name, const char* answer, int status, char* reason, size_t cap, bool* link_failed)
 {
     char exe[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
     snprintf(exe, sizeof(exe), "%s/%s", dir, name);
     snprintf(out, sizeof(out), "%s/%s.out", dir, name);
     snprintf(log, sizeof(log), "%s/%s.link.log", dir, name);
     DiffVerdict verdict = DIFF_REFUSED;
+    *link_failed = false;
     if (!diff_link(cfg, object, exe, log))
     {
+        *link_failed = true;
         diff_last_line(log, NULL, reason, cap);
     }
     else
@@ -693,7 +698,10 @@ static void diff_judge(const DiffCfg* cfg, const char* unit, const char* dir, Di
         snprintf(object[c], sizeof(object[c]), "%s/%s.o", dir, diff_compiler_names[c]);
         result->verdict[c] = DIFF_NOT_RUN;
         result->crashed[c] = false;
+        result->link_failed[c] = false;
     }
+    result->opt_culprit_level = 0;
+    memset(&result->plain_culprit, 0, sizeof(result->plain_culprit));
     result->left_out = diff_reference(cfg, unit, dir, answer, &status);
     if (result->left_out == DIFF_USED && (cfg->wf_cc != NULL || cfg->search.modes != NULL))
     {
@@ -730,7 +738,7 @@ static void diff_judge(const DiffCfg* cfg, const char* unit, const char* dir, Di
         }
         else
         {
-            result->verdict[DIFF_O0] = diff_answers(cfg, object[DIFF_O0], dir, "O0", answer, status, result->reason[DIFF_O0], sizeof(result->reason[DIFF_O0]));
+            result->verdict[DIFF_O0] = diff_answers(cfg, object[DIFF_O0], dir, "O0", answer, status, result->reason[DIFF_O0], sizeof(result->reason[DIFF_O0]), &result->link_failed[DIFF_O0]);
         }
     }
     for (uint32_t l = 0u; l < BUSTER_DIFF_LEVELS && result->left_out == DIFF_USED; l += 1u)
@@ -756,16 +764,18 @@ static void diff_judge(const DiffCfg* cfg, const char* unit, const char* dir, Di
         else if (same < c)
         {
             result->verdict[c] = result->verdict[same];
+            result->link_failed[c] = result->link_failed[same];
             memcpy(result->reason[c], result->reason[same], sizeof(result->reason[c]));
         }
         else
         {
-            result->verdict[c] = diff_answers(cfg, object[c], dir, diff_compiler_names[c], answer, status, result->reason[c], sizeof(result->reason[c]));
+            result->verdict[c] = diff_answers(cfg, object[c], dir, diff_compiler_names[c], answer, status, result->reason[c], sizeof(result->reason[c]), &result->link_failed[c]);
         }
         if (result->verdict[c] == DIFF_WRONG && !result->culprit.found && result->culprit.why[0] == '\0')
         {
             const DiffTarget target = { args, arg_count, l + 1, dir, NULL, status, answer };
             result->culprit = diff_bisect(cfg, &target);
+            result->opt_culprit_level = c;
         }
     }
     if (result->verdict[DIFF_O0] == DIFF_WRONG && result->verdict[DIFF_O2] == DIFF_RIGHT)
@@ -775,7 +785,11 @@ static void diff_judge(const DiffCfg* cfg, const char* unit, const char* dir, Di
         char* const* const args = cfg->search.modes != NULL ? mode_args : legacy_args;
         const uint32_t arg_count = cfg->search.modes != NULL ? BUSTER_DIFF_COUNT(mode_args) : BUSTER_DIFF_COUNT(legacy_args);
         const DiffTarget target = { args, arg_count, 2, dir, NULL, status, answer };
-        result->culprit = diff_bisect(cfg, &target);
+        result->plain_culprit = diff_bisect(cfg, &target);
+        if (!result->culprit.found && result->culprit.why[0] == '\0')
+        {
+            result->culprit = result->plain_culprit;
+        }
     }
     bool wrong = false;
     for (uint32_t c = 0u; c < DIFF_COMPILERS; c += 1u)
@@ -961,6 +975,62 @@ struct DiffTotals
 
 static const char* const diff_left_out_names[DIFF_LEFT_OUT_KINDS] = { "", "no program", "no end in time", "too slow without optimization", "clang's levels disagree", "undefined" };
 
+static char* diff_read_event_source(const DiffCfg* cfg, uint32_t i, const char* name)
+{
+    char* source = NULL;
+    if (cfg->file_count != 0)
+    {
+        size_t bytes = 0;
+        source = diff_read(cfg->files[i], &bytes);
+        if (source != NULL && bytes > 65536)
+        {
+            source[65536] = '\0';
+        }
+    }
+    else if (cfg->from_yarpgen)
+    {
+        static const char* const parts[3] = { "init.h", "func.c", "driver.c" };
+        source = calloc(1, 65537);
+        size_t used = 0;
+        for (uint32_t p = 0; source != NULL && p < 3 && used < 65536; p += 1)
+        {
+            char fpath[PATH_MAX];
+            snprintf(fpath, sizeof(fpath), "%s/%u-%.100s/%s", cfg->dir, i, name, parts[p]);
+            size_t plen = 0;
+            char* const text = diff_read(fpath, &plen);
+            if (text != NULL)
+            {
+                const int hdr = snprintf(source + used, 65537 - used, "/* %s */\n", parts[p]);
+                if (hdr > 0 && used + (size_t)hdr < 65536)
+                {
+                    used += (size_t)hdr;
+                }
+                const size_t avail = 65536 - used;
+                const size_t take = plen < avail ? plen : avail;
+                if (take > 0)
+                {
+                    memcpy(source + used, text, take);
+                    used += take;
+                    source[used] = '\0';
+                }
+                free(text);
+            }
+        }
+    }
+    else
+    {
+        char unit_path[PATH_MAX];
+        snprintf(unit_path, sizeof(unit_path), "%s/%u-%.100s/case.c", cfg->dir, i, name);
+        size_t bytes = 0;
+        source = diff_read(unit_path, &bytes);
+        if (source != NULL && bytes > 65536)
+        {
+            source[65536] = '\0';
+        }
+    }
+    return source;
+}
+
 static void diff_emit_case_events(const DiffCfg* cfg, uint32_t i, const char* name, const DiffCase* c)
 {
     if (cfg->search.output != NULL && c->left_out == DIFF_USED)
@@ -973,21 +1043,7 @@ static void diff_emit_case_events(const DiffCfg* cfg, uint32_t i, const char* na
         }
         if (any)
         {
-            char unit_path[PATH_MAX];
-            if (cfg->file_count != 0)
-            {
-                snprintf(unit_path, sizeof(unit_path), "%s", cfg->files[i]);
-            }
-            else
-            {
-                snprintf(unit_path, sizeof(unit_path), "%s/%u-%.100s/case.c", cfg->dir, i, name);
-            }
-            size_t bytes = 0;
-            char* const source = diff_read(unit_path, &bytes);
-            if (source != NULL && bytes > 65536)
-            {
-                source[65536] = '\0';
-            }
+            char* const source = diff_read_event_source(cfg, i, name);
             char token[BUSTER_DIFF_NAME_BYTES + 16];
             const char* const prefix = cfg->file_count != 0 ? "unit" : cfg->from_yarpgen ? "yarpgen" : "csmith";
             snprintf(token, sizeof(token), "%s:%s", prefix, name);
@@ -996,12 +1052,22 @@ static void diff_emit_case_events(const DiffCfg* cfg, uint32_t i, const char* na
                 const DiffVerdict v = c->verdict[k];
                 if (v == DIFF_WRONG || v == DIFF_MALFORMED || v == DIFF_REFUSED)
                 {
-                    const bool is_fallback = v == DIFF_REFUSED && (strstr(c->reason[k], "fallback") != NULL || strstr(c->reason[k], "strict") != NULL);
-                    const char* const kind = v == DIFF_WRONG ? "wrong" : v == DIFF_MALFORMED ? "malformed" : c->crashed[k] ? "crash" : is_fallback ? "fallback" : "refused";
+                    const bool is_fallback = v == DIFF_REFUSED && !c->crashed[k] && !c->link_failed[k] &&
+                        (strstr(c->reason[k], "--opt-strict") != NULL ||
+                         (strstr(c->reason[k], "fallback") != NULL && strstr(c->reason[k], "incompatible with -O0 fallback") == NULL));
+                    const char* const kind = v == DIFF_WRONG ? "wrong"
+                        : (v == DIFF_MALFORMED || c->link_failed[k]) ? "malformed"
+                        : c->crashed[k] ? "crash"
+                        : is_fallback ? "fallback"
+                        : "refused";
                     char message[384];
-                    if (v == DIFF_WRONG && c->culprit.found && (c->culprit.plain ? k == DIFF_O0 : k >= DIFF_O1))
+                    if (v == DIFF_WRONG && k == DIFF_O0 && c->plain_culprit.found)
                     {
-                        snprintf(message, sizeof(message), "%s | culprit=%s (%s)", c->reason[k], c->culprit.name, c->culprit.plain ? "O0" : "opt");
+                        snprintf(message, sizeof(message), "%s | culprit=%s (O0)", c->reason[k], c->plain_culprit.name);
+                    }
+                    else if (v == DIFF_WRONG && k >= DIFF_O1 && k == c->opt_culprit_level && c->culprit.found && !c->culprit.plain)
+                    {
+                        snprintf(message, sizeof(message), "%s | culprit=%s (opt)", c->reason[k], c->culprit.name);
                     }
                     else
                     {

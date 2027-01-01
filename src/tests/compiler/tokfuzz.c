@@ -219,6 +219,8 @@ struct TfCfg
     uint32_t opt_words;
     bool opt_adds_o2;
     bool has_legacy_driver;
+    const char* clang_bin;
+    const char* gcc_bin;
     WfSearch search;
     const char* list_path;
     const char* known_path;
@@ -1817,6 +1819,88 @@ static void tf_print_finding(const TfCfg* cfg, uint64_t seed, const TfFinding* f
     }
 }
 
+static int tf_ask_reference(const char* ref_bin, const TfUnit* u, const char* src, const char* log_path, uint32_t timeout_sec, bool* out_setup_error)
+{
+    char* argv[BUSTER_TF_MAX_FLAGS + 16];
+    uint32_t k = 0;
+    argv[k++] = (char*)ref_bin;
+    argv[k++] = "-std=c17";
+    argv[k++] = "-fsyntax-only";
+    argv[k++] = "-w";
+    for (uint32_t i = 0; i < u->flag_count; i += 1)
+    {
+        argv[k++] = u->flags[i];
+    }
+    argv[k++] = "-iquote";
+    argv[k++] = u->dir;
+    argv[k++] = (char*)src;
+    argv[k] = NULL;
+    const int rc = tf_exec(argv, log_path, timeout_sec);
+    char raw[4096] = { 0 };
+    FILE* const fp = fopen(log_path, "rb");
+    if (fp != NULL)
+    {
+        (void)fread(raw, 1, sizeof(raw) - 1, fp);
+        (void)fclose(fp);
+    }
+    const bool log_setup = rc != 0 && rc <= 128 &&
+        (strstr(raw, "file not found") != NULL ||
+         strstr(raw, "No such file or directory") != NULL ||
+         strstr(raw, "unknown argument") != NULL ||
+         strstr(raw, "unrecognized command-line option") != NULL);
+    *out_setup_error = rc < 0 || rc == 127 || log_setup;
+    return rc;
+}
+
+static const char* tf_confirm_split(const TfCfg* cfg, const TfUnit* u, const char* mutant, size_t mutant_len, char* note, size_t note_cap)
+{
+    const char* verdict = "setup-error";
+    char src[PATH_MAX];
+    char clog[PATH_MAX];
+    char glog[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/confirm.c", cfg->work_dir);
+    snprintf(clog, sizeof(clog), "%s/confirm_clang.log", cfg->work_dir);
+    snprintf(glog, sizeof(glog), "%s/confirm_gcc.log", cfg->work_dir);
+    note[0] = '\0';
+    if (mutant == NULL || !tf_write_file(src, mutant, mutant_len))
+    {
+        snprintf(note, note_cap, "cannot write split confirmation input");
+    }
+    else
+    {
+        bool c_setup = false;
+        bool g_setup = false;
+        const int cst = tf_ask_reference(cfg->clang_bin, u, src, clog, cfg->timeout_sec, &c_setup);
+        const int gst = tf_ask_reference(cfg->gcc_bin, u, src, glog, cfg->timeout_sec, &g_setup);
+        if (c_setup || g_setup)
+        {
+            snprintf(note, note_cap, "reference setup failed (clang rc=%d, gcc rc=%d)", cst, gst);
+            verdict = "setup-error";
+        }
+        else if (cst > 128 || gst > 128)
+        {
+            snprintf(note, note_cap, "reference crashed or timed out (clang rc=%d, gcc rc=%d)", cst, gst);
+            verdict = "reference";
+        }
+        else if (cst == 0 && gst == 0)
+        {
+            verdict = "refused";
+        }
+        else if ((cst == 0) != (gst == 0))
+        {
+            verdict = "disagree";
+        }
+        else
+        {
+            verdict = "split";
+        }
+    }
+    (void)unlink(src);
+    (void)unlink(clog);
+    (void)unlink(glog);
+    return verdict;
+}
+
 static void tf_emit_event(const TfCfg* cfg, uint64_t seed, const TfFinding* f)
 {
     if (cfg->search.output != NULL && f->kind != TF_DIFF_NONE)
@@ -1824,7 +1908,8 @@ static void tf_emit_event(const TfCfg* cfg, uint64_t seed, const TfFinding* f)
         const TfUnit* const u = &cfg->units[f->unit_idx];
         char token[320];
         char cause[64];
-        char message[1200];
+        char message[1400];
+        char note[256] = { 0 };
         snprintf(token, sizeof(token), "%" PRIu64 ":%s:%" PRIu64, seed, u->name, f->unit_case);
         snprintf(cause, sizeof(cause), "O0:%s/O2:%s", tf_outcome_word(f->cc.outcome), tf_outcome_word(f->opt.outcome));
         snprintf(message, sizeof(message), "O0=%s | O2=%s", tf_strip_line_prefix(f->cc.message), tf_strip_line_prefix(f->opt.message));
@@ -1833,11 +1918,29 @@ static void tf_emit_event(const TfCfg* cfg, uint64_t seed, const TfFinding* f)
         char* mutant = NULL;
         size_t mutant_len = 0;
         const bool ok = tf_emit_mutant(u, &plan, &mutant, &mutant_len);
-        if (ok && mutant_len > 65536)
+        const char* kind = tf_diff_word(f->kind);
+        if (!ok || mutant == NULL)
+        {
+            kind = "setup-error";
+            snprintf(note, sizeof(note), "failed to emit mutant for confirmation");
+        }
+        else if (f->kind == TF_DIFF_SPLIT)
+        {
+            kind = tf_confirm_split(cfg, u, mutant, mutant_len, note, sizeof(note));
+        }
+        if (note[0] != '\0')
+        {
+            const size_t cur = strlen(message);
+            if (cur + strlen(note) + 4 < sizeof(message))
+            {
+                snprintf(message + cur, sizeof(message) - cur, " | %s", note);
+            }
+        }
+        if (ok && mutant != NULL && mutant_len > 65536)
         {
             mutant[65536] = '\0';
         }
-        wf_search_event(&cfg->search, token, tf_diff_word(f->kind), cause, message, ok && mutant != NULL ? mutant : "");
+        wf_search_event(&cfg->search, token, kind, cause, message, ok && mutant != NULL ? mutant : "");
         free(mutant);
     }
 }
@@ -2732,11 +2835,81 @@ static int tf_cmd_self_test(const TfCfg* cfg)
             }
         }
 
+        // 11. In-context split confirmation: quoted local header resolves under -iquote (becomes refused,
+        // not split), missing reference compiler becomes setup-error, and crashing reference becomes reference.
+        if (ok)
+        {
+            char qdir[PATH_MAX + 32];
+            char qhdr[PATH_MAX + 48];
+            char qsrc[PATH_MAX + 48];
+            char qlist[PATH_MAX + 32];
+            char qmodes[PATH_MAX + 32];
+            char qrefuse[PATH_MAX + 32];
+            char qcrash[PATH_MAX + 32];
+            char qev_ok[PATH_MAX + 32];
+            char qev_setup[PATH_MAX + 32];
+            char qev_crash[PATH_MAX + 32];
+            snprintf(qdir, sizeof(qdir), "%s/quoted", dir);
+            snprintf(qhdr, sizeof(qhdr), "%s/pairs.h", qdir);
+            snprintf(qsrc, sizeof(qsrc), "%s/uses_pairs.c", qdir);
+            snprintf(qlist, sizeof(qlist), "%s/qlist.tsv", dir);
+            snprintf(qmodes, sizeof(qmodes), "%s/qmodes.tsv", dir);
+            snprintf(qrefuse, sizeof(qrefuse), "%s/refuse_opt.sh", dir);
+            snprintf(qcrash, sizeof(qcrash), "%s/crash_clang.sh", dir);
+            snprintf(qev_ok, sizeof(qev_ok), "%s/qev_ok.tsv", dir);
+            snprintf(qev_setup, sizeof(qev_setup), "%s/qev_setup.tsv", dir);
+            snprintf(qev_crash, sizeof(qev_crash), "%s/qev_crash.tsv", dir);
+            static const char hdr_text[] = "typedef int PairVal;\n";
+            static const char src_text[] = "#include \"pairs.h\"\nPairVal pair_fn(PairVal a) { ; ; ; ; ; ; ; ; ; ; ; ; return a; }\n";
+            static const char ref_sh[] = "#!/bin/sh\necho 'error: -fPIE is incompatible with -O0 fallback emission' >&2\nexit 1\n";
+            static const char cr_sh[] = "#!/bin/sh\nkill -SEGV $$\n";
+            char qlist_buf[PATH_MAX + 64];
+            char qmodes_buf[2048];
+            const int ln = snprintf(qlist_buf, sizeof(qlist_buf), "quoted/uses_pairs\t%s\n", qsrc);
+            const int mn = snprintf(qmodes_buf, sizeof(qmodes_buf), "test/base/pie\tO0\t%s\n" "test/base/pie\tO2\t%s\n", cfg->cc_bin[0], qrefuse);
+            ok = mkdir(qdir, 0755) == 0 &&
+                 tf_write_file(qhdr, hdr_text, sizeof(hdr_text) - 1) &&
+                 tf_write_file(qsrc, src_text, sizeof(src_text) - 1) &&
+                 ln > 0 && tf_write_file(qlist, qlist_buf, (size_t)ln) &&
+                 tf_write_file(qrefuse, ref_sh, sizeof(ref_sh) - 1) && chmod(qrefuse, 0755) == 0 &&
+                 tf_write_file(qcrash, cr_sh, sizeof(cr_sh) - 1) && chmod(qcrash, 0755) == 0 &&
+                 mn > 0 && tf_write_file(qmodes, qmodes_buf, (size_t)mn);
+            if (ok)
+            {
+                char* av_ok[] = { (char*)cfg->self, "run", "--modes", qmodes, "--profile", "test/base/pie", "--events", qev_ok, "--list", qlist, "--seed", "1", "--cases", "12", "--jobs", "1", "--max-findings", "12", NULL };
+                char* av_setup[] = { (char*)cfg->self, "run", "--modes", qmodes, "--profile", "test/base/pie", "--clang", "/nonexistent_buster_clang", "--events", qev_setup, "--list", qlist, "--seed", "1", "--cases", "12", "--jobs", "1", "--max-findings", "12", NULL };
+                char* av_crash[] = { (char*)cfg->self, "run", "--modes", qmodes, "--profile", "test/base/pie", "--clang", qcrash, "--events", qev_crash, "--list", qlist, "--seed", "1", "--cases", "12", "--jobs", "1", "--max-findings", "12", NULL };
+                ok = tf_self_expect("quoted header split confirm", av_ok, 1, "DIFF [split]", log, NULL, 0) &&
+                     tf_self_expect("missing reference setup-error", av_setup, 1, "DIFF [split]", log, NULL, 0) &&
+                     tf_self_expect("crashing reference confirm", av_crash, 1, "DIFF [split]", log, NULL, 0);
+            }
+            if (ok)
+            {
+                size_t l1 = 0, l2 = 0, l3 = 0;
+                bool b1 = false, b2 = false, b3 = false;
+                char* const e1 = tf_read_file(qev_ok, 0, &l1, &b1);
+                char* const e2 = tf_read_file(qev_setup, 0, &l2, &b2);
+                char* const e3 = tf_read_file(qev_crash, 0, &l3, &b3);
+                ok = e1 != NULL && strstr(e1, "\trefused\tO0:accepts/O2:refuses\t") != NULL &&
+                     e2 != NULL && strstr(e2, "\tsetup-error\tO0:accepts/O2:refuses\t") != NULL && strstr(e2, "\tsplit\t") == NULL &&
+                     e3 != NULL && strstr(e3, "\treference\tO0:accepts/O2:refuses\t") != NULL && strstr(e3, "\tsplit\t") == NULL;
+                if (!ok)
+                {
+                    fprintf(stderr, "wf_tokfuzz self-test FAIL (in-context confirm): ok=%s setup=%s crash=%s\n",
+                            e1 != NULL ? e1 : "(null)", e2 != NULL ? e2 : "(null)", e3 != NULL ? e3 : "(null)");
+                }
+                free(e1);
+                free(e2);
+                free(e3);
+            }
+            tf_remove_flat_dir(qdir);
+        }
+
         tf_remove_flat_dir(dir);
     }
     if (ok)
     {
-        printf("wf_tokfuzz self-test: PASS (clean control, list invariance, known list, planted split/message-diff/crash, lost-case checks, replay, --seconds, directive skip, mode table)\n");
+        printf("wf_tokfuzz self-test: PASS (clean control, list invariance, known list, planted split/message-diff/crash, lost-case checks, replay, --seconds, directive skip, mode table, in-context confirm)\n");
     }
     return ok ? 0 : 1;
 }
@@ -2751,7 +2924,7 @@ static void tf_usage(void)
             "usage: wf_tokfuzz [run] [options] [FILE.c...]\n"
             "       wf_tokfuzz replay SEED:UNIT:CASE [options] [FILE.c...]\n"
             "       wf_tokfuzz self-test [--cc BIN] [--opt BIN]\n"
-            "options: --cc BIN --opt BIN --modes FILE --profile NAME --events FILE\n"
+            "options: --cc BIN --opt BIN --clang BIN --gcc BIN --modes FILE --profile NAME --events FILE\n"
             "         --seed N --seconds N --cases N --per-unit N --select K/M --jobs N\n"
             "         --list FILE --known FILE --flag ARG --max-bytes N --max-findings N\n"
             "         --timeout N --dir DIR --print-mutant\n");
@@ -2779,6 +2952,8 @@ int main(int argc, char** argv)
         const char* cc_path = "build/buster-cc";
         const char* opt_path = "build/buster-opt";
         const char* opt_fault = NULL;
+        cfg.clang_bin = "clang";
+        cfg.gcc_bin = "gcc";
         cfg.opt_adds_o2 = true;
         cfg.seed = 1u;
         cfg.seconds = 10.0;
@@ -2817,6 +2992,14 @@ int main(int argc, char** argv)
             {
                 opt_fault = argv[argi++];
                 cfg.has_legacy_driver = true;
+            }
+            else if (strcmp(a, "--clang") == 0 && argi < argc)
+            {
+                cfg.clang_bin = argv[argi++];
+            }
+            else if (strcmp(a, "--gcc") == 0 && argi < argc)
+            {
+                cfg.gcc_bin = argv[argi++];
             }
             else if ((strcmp(a, "--modes") == 0 || strcmp(a, "--profile") == 0 || strcmp(a, "--events") == 0) && argi < argc)
             {

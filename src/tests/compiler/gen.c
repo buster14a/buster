@@ -2417,10 +2417,15 @@ static bool gen_test_object(GenUnit* u)
     char object[PATH_MAX], log[PATH_MAX];
     snprintf(object, sizeof(object), "%s/test.o", u->dir);
     snprintf(log, sizeof(log), "%s/test.log", u->dir);
+    uint32_t initial_kept = 0;
+    for (uint32_t i = 0; i < u->count; i += 1)
+    {
+        initial_kept += u->in_test[i] ? 1 : 0;
+    }
     uint32_t stack[2u * BUSTER_GEN_UNIT][2];
     uint32_t top = 0u;
-    int status = gen_compile(u, 0u, u->count, object, log);
-    if (status != 0)
+    int status = initial_kept > 0 ? gen_compile(u, 0u, u->count, object, log) : 0;
+    if (initial_kept > 0 && status != 0)
     {
         stack[0][0] = 0u;
         stack[0][1] = u->count;
@@ -2466,7 +2471,6 @@ static bool gen_test_object(GenUnit* u)
         }
     }
     uint32_t kept = 0;
-    uint32_t refused = 0;
     bool exec_failed = false;
     for (uint32_t i = 0; i < u->count; i += 1)
     {
@@ -2476,7 +2480,6 @@ static bool gen_test_object(GenUnit* u)
         }
         else if (u->verdicts[i].result == GEN_REFUSED || u->verdicts[i].result == GEN_CRASH)
         {
-            refused += 1;
             if (strstr(u->verdicts[i].reason, "status 127:") != NULL || strstr(u->verdicts[i].reason, "status -1:") != NULL)
             {
                 exec_failed = true;
@@ -2484,7 +2487,7 @@ static bool gen_test_object(GenUnit* u)
         }
     }
     bool ok = false;
-    if (kept == 0 && refused > 0 && !exec_failed)
+    if (kept == 0 && !exec_failed)
     {
         u->all_refused = true;
         ok = true;
@@ -3002,7 +3005,7 @@ static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* n
                 GenCase* const c = &cases[begin + i];
                 c->verdict = verdicts[i];
                 c->tape = tapes[i];
-                if (gen_failed(verdicts[i].result))
+                if (gen_failed(verdicts[i].result) && verdicts[i].result != GEN_REFUSED)
                 {
                     const int unit_status = verdicts[i].unit_status;
                     ok = gen_judge(cfg, cfg->mode, dir, false, &c->tape, 1u, &c->verdict);
@@ -3245,10 +3248,17 @@ static bool gen_replay(const GenCfg* cfg)
     {
         gen_print_program(mode, &tape);
         ok = gen_judge(cfg, mode, cfg->dir, false, &tape, 1u, &verdict);
-        if (ok && cfg->replay_shrink && verdict.result != GEN_RIGHT && verdict.result != GEN_INVALID && verdict.result != GEN_DISAGREE)
+        if (ok && cfg->replay_shrink && gen_failed(verdict.result))
         {
             (void)gen_shrink(cfg, mode, cfg->dir, &tape, verdict.result, verdict.reason);
             ok = gen_judge(cfg, mode, cfg->dir, false, &tape, 1u, &verdict);
+            if (ok)
+            {
+                char shrunk_token[BUSTER_GEN_TOKEN];
+                gen_token(mode, &tape, shrunk_token);
+                printf("shrunk: %s\n", shrunk_token);
+                gen_print_program(mode, &tape);
+            }
         }
         if (ok)
         {
