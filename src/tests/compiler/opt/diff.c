@@ -53,6 +53,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "../search.h"
 
 #define BUSTER_DIFF_LEVELS 3u
 #define BUSTER_DIFF_MAX_JOBS 64u
@@ -91,6 +92,8 @@ struct DiffCfg
     const char* fault_name; // --fault NAME INDEX: the self-test's faulty compiler (diff_faulty_cc)
     const char* fault_index;
     const char* wf_cc;
+    bool has_legacy_driver;
+    WfSearch search;
     const char* objcheck;
     const char* clang;
     const char* csmith;
@@ -221,27 +224,39 @@ static void diff_remove_dir(const char* dir)
 
 // Compiles with the optimizing driver: ARGS, which has the unit, its level and its flags, then --bisect-fn=FIRST..LAST and
 // what MODE says. Its messages are in LOG.
-static int diff_compile(const DiffCfg* cfg, char* const* args, uint32_t arg_count, uint32_t first, uint32_t last, const char* mode, const char* object, const char* log)
+static int diff_compile(const DiffCfg* cfg, uint32_t level, char* const* args, uint32_t arg_count, uint32_t first, uint32_t last, const char* mode, const char* object, const char* log)
 {
-    char* argv[BUSTER_DIFF_MAX_ARGS + 16u];
+    char* argv[BUSTER_DIFF_MAX_ARGS + BUSTER_SEARCH_ARGS + 16];
     char range[64];
-    uint32_t n = 0u;
+    uint32_t n = 0;
     snprintf(range, sizeof(range), "--bisect-fn=%u..%u", first, last);
-    for (uint32_t i = 0u; i < cfg->wf_opt_words; i += 1u)
+    if (cfg->search.modes != NULL && level >= 1 && level <= 3)
     {
-        argv[n] = (char*)cfg->wf_opt[i];
-        n += 1u;
+        const WfCommand* const cmd = &cfg->search.command[level];
+        for (uint32_t i = 0; i < cmd->count; i += 1)
+        {
+            argv[n] = cmd->words[i];
+            n += 1;
+        }
     }
-    for (uint32_t i = 0u; i < arg_count && i < BUSTER_DIFF_MAX_ARGS; i += 1u)
+    else
+    {
+        for (uint32_t i = 0; i < cfg->wf_opt_words; i += 1)
+        {
+            argv[n] = (char*)cfg->wf_opt[i];
+            n += 1;
+        }
+    }
+    for (uint32_t i = 0; i < arg_count && i < BUSTER_DIFF_MAX_ARGS; i += 1)
     {
         argv[n] = args[i];
-        n += 1u;
+        n += 1;
     }
     argv[n] = range;
-    argv[n + 1u] = (char*)mode;
-    argv[n + 2u] = "-o";
-    argv[n + 3u] = (char*)object;
-    argv[n + 4u] = NULL;
+    argv[n + 1] = (char*)mode;
+    argv[n + 2] = "-o";
+    argv[n + 3] = (char*)object;
+    argv[n + 4] = NULL;
     (void)unlink(object);
     return diff_exec(argv, NULL, log, NULL, BUSTER_DIFF_COMPILE_SECONDS);
 }
@@ -269,6 +284,7 @@ struct DiffTarget
 {
     char* const* args;
     uint32_t arg_count;
+    uint32_t level;      // 1..3 when selecting from cfg->search.command[], or 0 for legacy wf_opt
     const char* dir;     // where the search keeps its files
     const char* command; // a shell command that ends with 0 when the program with the object $OBJECT is right
     int status;
@@ -301,7 +317,7 @@ static bool diff_probe(const DiffCfg* cfg, const DiffTarget* t, uint32_t first, 
     snprintf(exe, sizeof(exe), "%s/bisect", t->dir);
     snprintf(out, sizeof(out), "%s/bisect.out", t->dir);
     snprintf(log, sizeof(log), "%s/bisect.log", t->dir);
-    bool right = diff_compile(cfg, t->args, t->arg_count, first, last, "--opt-list", object, log) == 0;
+    bool right = diff_compile(cfg, t->level, t->args, t->arg_count, first, last, "--opt-list", object, log) == 0;
     if (right && t->command != NULL)
     {
         char* argv[] = { "/bin/sh", "-c", (char*)t->command, NULL };
@@ -321,7 +337,7 @@ static uint32_t diff_functions(const DiffCfg* cfg, const DiffTarget* t, uint32_t
     snprintf(object, sizeof(object), "%s/list.o", t->dir);
     snprintf(log, sizeof(log), "%s/list.log", t->dir);
     uint32_t count = 0u;
-    FILE* const file = diff_compile(cfg, t->args, t->arg_count, BUSTER_DIFF_NOTHING, BUSTER_DIFF_NOTHING, "--opt-list", object, log) == 0 ? fopen(log, "r") : NULL;
+    FILE* const file = diff_compile(cfg, t->level, t->args, t->arg_count, BUSTER_DIFF_NOTHING, BUSTER_DIFF_NOTHING, "--opt-list", object, log) == 0 ? fopen(log, "r") : NULL;
     while (file != NULL && fgets(line, sizeof(line), file) != NULL)
     {
         uint32_t index = 0u;
@@ -439,6 +455,7 @@ struct DiffCase
     bool done;
     DiffLeftOut left_out;
     DiffVerdict verdict[DIFF_COMPILERS];
+    bool crashed[DIFF_COMPILERS];
     char reason[DIFF_COMPILERS][160];
     DiffCulprit culprit; // of the first optimized level that is wrong, or else of buster-cc's program
 };
@@ -675,15 +692,40 @@ static void diff_judge(const DiffCfg* cfg, const char* unit, const char* dir, Di
     {
         snprintf(object[c], sizeof(object[c]), "%s/%s.o", dir, diff_compiler_names[c]);
         result->verdict[c] = DIFF_NOT_RUN;
+        result->crashed[c] = false;
     }
     result->left_out = diff_reference(cfg, unit, dir, answer, &status);
-    if (result->left_out == DIFF_USED && cfg->wf_cc != NULL)
+    if (result->left_out == DIFF_USED && (cfg->wf_cc != NULL || cfg->search.modes != NULL))
     {
-        char* argv[] = { (char*)cfg->wf_cc, BUSTER_DIFF_FLAGS, include, "-c", (char*)unit, "-o", object[DIFF_O0], NULL };
+        char* argv[BUSTER_SEARCH_ARGS + 16];
+        uint32_t n = 0;
+        if (cfg->search.modes != NULL)
+        {
+            const WfCommand* const cmd = &cfg->search.command[0];
+            for (uint32_t i = 0; i < cmd->count; i += 1)
+            {
+                argv[n] = cmd->words[i];
+                n += 1;
+            }
+        }
+        else
+        {
+            argv[n] = (char*)cfg->wf_cc;
+            n += 1;
+        }
+        char* const tail[] = { BUSTER_DIFF_FLAGS, include, "-c", (char*)unit, "-o", object[DIFF_O0] };
+        for (uint32_t i = 0; i < BUSTER_DIFF_COUNT(tail); i += 1)
+        {
+            argv[n] = tail[i];
+            n += 1;
+        }
+        argv[n] = NULL;
         snprintf(log, sizeof(log), "%s/O0.log", dir);
-        if (diff_exec(argv, NULL, log, NULL, BUSTER_DIFF_COMPILE_SECONDS) != 0)
+        const int compiled = diff_exec(argv, NULL, log, NULL, BUSTER_DIFF_COMPILE_SECONDS);
+        if (compiled != 0)
         {
             result->verdict[DIFF_O0] = DIFF_REFUSED;
+            result->crashed[DIFF_O0] = compiled > 128;
             diff_last_line(log, unit, result->reason[DIFF_O0], sizeof(result->reason[DIFF_O0]));
         }
         else
@@ -694,10 +736,13 @@ static void diff_judge(const DiffCfg* cfg, const char* unit, const char* dir, Di
     for (uint32_t l = 0u; l < BUSTER_DIFF_LEVELS && result->left_out == DIFF_USED; l += 1u)
     {
         const uint32_t c = DIFF_O1 + l;
-        char* args[] = { BUSTER_DIFF_FLAGS, (char*)levels[l], "--opt-verify", include, "-c", (char*)unit };
+        char* mode_args[] = { BUSTER_DIFF_FLAGS, "--opt-verify", include, "-c", (char*)unit };
+        char* legacy_args[] = { BUSTER_DIFF_FLAGS, (char*)levels[l], "--opt-verify", include, "-c", (char*)unit };
+        char* const* const args = cfg->search.modes != NULL ? mode_args : legacy_args;
+        const uint32_t arg_count = cfg->search.modes != NULL ? BUSTER_DIFF_COUNT(mode_args) : BUSTER_DIFF_COUNT(legacy_args);
         uint32_t same = DIFF_O1;
         snprintf(log, sizeof(log), "%s/%s.log", dir, diff_compiler_names[c]);
-        const int compiled = diff_compile(cfg, args, BUSTER_DIFF_COUNT(args), 0u, BUSTER_DIFF_NOTHING, "--opt-strict", object[c], log);
+        const int compiled = diff_compile(cfg, l + 1, args, arg_count, 0, BUSTER_DIFF_NOTHING, "--opt-strict", object[c], log);
         while (compiled == 0 && same < c && (result->verdict[same] == DIFF_REFUSED || !diff_same_file(object[same], object[c])))
         {
             same += 1u;
@@ -705,6 +750,7 @@ static void diff_judge(const DiffCfg* cfg, const char* unit, const char* dir, Di
         if (compiled != 0)
         {
             result->verdict[c] = DIFF_REFUSED;
+            result->crashed[c] = compiled > 128;
             diff_last_line(log, unit, result->reason[c], sizeof(result->reason[c]));
         }
         else if (same < c)
@@ -718,14 +764,17 @@ static void diff_judge(const DiffCfg* cfg, const char* unit, const char* dir, Di
         }
         if (result->verdict[c] == DIFF_WRONG && !result->culprit.found && result->culprit.why[0] == '\0')
         {
-            const DiffTarget target = { args, BUSTER_DIFF_COUNT(args), dir, NULL, status, answer };
+            const DiffTarget target = { args, arg_count, l + 1, dir, NULL, status, answer };
             result->culprit = diff_bisect(cfg, &target);
         }
     }
     if (result->verdict[DIFF_O0] == DIFF_WRONG && result->verdict[DIFF_O2] == DIFF_RIGHT)
     {
-        char* args[] = { BUSTER_DIFF_FLAGS, "-O2", include, "-c", (char*)unit };
-        const DiffTarget target = { args, BUSTER_DIFF_COUNT(args), dir, NULL, status, answer };
+        char* mode_args[] = { BUSTER_DIFF_FLAGS, include, "-c", (char*)unit };
+        char* legacy_args[] = { BUSTER_DIFF_FLAGS, "-O2", include, "-c", (char*)unit };
+        char* const* const args = cfg->search.modes != NULL ? mode_args : legacy_args;
+        const uint32_t arg_count = cfg->search.modes != NULL ? BUSTER_DIFF_COUNT(mode_args) : BUSTER_DIFF_COUNT(legacy_args);
+        const DiffTarget target = { args, arg_count, 2, dir, NULL, status, answer };
         result->culprit = diff_bisect(cfg, &target);
     }
     bool wrong = false;
@@ -912,12 +961,67 @@ struct DiffTotals
 
 static const char* const diff_left_out_names[DIFF_LEFT_OUT_KINDS] = { "", "no program", "no end in time", "too slow without optimization", "clang's levels disagree", "undefined" };
 
+static void diff_emit_case_events(const DiffCfg* cfg, uint32_t i, const char* name, const DiffCase* c)
+{
+    if (cfg->search.output != NULL && c->left_out == DIFF_USED)
+    {
+        bool any = false;
+        for (uint32_t k = 0; k < DIFF_COMPILERS; k += 1)
+        {
+            const DiffVerdict v = c->verdict[k];
+            any = any || v == DIFF_WRONG || v == DIFF_MALFORMED || v == DIFF_REFUSED;
+        }
+        if (any)
+        {
+            char unit_path[PATH_MAX];
+            if (cfg->file_count != 0)
+            {
+                snprintf(unit_path, sizeof(unit_path), "%s", cfg->files[i]);
+            }
+            else
+            {
+                snprintf(unit_path, sizeof(unit_path), "%s/%u-%.100s/case.c", cfg->dir, i, name);
+            }
+            size_t bytes = 0;
+            char* const source = diff_read(unit_path, &bytes);
+            if (source != NULL && bytes > 65536)
+            {
+                source[65536] = '\0';
+            }
+            char token[BUSTER_DIFF_NAME_BYTES + 16];
+            const char* const prefix = cfg->file_count != 0 ? "unit" : cfg->from_yarpgen ? "yarpgen" : "csmith";
+            snprintf(token, sizeof(token), "%s:%s", prefix, name);
+            for (uint32_t k = 0; k < DIFF_COMPILERS; k += 1)
+            {
+                const DiffVerdict v = c->verdict[k];
+                if (v == DIFF_WRONG || v == DIFF_MALFORMED || v == DIFF_REFUSED)
+                {
+                    const bool is_fallback = v == DIFF_REFUSED && (strstr(c->reason[k], "fallback") != NULL || strstr(c->reason[k], "strict") != NULL);
+                    const char* const kind = v == DIFF_WRONG ? "wrong" : v == DIFF_MALFORMED ? "malformed" : c->crashed[k] ? "crash" : is_fallback ? "fallback" : "refused";
+                    char message[384];
+                    if (v == DIFF_WRONG && c->culprit.found && (c->culprit.plain ? k == DIFF_O0 : k >= DIFF_O1))
+                    {
+                        snprintf(message, sizeof(message), "%s | culprit=%s (%s)", c->reason[k], c->culprit.name, c->culprit.plain ? "O0" : "opt");
+                    }
+                    else
+                    {
+                        snprintf(message, sizeof(message), "%s", c->reason[k]);
+                    }
+                    wf_search_event(&cfg->search, token, kind, diff_compiler_names[k], message, source != NULL ? source : "");
+                }
+            }
+            free(source);
+        }
+    }
+}
+
 // Prints what is wrong with the case NAME and adds it to TOTALS.
 static void diff_report_case(const DiffCfg* cfg, uint32_t i, const DiffCase* c, DiffKnown* known, uint32_t known_count, DiffTotals* totals)
 {
     char name[BUSTER_DIFF_NAME_BYTES];
     diff_case_name(cfg, i, name, sizeof(name));
     totals->left_out[c->left_out] += 1u;
+    diff_emit_case_events(cfg, i, name, c);
     for (uint32_t k = 0u; k < DIFF_COMPILERS; k += 1u)
     {
         static const char* const kinds[] = { [DIFF_RIGHT] = "right", [DIFF_WRONG] = "wrong", [DIFF_REFUSED] = "refused", [DIFF_MALFORMED] = "malformed", [DIFF_NOT_RUN] = "not run" };
@@ -963,7 +1067,7 @@ static void diff_report_case(const DiffCfg* cfg, uint32_t i, const DiffCase* c, 
 }
 
 // Prints the run's totals. Whether everything is as it must be.
-static bool diff_report(const DiffCfg* cfg, const DiffCase* results, DiffKnown* known, uint32_t known_count)
+static bool diff_report(const DiffCfg* cfg, const DiffCase* results, DiffKnown* known, uint32_t known_count, bool workers_ok)
 {
     const uint32_t count = diff_case_count(cfg);
     DiffTotals totals = { 0 };
@@ -985,6 +1089,12 @@ static bool diff_report(const DiffCfg* cfg, const DiffCase* results, DiffKnown* 
                    known[i].issue, known[i].result);
         }
     }
+    bool events_ok = cfg->search.output == NULL || (fflush(cfg->search.output) == 0 && !ferror(cfg->search.output));
+    if (workers_ok && lost == 0 && events_ok && cfg->search.output != NULL)
+    {
+        wf_search_total(&cfg->search, count, totals.left_out[DIFF_USED]);
+        events_ok = fflush(cfg->search.output) == 0 && !ferror(cfg->search.output);
+    }
     printf("%u programs, %u compared with clang's answers", count, totals.left_out[DIFF_USED]);
     for (uint32_t k = 1u; k < DIFF_LEFT_OUT_KINDS; k += 1u)
     {
@@ -1005,7 +1115,7 @@ static bool diff_report(const DiffCfg* cfg, const DiffCase* results, DiffKnown* 
     }
     printf("  %u known failures, %u new, %u listed that didn't happen%s\n", totals.known, totals.failures, totals.stale, lost != 0u ? ", and some programs were never judged" : "");
     // A run in which the optimizer, or clang, answers for few programs says nothing.
-    return lost == 0u && totals.failures == 0u && totals.stale == 0u && totals.right[DIFF_O2] != 0u && totals.left_out[DIFF_USED] * 2u >= count;
+    return events_ok && lost == 0u && totals.failures == 0u && totals.stale == 0u && totals.right[DIFF_O2] != 0u && totals.left_out[DIFF_USED] * 2u >= count;
 }
 
 static int diff_campaign(DiffCfg* cfg)
@@ -1014,9 +1124,9 @@ static int diff_campaign(DiffCfg* cfg)
     const uint32_t count = diff_case_count(cfg);
     const uint32_t known_count = diff_read_known(cfg->known, known);
     DiffCase* const results = mmap(NULL, sizeof(DiffCase) * count, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    bool ok = known_count != UINT32_MAX && results != MAP_FAILED;
-    ok = ok && diff_run_cases(cfg, results);
-    ok = known_count != UINT32_MAX && results != MAP_FAILED && diff_report(cfg, results, known, known_count) && ok;
+    const bool prepared = known_count != UINT32_MAX && results != MAP_FAILED;
+    const bool workers_ok = prepared && diff_run_cases(cfg, results);
+    const bool ok = prepared && diff_report(cfg, results, known, known_count, workers_ok) && workers_ok;
     if (ok && !cfg->keep_dir)
     {
         diff_remove_dir(cfg->dir);
@@ -1030,7 +1140,7 @@ static int diff_campaign(DiffCfg* cfg)
 
 static int diff_bisect_unit(const DiffCfg* cfg, char* const* args, uint32_t arg_count)
 {
-    const DiffTarget target = { args, arg_count, cfg->dir, cfg->test, 0, NULL };
+    const DiffTarget target = { args, arg_count, 0, cfg->dir, cfg->test, 0, NULL };
     const DiffCulprit c = diff_bisect(cfg, &target);
     diff_print_culprit(&c);
     if (!cfg->keep_dir)
@@ -1389,6 +1499,76 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
     return ok;
 }
 
+// Checks --modes with a multi-word subcommand (#7187) and --events recording both a wrong level and a refusal.
+static bool diff_check_search(const DiffCfg* cfg)
+{
+    char dir[PATH_MAX];
+    char stub[PATH_MAX];
+    char modes[PATH_MAX];
+    char unit[PATH_MAX];
+    char events[PATH_MAX];
+    char out[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s/check-search", cfg->dir);
+    snprintf(stub, sizeof(stub), "%s/buster-stub", dir);
+    snprintf(modes, sizeof(modes), "%s/modes.tsv", dir);
+    snprintf(unit, sizeof(unit), "%s/case.c", dir);
+    snprintf(events, sizeof(events), "%s/events.tsv", dir);
+    snprintf(out, sizeof(out), "%s/out.log", dir);
+    char script[4096];
+    snprintf(script, sizeof(script),
+             "#!/bin/sh\n"
+             "set -e\n"
+             "sub=\"$1\"; shift\n"
+             "if [ \"$sub\" != \"cc\" ]; then echo 'bad subcommand' >&2; exit 2; fi\n"
+             "mode=\"$1\"; shift\n"
+             "if [ \"$mode\" = \"wrong\" ]; then exec \"%s\" faulty-cc \"%s\" f0 0 \"$@\"; fi\n"
+             "if [ \"$mode\" = \"refuse\" ]; then echo 'stub: error: planted refusal' >&2; exit 1; fi\n"
+             "exec \"%s\" \"$@\"\n",
+             cfg->self, cfg->wf_opt[0], cfg->wf_opt[0]);
+    char table[4096];
+    snprintf(table, sizeof(table),
+             "# profile\tlevel\tcommand\n"
+             "v3/base/plain\tO0\t%s\tcc\tok\t-O0\n"
+             "v3/base/plain\tO1\t%s\tcc\trefuse\t-O1\n"
+             "v3/base/plain\tO2\t%s\tcc\twrong\t-O2\n"
+             "v3/base/plain\tO3\t%s\tcc\tok\t-O3\n",
+             stub, stub, stub, stub);
+    bool ok = (mkdir(dir, 0755) == 0 || errno == EEXIST) &&
+              diff_write(stub, script, strlen(script)) &&
+              chmod(stub, 0755) == 0 &&
+              diff_write(modes, table, strlen(table)) &&
+              diff_write(unit, BUSTER_DIFF_PLAIN, strlen(BUSTER_DIFF_PLAIN));
+    char* argv[] = {
+        (char*)cfg->self,
+        "units",
+        "--modes",
+        modes,
+        "--profile",
+        "v3/base/plain",
+        "--events",
+        events,
+        "--clang",
+        (char*)cfg->clang,
+        "--jobs",
+        "1",
+        unit,
+        NULL,
+    };
+    const int status = ok ? diff_exec(argv, NULL, out, NULL, 120) : -1;
+    size_t ev_bytes = 0;
+    char* const ev = ok ? diff_read(events, &ev_bytes) : NULL;
+    const bool has_refuse = ev != NULL && strstr(ev, "unit:case.c\trefused\tO1\t") != NULL && strstr(ev, "planted refusal") != NULL;
+    const bool has_wrong = ev != NULL && strstr(ev, "unit:case.c\twrong\tO2\t") != NULL;
+    const bool has_total = ev != NULL && strstr(ev, "total\t1\t1\n") != NULL;
+    ok = ok && status == 1 && has_refuse && has_wrong && has_total;
+    if (!ok)
+    {
+        fprintf(stderr, "wf_opt_diff self-test: FAIL: mode table and events (status=%d)\n%s\n", status, ev != NULL ? ev : "");
+    }
+    free(ev);
+    return ok;
+}
+
 static int diff_self_test(const DiffCfg* cfg)
 {
     const uint32_t count = BUSTER_DIFF_CHECKS;
@@ -1414,9 +1594,10 @@ static int diff_self_test(const DiffCfg* cfg)
         int status = -1;
         ok = pids[w] > 0 && waitpid(pids[w], &status, 0) == pids[w] && status == 0 && ok;
     }
+    ok = diff_check_search(cfg) && ok;
     if (ok)
     {
-        printf("wf_opt_diff self-test: %u checks PASS\n", count);
+        printf("wf_opt_diff self-test: %u checks PASS\n", count + 1);
     }
     return ok ? 0 : 1;
 }
@@ -1449,6 +1630,8 @@ static void diff_remove_checks(const DiffCfg* cfg)
         }
         diff_remove_dir(dir);
     }
+    snprintf(dir, sizeof(dir), "%s/check-search", cfg->dir);
+    diff_remove_dir(dir);
     diff_remove_dir(cfg->dir);
 }
 
@@ -1516,10 +1699,16 @@ static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
         else if (strcmp(a, "--wf-opt") == 0)
         {
             cfg->wf_opt[0] = diff_tool_path(value);
+            cfg->has_legacy_driver = true;
         }
         else if (strcmp(a, "--wf-cc") == 0)
         {
             cfg->wf_cc = value;
+            cfg->has_legacy_driver = true;
+        }
+        else if (strcmp(a, "--modes") == 0 || strcmp(a, "--profile") == 0 || strcmp(a, "--events") == 0)
+        {
+            ok = wf_search_option(&cfg->search, a, value);
         }
         else if (strcmp(a, "--objcheck") == 0)
         {
@@ -1606,18 +1795,25 @@ int main(int argc, char** argv)
         const bool bisect = strcmp(mode, "bisect") == 0 && cfg.test != NULL && rest > 0 && rest + 1 < argc && strcmp(argv[rest], "--") == 0 &&
                             (uint32_t)(argc - rest) < BUSTER_DIFF_MAX_ARGS;
         const bool self_test = strcmp(mode, "self-test") == 0 && rest == argc;
+        const bool has_modes = cfg.search.modes != NULL || cfg.search.profile != NULL;
+        const bool has_events = cfg.search.events != NULL;
+        const bool modes_ok = (cfg.search.modes == NULL) == (cfg.search.profile == NULL) &&
+                              (!has_modes || (!cfg.has_legacy_driver && cfg.fault_name == NULL && (generated || units)));
+        const bool events_ok = !has_events || (cfg.known == NULL && (generated || units));
+        const bool driver_ok = has_modes || cfg.wf_opt[0] != NULL;
         const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
-        if (cfg.wf_opt[0] == NULL || length <= 0 || !(generated || units || bisect || self_test))
+        if (rest < 0 || !driver_ok || !modes_ok || !events_ok || length <= 0 || !(generated || units || bisect || self_test))
         {
             fprintf(stderr, "usage: wf_opt_diff csmith --seeds A..B | yarpgen --seeds A..B | units FILE.c... | bisect --test COMMAND -- ARGS... | self-test, with\n"
-                            "       --wf-opt BIN [--wf-cc BIN] [--objcheck BIN] [--clang BIN] [--csmith BIN] [--csmith-include DIR]\n"
+                            "       --wf-opt BIN [--wf-cc BIN] [--modes FILE --profile HOST/TARGET/RELOCATION] [--events FILE]\n"
+                            "       [--objcheck BIN] [--clang BIN] [--csmith BIN] [--csmith-include DIR]\n"
                             "       [--yarpgen BIN] [--known FILE] [--allow-refusals] [--inline] [--jobs N] [--dir DIR]\n");
         }
         else if (!cfg.keep_dir && (snprintf(cfg.dir, sizeof(cfg.dir), "%s/wf_opt_diff.XXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp") < 0 || mkdtemp(cfg.dir) == NULL))
         {
             fprintf(stderr, "wf_opt_diff: can't make a directory: %s\n", strerror(errno));
         }
-        else
+        else if (wf_search_open(&cfg.search, has_modes ? 15 : 0))
         {
             cfg.wf_opt_words = 1u;
             if (cfg.fault_name != NULL)
@@ -1647,6 +1843,16 @@ int main(int argc, char** argv)
                     diff_remove_checks(&cfg);
                 }
             }
+            const bool closed = wf_search_close(&cfg.search);
+            if (!closed)
+            {
+                fprintf(stderr, "wf_opt_diff: can't write %s\n", cfg.search.events);
+                result = 1;
+            }
+        }
+        else if (!cfg.keep_dir)
+        {
+            diff_remove_dir(cfg.dir);
         }
     }
     return result;
