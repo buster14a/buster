@@ -2808,13 +2808,33 @@ static bool eq_is_linked_load(EqRun* run, EqState* s, const EqInsn* in, const Eq
     return done;
 }
 
+// Whether the path says that the conditional move IN moves (1), that it doesn't (0), or neither (2). The path's facts are asked together, as at a branch: clang's code
+// branches there, and has gone one way.
+static uint32_t eq_way_of(EqRun* run, EqState* s, const EqInsn* in)
+{
+    Eq* const q = &run->q;
+    const EqBit c = eq_condition_bit(run, s, in->cc);
+    uint32_t known = eq_known(&s->path, c);
+    if (known == 2 && s->side == 1 && !run->pair)
+    {
+        known = eq_meet(q, &s->path, c, BUSTER_EQ_BRANCH_STEPS, NULL) == BUSTER_EQ_FALSE             ? 0
+                : eq_meet(q, &s->path, eq_not(c), BUSTER_EQ_BRANCH_STEPS, NULL) == BUSTER_EQ_FALSE ? 1
+                                                                                                  : 2;
+        if (known != 2)
+        {
+            eq_learn(q, &s->path, known == 1 ? c : eq_not(c));
+        }
+    }
+    return known;
+}
+
 // Arithmetic between a frame address and an unknown makes a pointer into a local, which the local's own address must be part
-// of. A constant distance leaves it in the frame.
+// of. A constant distance leaves it in the frame. So does a conditional move whose way the path knows, as a branch would.
 static void eq_prepare_pointers(EqRun* run, EqState* s, const EqInsn* in)
 {
     Eq* const q = &run->q;
     const bool sums = in->op == EQ_X_ADD || in->op == EQ_X_SUB || in->op == EQ_X_CMP || in->op == EQ_X_XOR || in->op == EQ_X_AND || in->op == EQ_X_OR || in->op == EQ_X_TEST || in->op == EQ_X_CMOV;
-    if (sums && in->width == 64u && in->count == 2u)
+    if (sums && in->width == 64u && in->count == 2u && (in->op != EQ_X_CMOV || eq_way_of(run, s, in) == 2))
     {
         const EqTerm v[2] = { eq_value(run, s, in, &in->v[0], 64u), eq_value(run, s, in, &in->v[1], 64u) };
         for (uint32_t k = 0u; k < 2u; k += 1u)

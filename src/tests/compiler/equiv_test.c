@@ -567,6 +567,11 @@ static const EqPair eq_pairs[] = {
     { "product_even", '=', "ul product_even(ul x) { return x / 28; }", "ul product_even(ul x) { return (ul)((unsigned __int128)(x >> 2) * 0x4924924924924925ul >> 64) >> 1; }" },
     { "product_twice", '!', "ul product_twice(ul x) { return x / 28; }", "ul product_twice(ul x) { return (ul)((unsigned __int128)(x >> 2) * 0x4924924924924925ul >> 64); }" },
     { "code_missing", '!', "int code_missing(int x) { return x; }", BUSTER_EQ_ASM("code_missing", "") },
+    // A conditional move between two places of one array is the branch that clang's code has, and leaves the array in the frame (#7020).
+    { "place_moved", '=', "int place_moved(int c) { int a[2]; int* p = c >= 0 ? a + 1 : a; return (int)((char*)p - (char*)a); }",
+      BUSTER_EQ_ASM("place_moved", "leaq -16(%rsp), %rax\\n leaq -12(%rsp), %rcx\\n testl %edi, %edi\\n cmovnsq %rcx, %rax\\n leaq -16(%rsp), %rdx\\n subq %rdx, %rax\\n retq") },
+    { "place_moved_back", '!', "int place_moved_back(int c) { int a[2]; int* p = c >= 0 ? a + 1 : a; return (int)((char*)p - (char*)a); }",
+      BUSTER_EQ_ASM("place_moved_back", "leaq -16(%rsp), %rax\\n leaq -12(%rsp), %rcx\\n testl %edi, %edi\\n cmovsq %rcx, %rax\\n leaq -16(%rsp), %rdx\\n subq %rdx, %rax\\n retq") },
     // Memory: which stores and loads may change places, and which bytes are touched.
     { "stores", '=', "void stores(int* p) { p[0] = 1; p[1] = 2; }", "void stores(int* p) { p[1] = 2; p[0] = 1; }" },
     { "stores_alias", '!', "void stores_alias(int* p, int* q) { *p = 1; *q = 2; }", "void stores_alias(int* p, int* q) { *q = 2; *p = 1; }" },
