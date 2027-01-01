@@ -1374,7 +1374,8 @@ static bool wf_ke_returns_it(WfEmit* e, uint8_t value)
         const bool mine = last->dst_reg == value;
         const bool extends = last->op == WF_MOP2_ZEXT_RR || last->op == WF_MOP2_ZEXT_RM || last->op == WF_MOP2_SEXT_RR || last->op == WF_MOP2_SEXT_RM;
         const bool plain = last->op == WF_MOP2_MOV_RR || last->op == WF_MOP2_MOV_RI32 || last->op == WF_MOP2_LEA_SIB || last->op == WF_MOP2_LOAD || last->op == WF_MOP2_RELOAD_LOAD;
-        const bool sum = (last->op == WF_MOP2_ADD_RR || last->op == WF_MOP2_ADD_RI) && last->src0_reg == value;
+        // What is added may stand in memory, in the frame for one, and a lea has no such form.
+        const bool sum = (last->op == WF_MOP2_ADD_RR || last->op == WF_MOP2_ADD_RI) && last->src0_reg == value && (last->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0;
         if (mine && whole && sum)
         {
             last->src1_reg = last->op == WF_MOP2_ADD_RR ? last->src1_reg : BUSTER_WF_EMIT_NONE;
