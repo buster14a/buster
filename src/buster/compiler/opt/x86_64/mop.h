@@ -243,6 +243,7 @@ enum WfOptMopOp
     WF_MOP2_BLSI = 42,   // BMI1: dst = src0 & -src0
     WF_MOP2_NEG = 43,
     WF_MOP2_NOT = 44,
+    // With no destination, two RESULTs collect both outputs of the divide in parallel.
     WF_MOP2_IDIV = 45, // fixed rax/rdx: quo in rax
     WF_MOP2_UDIV = 46, // fixed rax/rdx: quo in rax
     WF_MOP2_IREM = 47, // fixed rax/rdx: rem in rdx
@@ -344,7 +345,7 @@ enum WfOptMopOp
     WF_MOP2_WIDE = 123,     // an __int128 or long double operation: dst = src0 op src1 (and idx, for FMA), what in imm32
                             // (wf_b2_wide_pack)
 
-    WF_MOP2_RESULT = 124,   // the aggregate the call just before returned in registers, of class cc_scale, to [rbp + disp]
+    WF_MOP2_RESULT = 124,   // register cc_scale after a call or divide, or a call's aggregate of class cc_scale to [rbp + disp]
 
     WF_MOP2_X86 = 125,      // dst = the instruction imm32 (enum WfOptX86) of src0 and, for one of two operands, src1; no dst
                             // for a prefetch or pause, and no src0 for one of x86.nul's

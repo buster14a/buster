@@ -6262,6 +6262,82 @@ static bool wf_opt_global_align(const WfGateCfg* cfg)
     return ok;
 }
 
+// GNU objdump's suffixes distinguish 32- and 64-bit divides even when the divisor is in an extended register.
+static bool wf_opt_divmod(const WfGateCfg* cfg)
+{
+    static const struct
+    {
+        const char* name;
+        const char* divides;
+    } cases[] = {
+        { "s32_qr", "idivl" },
+        { "s32_rq", "idivl" },
+        { "u32_qr", "divl" },
+        { "u32_rq", "divl" },
+        { "s64_qr", "idivq" },
+        { "s64_rq", "idivq" },
+        { "u64_qr", "divq" },
+        { "u64_rq", "divq" },
+        { "sum", "idivl" },
+        { "digits", "divl" },
+        { "interleaved", "idivq idivq" },
+        { "changed", "idivl idivl" },
+        { "reloaded", "idivl idivl" },
+        { "saved", "idivl" },
+        { "new_dividend", "idivl idivl" },
+        { "mixed", "idivl divl" },
+        { "separate", "idivl idivl" },
+    };
+    const uint32_t count = sizeof(cases) / sizeof(cases[0]);
+    char found[sizeof(cases) / sizeof(cases[0])][32] = { 0 };
+    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], log[PATH_MAX], dis[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/divmod.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/divmod.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/divmod", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/divmod.log", cfg->tmp_dir);
+    snprintf(dis, sizeof(dis), "%s/divmod.dis", cfg->tmp_dir);
+    char* cc[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+    char* dump[] = { "objdump", "-d", "-Msuffix", "--no-show-raw-insn", obj, NULL };
+    char* caller[] = { (char*)cfg->clang_bin, "-O2", "-no-pie", "-DCALLER", src, obj, "-o", exe, NULL };
+    bool ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+              wf_run_proc(dump, cfg->tmp_dir, NULL, dis, log, NULL, 0u, 30u) == 0 &&
+              wf_run_proc(caller, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_run_to(exe, cfg->tmp_dir, log) == 0;
+    FILE* const file = ok ? fopen(dis, "r") : NULL;
+    uint32_t at = count;
+    char line[512], word[64];
+    while (file != NULL && fgets(line, sizeof(line), file) != NULL)
+    {
+        if (sscanf(line, "%*x <%63[^>]>", word) == 1)
+        {
+            at = 0u;
+            while (at < count && strcmp(word, cases[at].name) != 0)
+            {
+                at += 1u;
+            }
+        }
+        else if (at < count && sscanf(line, "%*x: %63s", word) == 1 && (strncmp(word, "idiv", 4u) == 0 || strncmp(word, "div", 3u) == 0))
+        {
+            const size_t n = strlen(found[at]);
+            snprintf(found[at] + n, sizeof(found[at]) - n, "%s%s", n == 0u ? "" : " ", word);
+        }
+    }
+    ok = file != NULL && fclose(file) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: divmod.c with buster-opt -O2 and a clang caller (#7153)\n");
+        wf_print_file_tail(log, 2048u);
+    }
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        ok = strcmp(found[i], cases[i].divides) == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: divmod.c %s expected '%s', found '%s' (#7153)\n", cases[i].name, cases[i].divides, found[i]);
+        }
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -6284,6 +6360,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg) && wf_opt_atomic_vol_args(cfg) && wf_opt_atomic_align_and_vol(cfg) && wf_opt_sync16(cfg) && wf_opt_c11_atomic_vol_and_align(cfg);
     const bool dead_locals = wf_opt_dead_locals(cfg);
+    const bool divmod = wf_opt_divmod(cfg);
     const bool atomic = wf_opt_atomic(cfg) && wf_opt_atomic_char(cfg);
     const bool thread_pointer = wf_opt_thread_pointer(cfg);
     const bool abi = wf_opt_abi(cfg);
@@ -6298,7 +6375,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-opt -O2 against clang's symbols") && outside;
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-opt -O2 against clang's symbols") && linkage;
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && tail && zero_init_bss && global_align && arena_reuse && promote && isa && unseen && dead_locals && atomic && thread_pointer && abi && frame_rank && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && tail && zero_init_bss && global_align && arena_reuse && promote && isa && unseen && dead_locals && divmod && atomic && thread_pointer && abi && frame_rank && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
