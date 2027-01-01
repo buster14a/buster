@@ -480,6 +480,13 @@ static void wf_choose_block(WfChoose* w, uint32_t b)
                 rows += arm->inst_count;
             }
         }
+        // Behind a jump out of an arm can be code that nothing leads to, and that reads what the arm has computed.
+        uint32_t next = arms[0].block != UINT32_MAX && (arms[1].block == UINT32_MAX || arms[0].block > arms[1].block) ? arms[0].block + 1 : arms[1].block + 1;
+        while (next < fn->block_count && fn->blocks[next].inst_count == 0)
+        {
+            next += 1;
+        }
+        good = good && (next == fn->block_count || next == j || fn->blocks[next].pred_count != 0);
         const bool whole = join->pred_count == 2 && join->inst_off == end && (join->flags & BUSTER_WF_BB_ADDR_TAKEN) == 0 && (join->hw_count == 0 || homes == 0 || join->hw_off == writes);
         homes += whole ? join->hw_count : 0;
         good = good && homes <= BUSTER_WF_CHOOSE_WRITES && (whole || join->phi_count == 0) && join->phi_count <= BUSTER_WF_CHOOSE_SELECTS;
