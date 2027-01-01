@@ -863,6 +863,13 @@ ci/nightly-observer
   owner    ci
   today    nightly-observe.yml test: Test calendar decisions and bounded read-only collection
 
+ci/hosted-search
+  proves   Hosted version-0 search runs per-mode commands surviving #7187, enforces known.tsv policy and cohort math, and reports a planted wrong result once
+  owner    ci
+  today    search.yml test: Test search mode commands, policy, cohort math and planted-fault reporting
+  today    search.yml search: Run the hosted compiler search slot
+  today    search.yml report: Verify and report deduplicated search candidates
+
 ci/queue-conflicts
   proves   A pull request's conflict with a queued change is found by Git's own merge, with nothing checked out or run
   owner    ci
@@ -1158,6 +1165,7 @@ speed/generated-programs
 - 9700x.yml auxiliary-build
 - bench-run.yml prepare-zen5
 - hosted-inputs-drill.yml offline-prepare
+- search.yml prepare
 - zen5-bundle.yml tools
 - zen5-bundle.yml prepare
 
@@ -1309,6 +1317,12 @@ speed/generated-programs
 
 # rerun.yml
 - rerun.yml rerun: Re-run the failed jobs if every job that stopped did so in setup
+
+# search.yml
+- search.yml plan: Name the scheduled search slots and seeds
+- search.yml search: Install official Clang 23.1.4 and test tools
+- search.yml search: Build the search tools and detected host drivers
+- search.yml report: Publish the hosted search summary
 
 # vector-claim-race.yml
 - vector-claim-race.yml start: Set the race's instant

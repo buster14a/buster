@@ -59,6 +59,7 @@ table are entry points, not an exhaustive list of every subtest or flag.
 | `parallel, test-parallel` | `parallel.c` | [parallel](parallel.md) |
 | `ab, time-runs, start-order, start-trace, test-profile` | `profile.c` | [profiling](profiling.md) |
 | `buster-wf, buster-cc, wf_gates, wf_bench, wf_memtrace` | `compiler/unit.c`, `tests/compiler/gates.c`, `tools/dev/` | [wavefront](wavefront.md), which lists its guides by subject |
+| `search` (hosted version-0 compiler search, #5715 G1) | `src/buster/tools/ci/search.c`, `src/samples/compiler/search/` | [search](search.md) |
 | what the generated tests have checked, and how their versions are compared (a design) | `tests/compiler/gen.c` | [coverage model](../coverage-model.md) |
 | register allocation in `buster-opt` (a design) | `compiler/opt/b2_soa.c` | [registers](../wavefront-registers.md) |
 | the most used locals next to `rbp` in `buster-opt` | `compiler/opt/b2_soa.c` | [frame distance](../wavefront-frame-distance.md) |
