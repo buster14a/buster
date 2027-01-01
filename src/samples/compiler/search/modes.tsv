@@ -1,0 +1,39 @@
+# The tested revision supplies one argv per mode. Tabs separate arguments, including a future cc subcommand.
+# Host/target/relocation, level, then the command. base is the default target, v3 and v4 select -march.
+# The separate PIE and PIC rows also exercise the current drivers' documented refusals.
+v3/base/plain	O0	build/v3/buster-cc	--host-tier=v3	-O0
+v3/base/plain	O1	build/v3/buster-opt	--host-tier=v3	-O1
+v3/base/plain	O2	build/v3/buster-opt	--host-tier=v3	-O2
+v3/base/plain	O3	build/v3/buster-opt	--host-tier=v3	-O3
+v3/base/pie	O0	build/v3/buster-cc	--host-tier=v3	-O0	-fPIE
+v3/base/pie	O1	build/v3/buster-opt	--host-tier=v3	-O1	-fPIE
+v3/base/pie	O2	build/v3/buster-opt	--host-tier=v3	-O2	-fPIE
+v3/base/pie	O3	build/v3/buster-opt	--host-tier=v3	-O3	-fPIE
+v3/base/pic	O0	build/v3/buster-opt	--host-tier=v3	-O0	-fPIC
+v3/base/pic	O1	build/v3/buster-opt	--host-tier=v3	-O1	-fPIC
+v3/base/pic	O2	build/v3/buster-opt	--host-tier=v3	-O2	-fPIC
+v3/base/pic	O3	build/v3/buster-opt	--host-tier=v3	-O3	-fPIC
+v3/v3/plain	O0	build/v3/buster-opt	--host-tier=v3	-O0	-march=x86-64-v3
+v3/v3/plain	O1	build/v3/buster-opt	--host-tier=v3	-O1	-march=x86-64-v3
+v3/v3/plain	O2	build/v3/buster-opt	--host-tier=v3	-O2	-march=x86-64-v3
+v3/v3/plain	O3	build/v3/buster-opt	--host-tier=v3	-O3	-march=x86-64-v3
+vector/base/plain	O0	build/vector/buster-cc	--host-tier=zen5	-O0
+vector/base/plain	O1	build/vector/buster-opt	--host-tier=zen5	-O1
+vector/base/plain	O2	build/vector/buster-opt	--host-tier=zen5	-O2
+vector/base/plain	O3	build/vector/buster-opt	--host-tier=zen5	-O3
+vector/base/pie	O0	build/vector/buster-cc	--host-tier=zen5	-O0	-fPIE
+vector/base/pie	O1	build/vector/buster-opt	--host-tier=zen5	-O1	-fPIE
+vector/base/pie	O2	build/vector/buster-opt	--host-tier=zen5	-O2	-fPIE
+vector/base/pie	O3	build/vector/buster-opt	--host-tier=zen5	-O3	-fPIE
+vector/base/pic	O0	build/vector/buster-opt	--host-tier=zen5	-O0	-fPIC
+vector/base/pic	O1	build/vector/buster-opt	--host-tier=zen5	-O1	-fPIC
+vector/base/pic	O2	build/vector/buster-opt	--host-tier=zen5	-O2	-fPIC
+vector/base/pic	O3	build/vector/buster-opt	--host-tier=zen5	-O3	-fPIC
+vector/v3/plain	O0	build/vector/buster-opt	--host-tier=zen5	-O0	-march=x86-64-v3
+vector/v3/plain	O1	build/vector/buster-opt	--host-tier=zen5	-O1	-march=x86-64-v3
+vector/v3/plain	O2	build/vector/buster-opt	--host-tier=zen5	-O2	-march=x86-64-v3
+vector/v3/plain	O3	build/vector/buster-opt	--host-tier=zen5	-O3	-march=x86-64-v3
+vector/v4/plain	O0	build/vector/buster-opt	--host-tier=zen5	-O0	-march=x86-64-v4
+vector/v4/plain	O1	build/vector/buster-opt	--host-tier=zen5	-O1	-march=x86-64-v4
+vector/v4/plain	O2	build/vector/buster-opt	--host-tier=zen5	-O2	-march=x86-64-v4
+vector/v4/plain	O3	build/vector/buster-opt	--host-tier=zen5	-O3	-march=x86-64-v4

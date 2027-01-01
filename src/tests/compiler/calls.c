@@ -6,7 +6,8 @@
 //   wf_calls replay TOKEN [options]                                    one case, and what each pairing makes of it
 //   wf_calls self-test [options]                                       a sound compiler passes, and planted mistakes are found
 //
-// Options: --cc BIN (buster-cc), --opt BIN (buster-opt), --clang BIN, --gcc BIN, --known FILE, --no-shrink, --jobs N, --dir DIR (kept).
+// Options: --cc BIN (buster-cc), --opt BIN (buster-opt), --clang BIN, --gcc BIN, --known FILE, --no-shrink, --jobs N, --dir DIR (kept),
+//          --modes FILE --profile HOST/TARGET/RELOCATION, --seed N, --events FILE.
 //
 // A case is a signature, drawn at random: a result, up to 30 arguments, perhaps some of them variable, and how both sides handle
 // them. The caller c<N> and the function f<N> that it calls are in two units. Each compiler compiles both units, and every caller is
@@ -60,6 +61,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "search.h"
 
 #define BUSTER_CALLS_TAPE 256u
 #define BUSTER_CALLS_DIGITS 62u // a choice is one letter or digit of a token
@@ -108,12 +110,17 @@ struct CallsCfg
     bool keep_dir;
     bool quiet;
     uint32_t shrink; // the failures to shrink at most, the first ones
+    bool replay_shrink;
     CallsConfig config;
     bool has_config;
     bool has_cases;
     uint32_t first;
     uint32_t last;
     uint32_t jobs;
+    bool has_cc;
+    bool has_opt;
+    bool has_jobs;
+    WfSearch search;
     struct CallsRefusals* refusals; // shared by the jobs
 };
 
@@ -289,10 +296,10 @@ static uint64_t calls_random(uint64_t* state)
     return z ^ (z >> 31u);
 }
 
-static void calls_seed(CallsTape* tape, CallsConfig config, uint32_t number)
+static void calls_seed(CallsTape* tape, CallsConfig config, uint32_t number, uint32_t seed)
 {
     memset(tape, 0, sizeof(*tape));
-    tape->random = ((uint64_t)number << 8u) | ((uint64_t)config << 1u) | 1u;
+    tape->random = (((uint64_t)number << 8) | ((uint64_t)config << 1) | 1) ^ ((uint64_t)seed << 40);
 }
 
 // A choice below N. A given choice that is too large for this place becomes 0.
@@ -1089,6 +1096,7 @@ static bool calls_draw(Calls* c, CallsConfig config, CallsTape* tape, uint32_t i
     }
     calls_put(c, t, "}; WEAK void f%u(void) { missing(\"callee\"); } WEAK void g%u(void) { missing(\"caller\"); } WEAK void c%u(void) { missing(\"caller\"); }", id, id, id);
     tape->count = tape->at;
+    tape->random = 0;
     while (tape->count > 0u && tape->draws[tape->count - 1u] == 0u)
     {
         tape->count -= 1u;
@@ -1258,6 +1266,259 @@ static void __attribute__((format(printf, 2, 3))) calls_say(CallsVerdict* v, con
     va_end(args);
 }
 
+typedef struct CallsRefusalObs CallsRefusalObs;
+struct CallsRefusalObs
+{
+    bool present;
+    int status;
+    char* message;
+};
+
+typedef struct CallsFallbackObs CallsFallbackObs;
+struct CallsFallbackObs
+{
+    uint32_t half;
+    char* reason;
+};
+
+typedef struct CallsObs CallsObs;
+struct CallsObs
+{
+    CallsRefusalObs refused[2][BUSTER_CALLS_SIDES];
+    CallsFallbackObs* fallbacks;
+    uint32_t fallback_count;
+    uint32_t fallback_cap;
+    char* pair_diag[BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES];
+};
+
+static const char* calls_event_side(uint32_t side)
+{
+    static const char* const names[BUSTER_CALLS_SIDES] = {
+        "clang",
+        "gcc",
+        "O0",
+        "O2",
+    };
+    return names[side];
+}
+
+static void calls_obs_clear(CallsObs* obs)
+{
+    for (uint32_t half = 0; half < 2; half += 1)
+    {
+        for (uint32_t side = 0; side < BUSTER_CALLS_SIDES; side += 1)
+        {
+            free(obs->refused[half][side].message);
+        }
+    }
+    for (uint32_t i = 0; i < obs->fallback_count; i += 1)
+    {
+        free(obs->fallbacks[i].reason);
+    }
+    free(obs->fallbacks);
+    for (uint32_t pair = 0; pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1)
+    {
+        free(obs->pair_diag[pair]);
+    }
+    memset(obs, 0, sizeof(*obs));
+}
+
+static const char* calls_error_line(const char* text, size_t* out_len)
+{
+    const char* line = text != NULL ? strstr(text, "error: ") : NULL;
+    if (line != NULL)
+    {
+        const char* const nl = strchr(line, '\n');
+        const char* const reason = strstr(line, "): ");
+        const char* const open = strchr(line, '(');
+        line = reason != NULL && (nl == NULL || reason < nl) && open != NULL && open < reason ? reason + 3 : line + 7;
+    }
+    else if (text != NULL)
+    {
+        line = text;
+        while (*line == '\r' || *line == '\n')
+        {
+            line += 1;
+        }
+    }
+    else
+    {
+        line = "";
+    }
+    *out_len = strcspn(line, "\r\n");
+    return line;
+}
+
+// Normalizes unit-slot identifiers in a diagnostic line so observations match across batch and replay runs.
+static char* calls_normalize_message(const char* text, size_t len, uint32_t id, bool strip_fn_num)
+{
+    char* const out = malloc(len + 1);
+    if (out != NULL)
+    {
+        char id_text[16];
+        const size_t id_len = (size_t)snprintf(id_text, sizeof(id_text), "%u", id);
+        char struct_from[32];
+        char union_from[32];
+        const size_t struct_len = (size_t)snprintf(struct_from, sizeof(struct_from), "struct S%u_", id);
+        const size_t union_len = (size_t)snprintf(union_from, sizeof(union_from), "union S%u_", id);
+        size_t i = 0;
+        size_t n = 0;
+        while (i < len)
+        {
+            const bool is_fn = strip_fn_num && i + 2 + id_len < len && text[i] == '\''
+                && (text[i + 1] == 'c' || text[i + 1] == 'f' || text[i + 1] == 'g')
+                && memcmp(text + i + 2, id_text, id_len) == 0 && text[i + 2 + id_len] == '\'';
+            const bool is_struct = id != 0 && i + struct_len <= len && memcmp(text + i, struct_from, struct_len) == 0;
+            const bool is_union = id != 0 && i + union_len <= len && memcmp(text + i, union_from, union_len) == 0;
+            if (is_fn)
+            {
+                out[n++] = '\'';
+                out[n++] = text[i + 1];
+                out[n++] = '\'';
+                i += 3 + id_len;
+            }
+            else if (is_struct)
+            {
+                memcpy(out + n, "struct S0_", 10);
+                n += 10;
+                i += struct_len;
+            }
+            else if (is_union)
+            {
+                memcpy(out + n, "union S0_", 9);
+                n += 9;
+                i += union_len;
+            }
+            else
+            {
+                out[n++] = text[i++];
+            }
+        }
+        out[n] = '\0';
+    }
+    return out;
+}
+
+static bool calls_obs_refusal(CallsObs* obs, uint32_t side, uint32_t half, uint32_t id, int status, const char* line, size_t len)
+{
+    char* const detail = calls_normalize_message(line, len, id, true);
+    bool ok = detail != NULL;
+    char* formatted = NULL;
+    if (ok)
+    {
+        const bool has_detail = detail[0] != '\0';
+        if (status > 128)
+        {
+            const size_t cap = strlen(detail) + 32;
+            formatted = malloc(cap);
+            ok = formatted != NULL;
+            if (ok)
+            {
+                if (has_detail)
+                {
+                    snprintf(formatted, cap, "signal %d: %s", status - 128, detail);
+                }
+                else
+                {
+                    snprintf(formatted, cap, "signal %d", status - 128);
+                }
+            }
+        }
+        else if (status > 0 && has_detail)
+        {
+            formatted = detail;
+        }
+        else
+        {
+            const size_t cap = strlen(detail) + 32;
+            formatted = malloc(cap);
+            ok = formatted != NULL;
+            if (ok)
+            {
+                if (has_detail)
+                {
+                    snprintf(formatted, cap, "status %d: %s", status, detail);
+                }
+                else
+                {
+                    snprintf(formatted, cap, "status %d", status);
+                }
+            }
+        }
+    }
+    if (formatted != detail)
+    {
+        free(detail);
+    }
+    if (ok)
+    {
+        free(obs->refused[half][side].message);
+        obs->refused[half][side] = (CallsRefusalObs){
+            .present = true,
+            .status = status,
+            .message = formatted,
+        };
+    }
+    return ok;
+}
+
+static bool calls_obs_fallback(CallsObs* obs, uint32_t half, uint32_t id, const char* why)
+{
+    const size_t len = strcspn(why, "\r\n");
+    char* const reason = calls_normalize_message(why, len, id, true);
+    bool ok = reason != NULL;
+    bool duplicate = false;
+    for (uint32_t i = 0; ok && i < obs->fallback_count && !duplicate; i += 1)
+    {
+        duplicate = obs->fallbacks[i].half == half && strcmp(obs->fallbacks[i].reason, reason) == 0;
+    }
+    if (ok && duplicate)
+    {
+        free(reason);
+    }
+    else if (ok)
+    {
+        if (obs->fallback_count == obs->fallback_cap)
+        {
+            const uint32_t next_cap = obs->fallback_cap == 0 ? 4 : obs->fallback_cap * 2;
+            CallsFallbackObs* const grown = realloc(obs->fallbacks, (size_t)next_cap * sizeof(CallsFallbackObs));
+            ok = grown != NULL;
+            if (ok)
+            {
+                obs->fallbacks = grown;
+                obs->fallback_cap = next_cap;
+            }
+        }
+        if (ok)
+        {
+            obs->fallbacks[obs->fallback_count] = (CallsFallbackObs){
+                .half = half,
+                .reason = reason,
+            };
+            obs->fallback_count += 1;
+        }
+        else
+        {
+            free(reason);
+        }
+    }
+    return ok;
+}
+
+static bool calls_obs_pair(CallsObs* obs, uint32_t caller, uint32_t callee, uint32_t id, const char* diag)
+{
+    const uint32_t pair = caller * BUSTER_CALLS_SIDES + callee;
+    const size_t len = strcspn(diag, "\r\n");
+    char* const copy = len > 0 ? calls_normalize_message(diag, len, id, false) : calls_normalize_message("wrong", 5, 0, false);
+    const bool ok = copy != NULL;
+    if (ok)
+    {
+        free(obs->pair_diag[pair]);
+        obs->pair_diag[pair] = copy;
+    }
+    return ok;
+}
+
 typedef struct CallsUnit CallsUnit;
 struct CallsUnit
 {
@@ -1267,12 +1528,14 @@ struct CallsUnit
     uint32_t pairs; // the pairings to run
     uint32_t count;
     CallsVerdict* verdicts;
+    CallsObs* obs;
+    uint32_t no_object[2];
     char* lines[2][BUSTER_CALLS_UNIT]; // of the caller's unit and the callee's
 };
 
 static bool calls_has_side(const CallsCfg* cfg, uint32_t side)
 {
-    return side < 2u || (side == 2u ? cfg->cc != NULL : cfg->opt != NULL);
+    return side < 2u || (cfg->search.modes != NULL ? true : side == 2u ? cfg->cc != NULL : cfg->opt != NULL);
 }
 
 // The compile of SOURCE by SIDE. Returns how many arguments that is.
@@ -1281,32 +1544,47 @@ static uint32_t calls_command(const CallsCfg* cfg, CallsConfig config, uint32_t 
     // Also for x86-64, since a gcc can have a newer default.
     static char* const march[CALLS_CONFIGS] = { "-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4", NULL };
     char* const references[] = { "-std=gnu17", "-O2", "-fno-strict-aliasing", "-fno-pie", "-w" };
-    const bool level_0 = side == 2u && (config == CALLS_V3 || config == CALLS_V4); // buster-cc has no -march
-    uint32_t n = 0u;
-    argv[n++] = (char*)(side == 0u ? cfg->clang : side == 1u ? cfg->gcc : side == 2u && !level_0 ? cfg->cc : cfg->opt);
-    if (side == 0u && config == CALLS_AARCH64)
+    uint32_t n = 0;
+    if (side >= 2 && cfg->search.modes != NULL)
     {
-        argv[n++] = "--target=aarch64-linux-gnu";
+        const WfCommand* const cmd = &cfg->search.command[side == 2 ? 0 : 2];
+        for (uint32_t i = 0; i < cmd->count; i += 1)
+        {
+            argv[n++] = cmd->words[i];
+        }
+        if (side == 3)
+        {
+            argv[n++] = "--opt-report";
+        }
     }
-    for (uint32_t i = 0u; side < 2u && i < BUSTER_CALLS_COUNT(references); i += 1u)
+    else
     {
-        argv[n++] = references[i];
-    }
-    for (uint32_t i = 0u; side == 2u && i < cfg->cc_arg_count; i += 1u)
-    {
-        argv[n++] = (char*)cfg->cc_args[i];
-    }
-    if (side == 3u || level_0)
-    {
-        argv[n++] = side == 3u ? "-O2" : "-O0";
-    }
-    if (side == 3u)
-    {
-        argv[n++] = "--opt-report";
-    }
-    if (march[config] != NULL && (side != 2u || level_0))
-    {
-        argv[n++] = march[config];
+        const bool level_0 = side == 2u && (config == CALLS_V3 || config == CALLS_V4); // buster-cc has no -march
+        argv[n++] = (char*)(side == 0u ? cfg->clang : side == 1u ? cfg->gcc : side == 2u && !level_0 ? cfg->cc : cfg->opt);
+        if (side == 0u && config == CALLS_AARCH64)
+        {
+            argv[n++] = "--target=aarch64-linux-gnu";
+        }
+        for (uint32_t i = 0u; side < 2u && i < BUSTER_CALLS_COUNT(references); i += 1u)
+        {
+            argv[n++] = references[i];
+        }
+        for (uint32_t i = 0u; side == 2u && i < cfg->cc_arg_count; i += 1u)
+        {
+            argv[n++] = (char*)cfg->cc_args[i];
+        }
+        if (side == 3u || level_0)
+        {
+            argv[n++] = side == 3u ? "-O2" : "-O0";
+        }
+        if (side == 3u)
+        {
+            argv[n++] = "--opt-report";
+        }
+        if (march[config] != NULL && (side != 2u || level_0))
+        {
+            argv[n++] = march[config];
+        }
     }
     argv[n++] = "-c";
     argv[n++] = source;
@@ -1363,7 +1641,7 @@ static bool calls_refusal(const CallsCfg* cfg, const char* reason)
 
 // SIDE's object of HALF's unit without the cases that it refuses: a refused range is halved until one case is left. Then notes the
 // functions that --opt-report names.
-static bool calls_object(const CallsUnit* u, uint32_t side, uint32_t half)
+static bool calls_object(CallsUnit* u, uint32_t side, uint32_t half)
 {
     char log[PATH_MAX];
     snprintf(log, sizeof(log), "%s/compile.%u.log", u->dir, side);
@@ -1371,6 +1649,7 @@ static bool calls_object(const CallsUnit* u, uint32_t side, uint32_t half)
     int status = calls_compile(u, side, half, 0u, u->count, log);
     uint32_t top = status != 0 ? 1u : 0u;
     const bool again = top > 0u;
+    bool obs_ok = true;
     while (top > 0u)
     {
         top -= 1u;
@@ -1389,28 +1668,62 @@ static bool calls_object(const CallsUnit* u, uint32_t side, uint32_t half)
         else if (status != 0 && u->verdicts[first].fits)
         {
             char* const text = calls_read(log);
-            const char* line = text != NULL ? strstr(text, "error: ") : NULL;
-            const char* const reason = line != NULL ? strstr(line, "): ") : NULL; // buster names the file before its reason
-            line = reason != NULL ? reason + 3 : line != NULL ? line + 7 : text != NULL ? text : "";
+            size_t len = 0;
+            const char* const line = calls_error_line(text, &len);
             u->verdicts[first].refused[half] |= 1u << side;
             u->verdicts[first].listed[half] |= side >= 2u && status == 1 && calls_refusal(u->cfg, line) ? 1u << side : 0u;
-            calls_say(&u->verdicts[first], "    %s's %s: status %d: %.*s\n", calls_side_name(u->config, side), calls_halves[half], status, (int)strcspn(line, "\n"), line);
+            calls_say(&u->verdicts[first], "    %s's %s: status %d: %.*s\n", calls_side_name(u->config, side), calls_halves[half], status, (int)len, line);
+            if (u->obs != NULL)
+            {
+                obs_ok = calls_obs_refusal(&u->obs[first], side, half, first, status, line, len) && obs_ok;
+            }
             free(text);
         }
     }
-    const bool ok = (again ? calls_compile(u, side, half, 0u, u->count, log) : status) == 0;
-    char* const report = ok && side == 3u ? calls_read(log) : NULL;
+    const int final_status = again ? calls_compile(u, side, half, 0u, u->count, log) : status;
+    const bool compile_ok = final_status == 0;
+    bool all_refused = false;
+    if (!compile_ok && side >= 2 && final_status > 0 && final_status != 127)
+    {
+        uint32_t fitting = 0;
+        uint32_t refused = 0;
+        for (uint32_t i = 0; i < u->count; i += 1)
+        {
+            if (u->verdicts[i].fits)
+            {
+                fitting += 1;
+                refused += ((u->verdicts[i].refused[half] >> side) & 1) != 0 ? 1 : 0;
+            }
+        }
+        all_refused = fitting > 0 && refused == fitting;
+        if (all_refused)
+        {
+            u->no_object[half] |= (uint32_t)1 << side;
+        }
+    }
+    bool ok = obs_ok && (compile_ok || all_refused);
+    char* const report = compile_ok && ok && side == 3u ? calls_read(log) : NULL;
     char* save = NULL;
     for (const char* line = report != NULL ? strtok_r(report, "\n", &save) : NULL; line != NULL; line = strtok_r(NULL, "\n", &save))
     {
         // buster-opt: 'f12' takes -O0's code: WHY
         const char* const name = strchr(line, '\'');
         const char* const takes = strstr(line, "' takes -O0's code: ");
-        const unsigned long id = name != NULL && takes != NULL ? strtoul(name + 2, NULL, 10) : ULONG_MAX;
-        if (id < u->count && !calls_refusal(u->cfg, takes + 20))
+        char* end = NULL;
+        const bool fn_letter = name != NULL && (name[1] == 'c' || name[1] == 'f' || name[1] == 'g');
+        const unsigned long id = fn_letter && takes != NULL && takes > name + 2 ? strtoul(name + 2, &end, 10) : ULONG_MAX;
+        if (end == takes && id < u->count && u->verdicts[id].fits)
         {
-            u->verdicts[id].left[half] |= 1u << side;
-            calls_say(&u->verdicts[id], "    %s's %s: %.*s\n", calls_side_name(u->config, side), calls_halves[half], (int)strcspn(name, "\n"), name);
+            const char* const why = takes + 20;
+            if (u->obs != NULL)
+            {
+                ok = calls_obs_fallback(&u->obs[id], half, (uint32_t)id, why) && ok;
+            }
+            if (!calls_refusal(u->cfg, why))
+            {
+                u->verdicts[id].left[half] |= 1u << side;
+                calls_say(&u->verdicts[id], "    %s's %s: %.*s\n", calls_side_name(u->config, side), calls_halves[half], (int)strcspn(name, "\n"), name);
+            }
         }
     }
     free(report);
@@ -1503,6 +1816,10 @@ static bool calls_read_rows(const CallsUnit* u, uint32_t caller, uint32_t callee
             {
                 v->wrong |= bit;
                 calls_say(v, "    %s>%s: %s\n", calls_side_name(u->config, caller), calls_side_name(u->config, callee), line + at);
+                if (u->obs != NULL && !calls_obs_pair(&u->obs[id], caller, callee, id, line + at))
+                {
+                    snprintf(why, 160u, "out of memory");
+                }
             }
         }
     }
@@ -1523,31 +1840,118 @@ static bool calls_read_rows(const CallsUnit* u, uint32_t caller, uint32_t callee
 // Links one caller with one callee and runs the cases that both sides compiled.
 static bool calls_run_pair(const CallsUnit* u, uint32_t caller, uint32_t callee)
 {
-    char around[PATH_MAX], first[PATH_MAX], second[PATH_MAX], exe[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
-    snprintf(around, sizeof(around), "%s/around.o", u->dir);
-    snprintf(first, sizeof(first), "%s/caller.%u.o", u->dir, caller);
-    snprintf(second, sizeof(second), "%s/callee.%u.o", u->dir, callee);
-    snprintf(exe, sizeof(exe), "%s/pair.x", u->dir);
-    snprintf(out, sizeof(out), "%s/pair.out", u->dir);
-    snprintf(log, sizeof(log), "%s/pair.log", u->dir);
-    char* const link[] = { (char*)u->cfg->gcc, "-no-pie", around, first, second, "-o", exe, NULL };
-    const bool foreign = calls_foreign(u->config);
-    char* const run[] = { "qemu-aarch64", "-L", "/usr/aarch64-linux-gnu", exe, NULL };
-    (void)unlink(exe);
-    bool ok = calls_exec(link, out, log) == 0 && calls_exec(foreign ? run : run + 3, out, log) == 0;
-    char* const text = ok ? calls_read(out) : NULL;
-    char why[160] = "it can't be linked, or doesn't end with 0";
-    ok = text != NULL && calls_read_rows(u, caller, callee, text, why);
-    if (!ok)
+    bool ok = true;
+    if (((u->no_object[0] >> caller) & 1) == 0 && ((u->no_object[1] >> callee) & 1) == 0)
     {
-        fprintf(stderr, "wf_calls: the program of %s>%s: %s\n", calls_side_name(u->config, caller), calls_side_name(u->config, callee), why);
+        char around[PATH_MAX], first[PATH_MAX], second[PATH_MAX], exe[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+        snprintf(around, sizeof(around), "%s/around.o", u->dir);
+        snprintf(first, sizeof(first), "%s/caller.%u.o", u->dir, caller);
+        snprintf(second, sizeof(second), "%s/callee.%u.o", u->dir, callee);
+        snprintf(exe, sizeof(exe), "%s/pair.x", u->dir);
+        snprintf(out, sizeof(out), "%s/pair.out", u->dir);
+        snprintf(log, sizeof(log), "%s/pair.log", u->dir);
+        char* const link[] = { (char*)u->cfg->gcc, "-no-pie", around, first, second, "-o", exe, NULL };
+        const bool foreign = calls_foreign(u->config);
+        char* const run[] = { "qemu-aarch64", "-L", "/usr/aarch64-linux-gnu", exe, NULL };
+        (void)unlink(exe);
+        ok = calls_exec(link, out, log) == 0 && calls_exec(foreign ? run : run + 3, out, log) == 0;
+        char* const text = ok ? calls_read(out) : NULL;
+        char why[160] = "it can't be linked, or doesn't end with 0";
+        ok = text != NULL && calls_read_rows(u, caller, callee, text, why);
+        if (!ok)
+        {
+            fprintf(stderr, "wf_calls: the program of %s>%s: %s\n", calls_side_name(u->config, caller), calls_side_name(u->config, callee), why);
+        }
+        free(text);
     }
-    free(text);
+    return ok;
+}
+
+// Emits one independent search observation per refusal, crash, fallback, reference failure or wrong pairing.
+static bool calls_emit_case(const CallsCfg* cfg, const CallsTape* tape, const CallsVerdict* v, const CallsObs* obs)
+{
+    bool ok = true;
+    bool any = v->fits && (v->wrong != 0 || obs->fallback_count != 0);
+    for (uint32_t half = 0; v->fits && half < 2 && !any; half += 1)
+    {
+        for (uint32_t side = 0; side < BUSTER_CALLS_SIDES && !any; side += 1)
+        {
+            any = obs->refused[half][side].present;
+        }
+    }
+    if (any)
+    {
+        Calls* const c = calls_new();
+        CallsTape copy = *tape;
+        copy.random = 0;
+        ok = c != NULL && calls_draw(c, cfg->config, &copy, 0);
+        char* program = NULL;
+        if (ok)
+        {
+            const size_t types = c->types.length;
+            const size_t caller_len = c->caller.length >= types ? c->caller.length - types : 0;
+            const size_t callee_len = c->callee.length >= types ? c->callee.length - types : 0;
+            const size_t cap = types + caller_len + callee_len + 64;
+            program = malloc(cap);
+            ok = program != NULL;
+            if (ok)
+            {
+                snprintf(program, cap, "types: %s\ncaller: %s\ncallee: %s", c->types.text, c->caller.text + types, c->callee.text + types);
+            }
+        }
+        if (ok)
+        {
+            char token[BUSTER_CALLS_TAPE + 16];
+            calls_token(cfg->config, tape, token);
+            for (uint32_t side = 0; side < BUSTER_CALLS_SIDES; side += 1)
+            {
+                for (uint32_t half = 0; half < 2; half += 1)
+                {
+                    if (obs->refused[half][side].present)
+                    {
+                        char cause[32];
+                        const int st = obs->refused[half][side].status;
+                        const char* const kind = side < 2 ? "reference" : (st > 128 || st < 0) ? "crash" : "refused";
+                        snprintf(cause, sizeof(cause), "%s-%s", calls_event_side(side), calls_halves[half]);
+                        wf_search_event(&cfg->search, token, kind, cause, obs->refused[half][side].message, program);
+                    }
+                }
+            }
+            for (uint32_t i = 0; i < obs->fallback_count; i += 1)
+            {
+                const char* const cause = obs->fallbacks[i].half == 0 ? "O2-caller" : "O2-callee";
+                wf_search_event(&cfg->search, token, "fallback", cause, obs->fallbacks[i].reason, program);
+            }
+            const bool refs_ok = (v->ran & BUSTER_CALLS_REFERENCES) == BUSTER_CALLS_REFERENCES
+                && (v->wrong & BUSTER_CALLS_REFERENCES) == 0
+                && ((v->refused[0] | v->refused[1]) & 3) == 0;
+            for (uint32_t pair = 0; pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1)
+            {
+                if (((v->wrong >> pair) & 1) != 0)
+                {
+                    const uint32_t caller = pair / BUSTER_CALLS_SIDES;
+                    const uint32_t callee = pair % BUSTER_CALLS_SIDES;
+                    const bool confirmed = refs_ok
+                        && ((caller >= 2 && callee >= 2)
+                            || (caller >= 2 && (v->wrong & BUSTER_CALLS_CALLS(caller)) == BUSTER_CALLS_CALLS(caller))
+                            || (callee >= 2 && (v->wrong & BUSTER_CALLS_CALLED(callee)) == BUSTER_CALLS_CALLED(callee)));
+                    const char* const kind = confirmed ? "wrong" : "split";
+                    const char* const msg = obs->pair_diag[pair] != NULL ? obs->pair_diag[pair] : "wrong";
+                    char cause[32];
+                    snprintf(cause, sizeof(cause), "%s>%s", calls_event_side(caller), calls_event_side(callee));
+                    wf_search_event(&cfg->search, token, kind, cause, msg, program);
+                }
+            }
+            ok = cfg->search.output == NULL || !ferror(cfg->search.output);
+        }
+        free(program);
+        calls_delete(c);
+    }
     return ok;
 }
 
 // Judges COUNT tapes in one unit, by the pairings PAIRS. False when a step that has to work failed.
-static bool calls_judge(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts)
+static bool calls_judge(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts, CallsObs* obs)
 {
     CallsUnit* const u = calloc(1u, sizeof(CallsUnit));
     Calls* cases[BUSTER_CALLS_UNIT] = { NULL };
@@ -1561,9 +1965,14 @@ static bool calls_judge(const CallsCfg* cfg, CallsConfig config, const char* dir
             .pairs = pairs,
             .count = count,
             .verdicts = verdicts,
+            .obs = obs,
         };
     }
     memset(verdicts, 0, count * sizeof(verdicts[0]));
+    for (uint32_t i = 0; obs != NULL && i < count && i < BUSTER_CALLS_UNIT; i += 1)
+    {
+        calls_obs_clear(&obs[i]);
+    }
     for (uint32_t i = 0u; ok && i < count; i += 1u)
     {
         cases[i] = calls_new();
@@ -1697,11 +2106,11 @@ static void calls_flush(CallsShrink* s)
     if (verdicts != NULL && s->batch_count > 0u && !s->moved)
     {
         qsort(s->batch, s->batch_count, sizeof(s->batch[0]), calls_order_tapes);
-        const bool ok = calls_judge(s->cfg, s->cfg->config, s->dir, s->target.pairs, s->batch, s->batch_count, verdicts);
+        const bool ok = calls_judge(s->cfg, s->cfg->config, s->dir, s->target.pairs, s->batch, s->batch_count, verdicts, NULL);
         for (uint32_t i = 0u; ok && i < s->batch_count && !s->moved; i += 1u)
         {
             CallsVerdict* const alone = &verdicts[BUSTER_CALLS_UNIT];
-            if (calls_meets(&verdicts[i], &s->target) && calls_judge(s->cfg, s->cfg->config, s->dir, s->target.pairs | BUSTER_CALLS_REFERENCES, &s->batch[i], 1u, alone) && calls_meets(alone, &s->target))
+            if (calls_meets(&verdicts[i], &s->target) && calls_judge(s->cfg, s->cfg->config, s->dir, s->target.pairs | BUSTER_CALLS_REFERENCES, &s->batch[i], 1u, alone, NULL) && calls_meets(alone, &s->target))
             {
                 s->best = s->batch[i];
                 s->moved = true;
@@ -1980,7 +2389,7 @@ static bool calls_as_listed(const CallsKnown* k, const char* result, const Calls
 }
 
 // One job: judges units of cases until none is left (FAILURES NULL), or shrinks the cases in FAILURES.
-static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint32_t* next, const uint32_t* failures, uint32_t failure_count)
+static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint32_t* next, const uint32_t* failures, uint32_t failure_count, CallsObs* single_obs)
 {
     char dir[PATH_MAX];
     snprintf(dir, sizeof(dir), "%s/job%u", cfg->dir, job);
@@ -1988,7 +2397,9 @@ static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint3
     const uint32_t total = failures != NULL ? failure_count : (cfg->last - cfg->first) / BUSTER_CALLS_UNIT + 1u;
     CallsTape* const tapes = malloc(BUSTER_CALLS_UNIT * sizeof(CallsTape));
     CallsVerdict* const verdicts = malloc(BUSTER_CALLS_UNIT * sizeof(CallsVerdict));
-    ok = ok && tapes != NULL && verdicts != NULL;
+    const bool stream_events = failures == NULL && cfg->search.output != NULL && cfg->shrink == 0;
+    CallsObs* const unit_obs = stream_events ? calloc(BUSTER_CALLS_UNIT, sizeof(CallsObs)) : NULL;
+    ok = ok && tapes != NULL && verdicts != NULL && (!stream_events || unit_obs != NULL);
     uint32_t at = __atomic_fetch_add(next, 1u, __ATOMIC_RELAXED);
     while (ok && at < total)
     {
@@ -1996,7 +2407,7 @@ static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint3
         {
             CallsCase* const c = &cases[failures[at]];
             calls_shrink(cfg, dir, &c->tape, &c->verdict);
-            ok = calls_judge(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, &c->tape, 1u, &c->small);
+            ok = calls_judge(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, &c->tape, 1u, &c->small, single_obs);
         }
         else
         {
@@ -2005,9 +2416,10 @@ static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint3
             const uint32_t count = left < BUSTER_CALLS_UNIT ? left : BUSTER_CALLS_UNIT;
             for (uint32_t i = 0u; i < count; i += 1u)
             {
-                calls_seed(&tapes[i], cfg->config, cfg->first + begin + i);
+                calls_seed(&tapes[i], cfg->config, cfg->first + begin + i, cfg->search.seed);
             }
-            ok = calls_judge(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, tapes, count, verdicts);
+            CallsObs* const obs = unit_obs != NULL ? unit_obs : single_obs;
+            ok = calls_judge(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, tapes, count, verdicts, obs);
             for (uint32_t i = 0u; ok && i < count; i += 1u)
             {
                 CallsCase* const c = &cases[begin + i];
@@ -2015,9 +2427,28 @@ static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint3
                 c->small = verdicts[i];
                 c->tape = tapes[i];
                 c->judged = true;
+                if (unit_obs != NULL)
+                {
+                    ok = calls_emit_case(cfg, &tapes[i], &verdicts[i], &unit_obs[i]);
+                }
+            }
+            if (unit_obs != NULL)
+            {
+                for (uint32_t i = 0; i < count; i += 1)
+                {
+                    calls_obs_clear(&unit_obs[i]);
+                }
             }
         }
         at = ok ? __atomic_fetch_add(next, 1u, __ATOMIC_RELAXED) : at;
+    }
+    if (unit_obs != NULL)
+    {
+        for (uint32_t i = 0; i < BUSTER_CALLS_UNIT; i += 1)
+        {
+            calls_obs_clear(&unit_obs[i]);
+        }
+        free(unit_obs);
     }
     if (!ok)
     {
@@ -2028,26 +2459,33 @@ static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint3
     return ok;
 }
 
-static bool calls_jobs(const CallsCfg* cfg, CallsCase* cases, uint32_t* next, const uint32_t* failures, uint32_t failure_count)
+static bool calls_jobs(const CallsCfg* cfg, CallsCase* cases, uint32_t* next, const uint32_t* failures, uint32_t failure_count, CallsObs* single_obs)
 {
     *next = 0u;
-    uint32_t started = 0u;
     bool ok = true;
-    (void)fflush(NULL);
-    for (uint32_t job = 0u; job < cfg->jobs; job += 1u)
+    if (cfg->jobs == 1u)
     {
-        const pid_t pid = fork();
-        if (pid == 0)
-        {
-            _exit(calls_job(cfg, job, cases, next, failures, failure_count) ? 0 : 1);
-        }
-        started += pid > 0 ? 1u : 0u;
-        ok = ok && pid > 0;
+        ok = calls_job(cfg, 0u, cases, next, failures, failure_count, single_obs);
     }
-    for (uint32_t i = 0u; i < started; i += 1u)
+    else
     {
-        int status = 0;
-        ok = wait(&status) > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && ok;
+        uint32_t started = 0u;
+        (void)fflush(NULL);
+        for (uint32_t job = 0u; job < cfg->jobs; job += 1u)
+        {
+            const pid_t pid = fork();
+            if (pid == 0)
+            {
+                _exit(calls_job(cfg, job, cases, next, failures, failure_count, NULL) ? 0 : 1);
+            }
+            started += pid > 0 ? 1u : 0u;
+            ok = ok && pid > 0;
+        }
+        for (uint32_t i = 0u; i < started; i += 1u)
+        {
+            int status = 0;
+            ok = wait(&status) > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && ok;
+        }
     }
     return ok;
 }
@@ -2183,8 +2621,10 @@ static bool calls_run(CallsCfg* cfg, CallsCase* copy)
     }
     if (ok)
     {
+        CallsObs single_obs = { 0 };
+        CallsObs* const target_obs = cfg->search.output != NULL && cfg->shrink != 0 ? &single_obs : NULL;
         uint32_t* const next = (uint32_t*)(void*)(cases + count);
-        ok = calls_jobs(cfg, cases, next, NULL, 0u);
+        ok = calls_jobs(cfg, cases, next, NULL, 0u, target_obs);
         uint32_t met[BUSTER_CALLS_REFUSALS];
         memcpy(met, cfg->refusals->met, sizeof(met)); // shrinking counts on
         uint32_t failure_count = 0u;
@@ -2197,7 +2637,27 @@ static bool calls_run(CallsCfg* cfg, CallsCase* copy)
             }
             ok = cases[i].judged;
         }
-        ok = ok && (cfg->shrink == 0u || failure_count == 0u || calls_jobs(cfg, cases, next, failures, failure_count < cfg->shrink ? failure_count : cfg->shrink));
+        ok = ok && (cfg->shrink == 0u || failure_count == 0u || calls_jobs(cfg, cases, next, failures, failure_count < cfg->shrink ? failure_count : cfg->shrink, target_obs));
+        if (ok && target_obs != NULL)
+        {
+            ok = calls_emit_case(cfg, &cases[0].tape, &cases[0].small, target_obs);
+        }
+        if (ok && cfg->search.output != NULL)
+        {
+            uint64_t compared = 0;
+            for (uint32_t i = 0; i < count; i += 1)
+            {
+                const CallsVerdict* const v = cfg->shrink != 0 ? &cases[i].small : &cases[i].verdict;
+                compared += (v->ran & BUSTER_CALLS_REFERENCES) == BUSTER_CALLS_REFERENCES ? 1 : 0;
+            }
+            ok = fflush(cfg->search.output) == 0 && !ferror(cfg->search.output);
+            if (ok)
+            {
+                wf_search_total(&cfg->search, count, compared);
+                ok = fflush(cfg->search.output) == 0 && !ferror(cfg->search.output);
+            }
+        }
+        calls_obs_clear(&single_obs);
         memcpy(cfg->refusals->met, met, sizeof(met));
         ok = ok && calls_report(cfg, cases, count, list);
         if (copy != NULL)
@@ -2224,6 +2684,7 @@ static bool calls_replay(CallsCfg* cfg)
 {
     CallsTape tape;
     CallsVerdict* const verdict = calloc(1u, sizeof(CallsVerdict));
+    CallsObs obs = { 0 };
     bool ok = verdict != NULL && calls_parse_token(cfg->token, &cfg->config, &tape);
     if (!ok)
     {
@@ -2233,14 +2694,30 @@ static bool calls_replay(CallsCfg* cfg)
     {
         char result[BUSTER_CALLS_RESULT] = "a compile, link, run or file that has to work failed";
         calls_print_case(cfg->config, &tape);
-        ok = calls_judge(cfg, cfg->config, cfg->dir, BUSTER_CALLS_EVERY, &tape, 1u, verdict);
+        ok = calls_judge(cfg, cfg->config, cfg->dir, BUSTER_CALLS_EVERY, &tape, 1u, verdict, cfg->search.output != NULL ? &obs : NULL);
+        if (ok && cfg->replay_shrink && !calls_right(verdict))
+        {
+            calls_shrink(cfg, cfg->dir, &tape, verdict);
+            ok = calls_judge(cfg, cfg->config, cfg->dir, BUSTER_CALLS_EVERY, &tape, 1u, verdict, cfg->search.output != NULL ? &obs : NULL);
+        }
         if (ok)
         {
             calls_result(cfg->config, verdict, result);
+            if (cfg->search.output != NULL)
+            {
+                ok = calls_emit_case(cfg, &tape, verdict, &obs) && fflush(cfg->search.output) == 0 && !ferror(cfg->search.output);
+                if (ok)
+                {
+                    const uint64_t compared = (verdict->ran & BUSTER_CALLS_REFERENCES) == BUSTER_CALLS_REFERENCES ? 1 : 0;
+                    wf_search_total(&cfg->search, 1, compared);
+                    ok = fflush(cfg->search.output) == 0 && !ferror(cfg->search.output);
+                }
+            }
         }
         printf("%s%s\n", verdict->reason, result);
         ok = ok && calls_right(verdict);
     }
+    calls_obs_clear(&obs);
     free(verdict);
     return ok;
 }
@@ -2474,7 +2951,7 @@ static bool calls_check_tokens(void)
         CallsTape again;
         CallsConfig config = CALLS_BASE;
         char token[BUSTER_CALLS_TAPE + 16u];
-        calls_seed(&tape, (CallsConfig)(i % CALLS_CONFIGS), i);
+        calls_seed(&tape, (CallsConfig)(i % CALLS_CONFIGS), i, 0);
         if (calls_draw(a, (CallsConfig)(i % CALLS_CONFIGS), &tape, 0u))
         {
             calls_token((CallsConfig)(i % CALLS_CONFIGS), &tape, token);
@@ -2520,6 +2997,18 @@ static bool calls_self_test(const CallsCfg* cfg)
 // 10. Main
 // ---------------------------------------------------------------------------
 
+static bool calls_profile_matches(const char* profile, CallsConfig expected)
+{
+    const char* const slash1 = strchr(profile, '/');
+    const char* const slash2 = slash1 != NULL ? strchr(slash1 + 1, '/') : NULL;
+    CallsConfig target = CALLS_BASE;
+    return slash1 != NULL && slash1 > profile
+        && slash2 != NULL && slash2 > slash1 + 1
+        && slash2[1] != '\0' && strchr(slash2 + 1, '/') == NULL
+        && calls_parse_config(slash1 + 1, (size_t)(slash2 - (slash1 + 1)), &target)
+        && target == expected;
+}
+
 static bool calls_option(CallsCfg* cfg, const char* name, const char* value)
 {
     bool ok = true;
@@ -2536,13 +3025,27 @@ static bool calls_option(CallsCfg* cfg, const char* name, const char* value)
     }
     else if (strcmp(name, "--jobs") == 0)
     {
-        cfg->jobs = (uint32_t)strtoul(value, NULL, 10);
-        ok = cfg->jobs >= 1u && cfg->jobs <= BUSTER_CALLS_JOBS;
+        char* end = NULL;
+        const unsigned long jobs = strtoul(value, &end, 10);
+        ok = *value >= '0' && *value <= '9' && *end == '\0' && jobs >= 1 && jobs <= BUSTER_CALLS_JOBS;
+        if (ok)
+        {
+            cfg->jobs = (uint32_t)jobs;
+            cfg->has_jobs = true;
+        }
     }
     else if (strcmp(name, "--dir") == 0)
     {
         ok = (size_t)snprintf(cfg->dir, sizeof(cfg->dir), "%s", value) < sizeof(cfg->dir);
         cfg->keep_dir = true;
+    }
+    else if (strcmp(name, "--seed") == 0)
+    {
+        ok = wf_search_seed(&cfg->search, value);
+    }
+    else if (strcmp(name, "--modes") == 0 || strcmp(name, "--profile") == 0 || strcmp(name, "--events") == 0)
+    {
+        ok = wf_search_option(&cfg->search, name, value);
     }
     else
     {
@@ -2551,6 +3054,8 @@ static bool calls_option(CallsCfg* cfg, const char* name, const char* value)
         if (ok)
         {
             *slot = value;
+            cfg->has_cc = cfg->has_cc || strcmp(name, "--cc") == 0;
+            cfg->has_opt = cfg->has_opt || strcmp(name, "--opt") == 0;
         }
     }
     return ok;
@@ -2572,7 +3077,9 @@ int main(int argc, char** argv)
     {
         const bool replay = strcmp(command, "replay") == 0;
         const bool run = strcmp(command, "run") == 0;
-        bool ok = replay || run || strcmp(command, "self-test") == 0;
+        const bool self_test = strcmp(command, "self-test") == 0;
+        bool ok = replay || run || self_test;
+        CallsConfig token_config = CALLS_BASE;
         int at = 2;
         cpu_set_t cpus;
         cfg.jobs = sched_getaffinity(0, sizeof(cpus), &cpus) == 0 ? (uint32_t)CPU_COUNT(&cpus) : 1u;
@@ -2580,7 +3087,8 @@ int main(int argc, char** argv)
         if (replay)
         {
             CallsTape tape;
-            ok = argc > 2 && calls_parse_token(argv[2], &cfg.config, &tape);
+            ok = argc > 2 && calls_parse_token(argv[2], &token_config, &tape);
+            cfg.config = token_config;
             cfg.token = ok ? argv[2] : "";
             at = 3;
         }
@@ -2591,22 +3099,47 @@ int main(int argc, char** argv)
                 cfg.shrink = 0u;
                 at += 1;
             }
+            else if (strcmp(argv[at], "--shrink") == 0)
+            {
+                cfg.replay_shrink = true;
+                at += 1;
+            }
             else
             {
                 ok = at + 1 < argc && calls_option(&cfg, argv[at], argv[at + 1]);
                 at += 2;
             }
         }
-        const bool aarch64 = cfg.config == CALLS_AARCH64;
+        const bool has_modes = cfg.search.modes != NULL || cfg.search.profile != NULL;
+        const bool has_events = cfg.search.events != NULL;
+        const bool has_seed = cfg.search.seed != 0;
+        const CallsConfig active_config = replay ? token_config : cfg.config;
+        const bool aarch64 = active_config == CALLS_AARCH64;
         const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
         ok = ok && length > 0 && (!run || (cfg.has_config && cfg.has_cases));
+        ok = ok && (!cfg.replay_shrink || replay);
+        ok = ok && (!replay || !cfg.has_config || cfg.config == token_config);
+        ok = ok && (cfg.search.modes == NULL) == (cfg.search.profile == NULL);
+        ok = ok && (!self_test || (!has_modes && !has_events && !has_seed));
+        ok = ok && (!has_modes || (!cfg.has_cc && !cfg.has_opt && calls_profile_matches(cfg.search.profile, active_config)));
+        ok = ok && (!has_seed || (!replay && cfg.known == NULL));
+        ok = ok && (!has_events || (cfg.known == NULL && (!cfg.has_jobs || cfg.jobs == 1)));
+        ok = ok && (!(run && has_events) || cfg.shrink == 0 || cfg.first == cfg.last);
+        if (ok && has_events && !cfg.has_jobs)
+        {
+            cfg.jobs = 1;
+        }
         cfg.gcc = cfg.gcc != NULL ? cfg.gcc : aarch64 ? "aarch64-linux-gnu-gcc" : "gcc";
-        cfg.cc = cfg.cc != NULL || aarch64 ? cfg.cc : "build/buster-cc";
-        cfg.opt = cfg.opt != NULL || aarch64 ? cfg.opt : "build/buster-opt";
+        if (cfg.search.modes == NULL)
+        {
+            cfg.cc = cfg.cc != NULL || aarch64 ? cfg.cc : "build/buster-cc";
+            cfg.opt = cfg.opt != NULL || aarch64 ? cfg.opt : "build/buster-opt";
+        }
         if (!ok)
         {
             fprintf(stderr, "usage: wf_calls run --config base|v3|v4|aarch64 --cases A..B | replay TOKEN | self-test\n"
-                            "       [--cc BIN] [--opt BIN] [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n");
+                            "       [--cc BIN] [--opt BIN] [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n"
+                            "       [--modes FILE --profile HOST/TARGET/RELOCATION] [--seed N] [--events FILE]\n");
         }
         else
         {
@@ -2622,7 +3155,16 @@ int main(int argc, char** argv)
             }
             else
             {
-                status = (replay ? calls_replay(&cfg) : run ? calls_run(&cfg, NULL) : calls_self_test(&cfg)) ? 0 : 1;
+                if (wf_search_open(&cfg.search, 5))
+                {
+                    const bool passed = replay ? calls_replay(&cfg) : run ? calls_run(&cfg, NULL) : calls_self_test(&cfg);
+                    const bool closed = wf_search_close(&cfg.search);
+                    if (!closed)
+                    {
+                        fprintf(stderr, "wf_calls: can't write %s\n", cfg.search.events);
+                    }
+                    status = passed && closed ? 0 : 1;
+                }
                 if (!cfg.keep_dir)
                 {
                     calls_remove_dir(cfg.dir, 2u);

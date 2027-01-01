@@ -58,6 +58,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "search.h"
 
 #define BUSTER_TF_MAX_FLAGS 64u
 #define BUSTER_TF_MAX_JOBS 32u
@@ -212,11 +213,17 @@ typedef struct TfCfg TfCfg;
 struct TfCfg
 {
     char self[PATH_MAX];
-    const char* cc_bin[4];
+    const char* cc_bin[BUSTER_SEARCH_ARGS + 4];
     uint32_t cc_words;
-    const char* opt_bin[4];
+    const char* opt_bin[BUSTER_SEARCH_ARGS + 4];
     uint32_t opt_words;
+    bool opt_adds_o2;
+    bool has_legacy_driver;
+    const char* clang_bin;
+    const char* gcc_bin;
+    WfSearch search;
     const char* list_path;
+    const char* unit_file_path;
     const char* known_path;
     const char* out_dir;
     const char* worker_fault;
@@ -1253,7 +1260,7 @@ static const char* tf_strip_line_prefix(const char* msg)
 
 static TfSaid tf_ask_driver(const char* const* driver_words, uint32_t driver_word_count, bool is_opt, const TfUnit* u, const char* src, const char* obj, const char* log_path, uint32_t timeout_sec)
 {
-    char* argv[BUSTER_TF_MAX_FLAGS + 24u];
+    char* argv[BUSTER_TF_MAX_FLAGS + BUSTER_SEARCH_ARGS + 24];
     uint32_t k = 0u;
     for (uint32_t i = 0u; i < driver_word_count; i += 1u)
     {
@@ -1813,6 +1820,132 @@ static void tf_print_finding(const TfCfg* cfg, uint64_t seed, const TfFinding* f
     }
 }
 
+static int tf_ask_reference(const char* ref_bin, const TfUnit* u, const char* src, const char* log_path, uint32_t timeout_sec, bool* out_setup_error)
+{
+    char* argv[BUSTER_TF_MAX_FLAGS + 16];
+    uint32_t k = 0;
+    argv[k++] = (char*)ref_bin;
+    argv[k++] = "-std=c17";
+    argv[k++] = "-fsyntax-only";
+    argv[k++] = "-w";
+    for (uint32_t i = 0; i < u->flag_count; i += 1)
+    {
+        argv[k++] = u->flags[i];
+    }
+    argv[k++] = "-iquote";
+    argv[k++] = u->dir;
+    argv[k++] = (char*)src;
+    argv[k] = NULL;
+    const int rc = tf_exec(argv, log_path, timeout_sec);
+    char raw[4096] = { 0 };
+    FILE* const fp = fopen(log_path, "rb");
+    if (fp != NULL)
+    {
+        (void)fread(raw, 1, sizeof(raw) - 1, fp);
+        (void)fclose(fp);
+    }
+    const bool log_setup = rc != 0 && rc <= 128 &&
+        (strstr(raw, "file not found") != NULL ||
+         strstr(raw, "No such file or directory") != NULL ||
+         strstr(raw, "unknown argument") != NULL ||
+         strstr(raw, "unrecognized command-line option") != NULL);
+    *out_setup_error = rc < 0 || rc == 127 || log_setup;
+    return rc;
+}
+
+static const char* tf_confirm_split(const TfCfg* cfg, const TfUnit* u, const char* mutant, size_t mutant_len, char* note, size_t note_cap)
+{
+    const char* verdict = "setup-error";
+    char src[PATH_MAX];
+    char clog[PATH_MAX];
+    char glog[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/confirm.c", cfg->work_dir);
+    snprintf(clog, sizeof(clog), "%s/confirm_clang.log", cfg->work_dir);
+    snprintf(glog, sizeof(glog), "%s/confirm_gcc.log", cfg->work_dir);
+    note[0] = '\0';
+    if (mutant == NULL || !tf_write_file(src, mutant, mutant_len))
+    {
+        snprintf(note, note_cap, "cannot write split confirmation input");
+    }
+    else
+    {
+        bool c_setup = false;
+        bool g_setup = false;
+        const int cst = tf_ask_reference(cfg->clang_bin, u, src, clog, cfg->timeout_sec, &c_setup);
+        const int gst = tf_ask_reference(cfg->gcc_bin, u, src, glog, cfg->timeout_sec, &g_setup);
+        if (c_setup || g_setup)
+        {
+            snprintf(note, note_cap, "reference setup failed (clang rc=%d, gcc rc=%d)", cst, gst);
+            verdict = "setup-error";
+        }
+        else if (cst > 128 || gst > 128)
+        {
+            snprintf(note, note_cap, "reference crashed or timed out (clang rc=%d, gcc rc=%d)", cst, gst);
+            verdict = "reference";
+        }
+        else if (cst == 0 && gst == 0)
+        {
+            verdict = "refused";
+        }
+        else if ((cst == 0) != (gst == 0))
+        {
+            verdict = "disagree";
+        }
+        else
+        {
+            verdict = "split";
+        }
+    }
+    (void)unlink(src);
+    (void)unlink(clog);
+    (void)unlink(glog);
+    return verdict;
+}
+
+static void tf_emit_event(const TfCfg* cfg, uint64_t seed, const TfFinding* f)
+{
+    if (cfg->search.output != NULL && f->kind != TF_DIFF_NONE)
+    {
+        const TfUnit* const u = &cfg->units[f->unit_idx];
+        char token[320];
+        char cause[64];
+        char message[1400];
+        char note[256] = { 0 };
+        snprintf(token, sizeof(token), "%" PRIu64 ":%s:%" PRIu64, seed, u->name, f->unit_case);
+        snprintf(cause, sizeof(cause), "O0:%s/O2:%s", tf_outcome_word(f->cc.outcome), tf_outcome_word(f->opt.outcome));
+        snprintf(message, sizeof(message), "O0=%s | O2=%s", tf_strip_line_prefix(f->cc.message), tf_strip_line_prefix(f->opt.message));
+        TfPlan plan;
+        tf_plan_unit_case(seed, u, f->unit_idx, f->unit_case, &plan);
+        char* mutant = NULL;
+        size_t mutant_len = 0;
+        const bool ok = tf_emit_mutant(u, &plan, &mutant, &mutant_len);
+        const char* kind = tf_diff_word(f->kind);
+        if (!ok || mutant == NULL)
+        {
+            kind = "setup-error";
+            snprintf(note, sizeof(note), "failed to emit mutant for confirmation");
+        }
+        else if (f->kind == TF_DIFF_SPLIT)
+        {
+            kind = tf_confirm_split(cfg, u, mutant, mutant_len, note, sizeof(note));
+        }
+        if (note[0] != '\0')
+        {
+            const size_t cur = strlen(message);
+            if (cur + strlen(note) + 4 < sizeof(message))
+            {
+                snprintf(message + cur, sizeof(message) - cur, " | %s", note);
+            }
+        }
+        if (ok && mutant != NULL && mutant_len > 65536)
+        {
+            mutant[65536] = '\0';
+        }
+        wf_search_event(&cfg->search, token, kind, cause, message, ok && mutant != NULL ? mutant : "");
+        free(mutant);
+    }
+}
+
 // Replays every witness in --known FILE and fails if any unit is missing, no longer differs, or
 // differs in another way.
 static bool tf_verify_known(const TfCfg* cfg)
@@ -1857,7 +1990,7 @@ static bool tf_verify_known(const TfCfg* cfg)
             continue;
         }
         const TfSaid cc = tf_ask_driver(cfg->cc_bin, cfg->cc_words, false, u, src, cc_obj, cc_log, cfg->timeout_sec);
-        const TfSaid opt = tf_ask_driver(cfg->opt_bin, cfg->opt_words, true, u, src, opt_obj, opt_log, cfg->timeout_sec);
+        const TfSaid opt = tf_ask_driver(cfg->opt_bin, cfg->opt_words, cfg->opt_adds_o2, u, src, opt_obj, opt_log, cfg->timeout_sec);
         const TfDiffKind diff = tf_compare_said(&cc, &opt);
         if (diff == TF_DIFF_NONE)
         {
@@ -1943,7 +2076,7 @@ static bool tf_run_worker(const TfCfg* cfg, TfShared* shared, uint32_t worker_id
             break;
         }
         const TfSaid cc = tf_ask_driver(cfg->cc_bin, cfg->cc_words, false, u, src, cc_obj, cc_log, cfg->timeout_sec);
-        const TfSaid opt = tf_ask_driver(cfg->opt_bin, cfg->opt_words, true, u, src, opt_obj, opt_log, cfg->timeout_sec);
+        const TfSaid opt = tf_ask_driver(cfg->opt_bin, cfg->opt_words, cfg->opt_adds_o2, u, src, opt_obj, opt_log, cfg->timeout_sec);
         const TfDiffKind diff = tf_compare_said(&cc, &opt);
         if (diff == TF_DIFF_NONE)
         {
@@ -2141,6 +2274,7 @@ static int tf_cmd_run(TfCfg* cfg)
             for (uint32_t i = 0u; i < stored; i += 1u)
             {
                 tf_print_finding(cfg, cfg->seed, &shared->findings[i]);
+                tf_emit_event(cfg, cfg->seed, &shared->findings[i]);
             }
             bool lost_cases = false;
             if (planned_cases > 0u && done < planned_cases && !hit_max && !cfg->has_seconds)
@@ -2160,13 +2294,10 @@ static int tf_cmd_run(TfCfg* cfg)
             {
                 rc = 2;
             }
-            else if (!known_ok || total_findings > 0u)
-            {
-                rc = 1;
-            }
             else
             {
-                rc = 0;
+                wf_search_total(&cfg->search, done, done);
+                rc = !known_ok || total_findings > 0u ? 1 : 0;
             }
             (void)munmap(shared, sizeof(TfShared));
         }
@@ -2192,7 +2323,18 @@ static int tf_cmd_replay(TfCfg* cfg, const char* spec)
     else
     {
         cfg->seed = seed_val;
-        if (tf_load_inputs(cfg) && tf_load_known(cfg) && tf_prepare_dirs(cfg))
+        bool loaded = false;
+        if (cfg->unit_file_path != NULL)
+        {
+            uint32_t skipped_large = 0;
+            uint32_t skipped_small = 0;
+            loaded = tf_add_unit(cfg, unit_name, cfg->unit_file_path, (char* const*)cfg->extra_flags, cfg->extra_flag_count, &skipped_large, &skipped_small);
+        }
+        else
+        {
+            loaded = tf_load_inputs(cfg);
+        }
+        if (loaded && tf_load_known(cfg) && tf_prepare_dirs(cfg))
         {
             uint32_t unit_idx = 0u;
             if (!tf_find_unit_by_name(cfg, unit_name, &unit_idx))
@@ -2225,12 +2367,14 @@ static int tf_cmd_replay(TfCfg* cfg, const char* spec)
                     if (tf_write_file(src, mutant, mutant_len))
                     {
                         const TfSaid cc = tf_ask_driver(cfg->cc_bin, cfg->cc_words, false, u, src, cc_obj, cc_log, cfg->timeout_sec);
-                        const TfSaid opt = tf_ask_driver(cfg->opt_bin, cfg->opt_words, true, u, src, opt_obj, opt_log, cfg->timeout_sec);
+                        const TfSaid opt = tf_ask_driver(cfg->opt_bin, cfg->opt_words, cfg->opt_adds_o2, u, src, opt_obj, opt_log, cfg->timeout_sec);
                         const TfDiffKind diff = tf_compare_said(&cc, &opt);
                         TfFinding f = { .order_key = u->order_key, .unit_case = unit_case, .unit_idx = unit_idx, .kind = diff, .cc = cc, .opt = opt };
                         snprintf(f.desc, sizeof(f.desc), "%s", plan.desc);
                         f.saved_path[0] = '\0';
                         tf_print_finding(cfg, seed_val, &f);
+                        tf_emit_event(cfg, seed_val, &f);
+                        wf_search_total(&cfg->search, 1, 1);
                         rc = diff == TF_DIFF_NONE ? 0 : 1;
                     }
                     else
@@ -2678,11 +2822,106 @@ static int tf_cmd_self_test(const TfCfg* cfg)
             free(toks);
         }
 
+        // 10. Mode-table multi-word commands and event observations (G1 / #7187 survival).
+        if (ok)
+        {
+            char modes_file[PATH_MAX + 32];
+            char events_file[PATH_MAX + 32];
+            char modes_buf[2048];
+            snprintf(modes_file, sizeof(modes_file), "%s/modes.tsv", dir);
+            snprintf(events_file, sizeof(events_file), "%s/events.tsv", dir);
+            const int n = snprintf(modes_buf, sizeof(modes_buf), "test/base/plain\tO0\t%s\n" "test/base/plain\tO2\t%s\t--fault\tswallow\t%s\t-O2\n", cfg->cc_bin[0], cfg->self, cfg->opt_bin[0]);
+            ok = n > 0 && (size_t)n < sizeof(modes_buf) && tf_write_file(modes_file, modes_buf, (size_t)n);
+            if (ok)
+            {
+                char* av_m[] = { (char*)cfg->self, "run", "--modes", modes_file, "--profile", "test/base/plain", "--events", events_file, "--list", list, "--seed", "7", "--cases", "30", "--jobs", "1", "--max-findings", "1", NULL };
+                ok = tf_self_expect("mode table and events", av_m, 1, "DIFF [split]", log, NULL, 0);
+            }
+            if (ok)
+            {
+                size_t ev_len = 0;
+                bool ev_large = false;
+                char* const ev = tf_read_file(events_file, 0, &ev_len, &ev_large);
+                ok = ev != NULL && strstr(ev, "\tsplit\tO0:refuses/O2:accepts\t") != NULL && strstr(ev, "\ntotal\t") != NULL;
+                free(ev);
+            }
+        }
+
+        // 11. In-context split confirmation: quoted local header resolves under -iquote (becomes refused,
+        // not split), missing reference compiler becomes setup-error, and crashing reference becomes reference.
+        if (ok)
+        {
+            char qdir[PATH_MAX + 32];
+            char qhdr[PATH_MAX + 48];
+            char qsrc[PATH_MAX + 48];
+            char qlist[PATH_MAX + 32];
+            char qmodes[PATH_MAX + 32];
+            char qrefuse[PATH_MAX + 32];
+            char qcrash[PATH_MAX + 32];
+            char qev_ok[PATH_MAX + 32];
+            char qev_setup[PATH_MAX + 32];
+            char qev_crash[PATH_MAX + 32];
+            snprintf(qdir, sizeof(qdir), "%s/quoted", dir);
+            snprintf(qhdr, sizeof(qhdr), "%s/pairs.h", qdir);
+            snprintf(qsrc, sizeof(qsrc), "%s/uses_pairs.c", qdir);
+            snprintf(qlist, sizeof(qlist), "%s/qlist.tsv", dir);
+            snprintf(qmodes, sizeof(qmodes), "%s/qmodes.tsv", dir);
+            snprintf(qrefuse, sizeof(qrefuse), "%s/refuse_opt.sh", dir);
+            snprintf(qcrash, sizeof(qcrash), "%s/crash_clang.sh", dir);
+            snprintf(qev_ok, sizeof(qev_ok), "%s/qev_ok.tsv", dir);
+            snprintf(qev_setup, sizeof(qev_setup), "%s/qev_setup.tsv", dir);
+            snprintf(qev_crash, sizeof(qev_crash), "%s/qev_crash.tsv", dir);
+            static const char hdr_text[] = "typedef int PairVal;\n";
+            static const char src_text[] = "#include \"pairs.h\"\nPairVal pair_fn(PairVal a) { ; ; ; ; ; ; ; ; ; ; ; ; return a; }\n";
+            static const char ref_sh[] = "#!/bin/sh\necho 'error: -fPIE is incompatible with -O0 fallback emission' >&2\nexit 1\n";
+            static const char cr_sh[] = "#!/bin/sh\nkill -SEGV $$\n";
+            char qlist_buf[PATH_MAX + 64];
+            char qmodes_buf[2048];
+            const int ln = snprintf(qlist_buf, sizeof(qlist_buf), "quoted/uses_pairs\t%s\n", qsrc);
+            const int mn = snprintf(qmodes_buf, sizeof(qmodes_buf), "test/base/pie\tO0\t%s\n" "test/base/pie\tO2\t%s\n", cfg->cc_bin[0], qrefuse);
+            ok = mkdir(qdir, 0755) == 0 &&
+                 tf_write_file(qhdr, hdr_text, sizeof(hdr_text) - 1) &&
+                 tf_write_file(qsrc, src_text, sizeof(src_text) - 1) &&
+                 ln > 0 && tf_write_file(qlist, qlist_buf, (size_t)ln) &&
+                 tf_write_file(qrefuse, ref_sh, sizeof(ref_sh) - 1) && chmod(qrefuse, 0755) == 0 &&
+                 tf_write_file(qcrash, cr_sh, sizeof(cr_sh) - 1) && chmod(qcrash, 0755) == 0 &&
+                 mn > 0 && tf_write_file(qmodes, qmodes_buf, (size_t)mn);
+            if (ok)
+            {
+                char* av_ok[] = { (char*)cfg->self, "run", "--modes", qmodes, "--profile", "test/base/pie", "--events", qev_ok, "--list", qlist, "--seed", "1", "--cases", "12", "--jobs", "1", "--max-findings", "12", NULL };
+                char* av_setup[] = { (char*)cfg->self, "run", "--modes", qmodes, "--profile", "test/base/pie", "--clang", "/nonexistent_buster_clang", "--events", qev_setup, "--list", qlist, "--seed", "1", "--cases", "12", "--jobs", "1", "--max-findings", "12", NULL };
+                char* av_crash[] = { (char*)cfg->self, "run", "--modes", qmodes, "--profile", "test/base/pie", "--clang", qcrash, "--events", qev_crash, "--list", qlist, "--seed", "1", "--cases", "12", "--jobs", "1", "--max-findings", "12", NULL };
+                ok = tf_self_expect("quoted header split confirm", av_ok, 1, "DIFF [split]", log, NULL, 0) &&
+                     tf_self_expect("missing reference setup-error", av_setup, 1, "DIFF [split]", log, NULL, 0) &&
+                     tf_self_expect("crashing reference confirm", av_crash, 1, "DIFF [split]", log, NULL, 0);
+            }
+            if (ok)
+            {
+                size_t l1 = 0, l2 = 0, l3 = 0;
+                bool b1 = false, b2 = false, b3 = false;
+                char* const e1 = tf_read_file(qev_ok, 0, &l1, &b1);
+                char* const e2 = tf_read_file(qev_setup, 0, &l2, &b2);
+                char* const e3 = tf_read_file(qev_crash, 0, &l3, &b3);
+                ok = e1 != NULL && strstr(e1, "\trefused\tO0:accepts/O2:refuses\t") != NULL &&
+                     e2 != NULL && strstr(e2, "\tsetup-error\tO0:accepts/O2:refuses\t") != NULL && strstr(e2, "\tsplit\t") == NULL &&
+                     e3 != NULL && strstr(e3, "\treference\tO0:accepts/O2:refuses\t") != NULL && strstr(e3, "\tsplit\t") == NULL;
+                if (!ok)
+                {
+                    fprintf(stderr, "wf_tokfuzz self-test FAIL (in-context confirm): ok=%s setup=%s crash=%s\n",
+                            e1 != NULL ? e1 : "(null)", e2 != NULL ? e2 : "(null)", e3 != NULL ? e3 : "(null)");
+                }
+                free(e1);
+                free(e2);
+                free(e3);
+            }
+            tf_remove_flat_dir(qdir);
+        }
+
         tf_remove_flat_dir(dir);
     }
     if (ok)
     {
-        printf("wf_tokfuzz self-test: PASS (clean control, list invariance, known list, planted split/message-diff/crash, lost-case checks, replay, --seconds, directive skip)\n");
+        printf("wf_tokfuzz self-test: PASS (clean control, list invariance, known list, planted split/message-diff/crash, lost-case checks, replay, --seconds, directive skip, mode table, in-context confirm)\n");
     }
     return ok ? 0 : 1;
 }
@@ -2697,9 +2936,10 @@ static void tf_usage(void)
             "usage: wf_tokfuzz [run] [options] [FILE.c...]\n"
             "       wf_tokfuzz replay SEED:UNIT:CASE [options] [FILE.c...]\n"
             "       wf_tokfuzz self-test [--cc BIN] [--opt BIN]\n"
-            "options: --cc BIN --opt BIN --seed N --seconds N --cases N --per-unit N\n"
-            "         --select K/M --jobs N --list FILE --known FILE --flag ARG\n"
-            "         --max-bytes N --max-findings N --timeout N --dir DIR --print-mutant\n");
+            "options: --cc BIN --opt BIN --clang BIN --gcc BIN --modes FILE --profile NAME --events FILE\n"
+            "         --seed N --seconds N --cases N --per-unit N --select K/M --jobs N\n"
+            "         --list FILE --unit-file FILE --known FILE --flag ARG --max-bytes N --max-findings N\n"
+            "         --timeout N --dir DIR --print-mutant\n");
 }
 
 int main(int argc, char** argv)
@@ -2724,6 +2964,9 @@ int main(int argc, char** argv)
         const char* cc_path = "build/buster-cc";
         const char* opt_path = "build/buster-opt";
         const char* opt_fault = NULL;
+        cfg.clang_bin = "clang";
+        cfg.gcc_bin = "gcc";
+        cfg.opt_adds_o2 = true;
         cfg.seed = 1u;
         cfg.seconds = 10.0;
         cfg.jobs = tf_default_jobs();
@@ -2750,14 +2993,29 @@ int main(int argc, char** argv)
             if (strcmp(a, "--cc") == 0 && argi < argc)
             {
                 cc_path = argv[argi++];
+                cfg.has_legacy_driver = true;
             }
             else if (strcmp(a, "--opt") == 0 && argi < argc)
             {
                 opt_path = argv[argi++];
+                cfg.has_legacy_driver = true;
             }
             else if (strcmp(a, "--opt-fault") == 0 && argi < argc)
             {
                 opt_fault = argv[argi++];
+                cfg.has_legacy_driver = true;
+            }
+            else if (strcmp(a, "--clang") == 0 && argi < argc)
+            {
+                cfg.clang_bin = argv[argi++];
+            }
+            else if (strcmp(a, "--gcc") == 0 && argi < argc)
+            {
+                cfg.gcc_bin = argv[argi++];
+            }
+            else if ((strcmp(a, "--modes") == 0 || strcmp(a, "--profile") == 0 || strcmp(a, "--events") == 0) && argi < argc)
+            {
+                parse_ok = wf_search_option(&cfg.search, a, argv[argi++]);
             }
             else if (strcmp(a, "--worker-fault") == 0 && argi < argc)
             {
@@ -2796,6 +3054,10 @@ int main(int argc, char** argv)
             else if (strcmp(a, "--list") == 0 && argi < argc)
             {
                 cfg.list_path = argv[argi++];
+            }
+            else if (strcmp(a, "--unit-file") == 0 && argi < argc)
+            {
+                cfg.unit_file_path = argv[argi++];
             }
             else if (strcmp(a, "--known") == 0 && argi < argc)
             {
@@ -2842,51 +3104,87 @@ int main(int argc, char** argv)
                 pos[cfg.pos_file_count++] = a;
             }
         }
+        const bool is_self = strcmp(cmd, "self-test") == 0;
+        const bool has_modes = cfg.search.modes != NULL || cfg.search.profile != NULL;
         if (parse_ok && cfg.has_cases && cfg.has_per_unit)
         {
             fprintf(stderr, "wf_tokfuzz: --cases and --per-unit cannot be combined\n");
             parse_ok = false;
         }
+        if (parse_ok && has_modes && (cfg.has_legacy_driver || is_self))
+        {
+            fprintf(stderr, "wf_tokfuzz: --modes/--profile cannot be combined with --cc, --opt, --opt-fault or self-test\n");
+            parse_ok = false;
+        }
+        if (parse_ok && cfg.search.events != NULL && (cfg.known_path != NULL || is_self))
+        {
+            fprintf(stderr, "wf_tokfuzz: --events cannot be combined with --known or self-test\n");
+            parse_ok = false;
+        }
         if (parse_ok)
         {
-            if (!cfg.has_cases && !cfg.has_per_unit && !cfg.has_seconds)
+            if (wf_search_open(&cfg.search, has_modes ? 5 : 0))
             {
-                cfg.has_seconds = true;
-            }
-            cfg.pos_files = pos;
-            cfg.cc_bin[0] = cc_path;
-            cfg.cc_words = 1u;
-            if (opt_fault != NULL)
-            {
-                cfg.opt_bin[0] = cfg.self;
-                cfg.opt_bin[1] = "--fault";
-                cfg.opt_bin[2] = opt_fault;
-                cfg.opt_bin[3] = opt_path;
-                cfg.opt_words = 4u;
-            }
-            else
-            {
-                cfg.opt_bin[0] = opt_path;
-                cfg.opt_words = 1u;
-            }
-            if (strcmp(cmd, "self-test") == 0)
-            {
-                rc = tf_cmd_self_test(&cfg);
-            }
-            else if (strcmp(cmd, "replay") == 0)
-            {
-                if (replay_spec == NULL)
+                if (!cfg.has_cases && !cfg.has_per_unit && !cfg.has_seconds)
                 {
-                    tf_usage();
+                    cfg.has_seconds = true;
+                }
+                cfg.pos_files = pos;
+                if (has_modes)
+                {
+                    for (uint32_t i = 0; i < cfg.search.command[0].count; i += 1)
+                    {
+                        cfg.cc_bin[i] = cfg.search.command[0].words[i];
+                    }
+                    cfg.cc_words = cfg.search.command[0].count;
+                    for (uint32_t i = 0; i < cfg.search.command[2].count; i += 1)
+                    {
+                        cfg.opt_bin[i] = cfg.search.command[2].words[i];
+                    }
+                    cfg.opt_words = cfg.search.command[2].count;
+                    cfg.opt_adds_o2 = false;
                 }
                 else
                 {
-                    rc = tf_cmd_replay(&cfg, replay_spec);
+                    cfg.cc_bin[0] = cc_path;
+                    cfg.cc_words = 1u;
+                    if (opt_fault != NULL)
+                    {
+                        cfg.opt_bin[0] = cfg.self;
+                        cfg.opt_bin[1] = "--fault";
+                        cfg.opt_bin[2] = opt_fault;
+                        cfg.opt_bin[3] = opt_path;
+                        cfg.opt_words = 4u;
+                    }
+                    else
+                    {
+                        cfg.opt_bin[0] = opt_path;
+                        cfg.opt_words = 1u;
+                    }
                 }
-            }
-            else
-            {
-                rc = tf_cmd_run(&cfg);
+                if (is_self)
+                {
+                    rc = tf_cmd_self_test(&cfg);
+                }
+                else if (strcmp(cmd, "replay") == 0)
+                {
+                    if (replay_spec == NULL)
+                    {
+                        tf_usage();
+                    }
+                    else
+                    {
+                        rc = tf_cmd_replay(&cfg, replay_spec);
+                    }
+                }
+                else
+                {
+                    rc = tf_cmd_run(&cfg);
+                }
+                if (!wf_search_close(&cfg.search))
+                {
+                    rc = 2;
+                }
             }
         }
         else

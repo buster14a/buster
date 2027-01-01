@@ -56,9 +56,12 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "search.h"
 
 #define BUSTER_GEN_TAPE 1024u
-#define BUSTER_GEN_DIGITS 62u // a choice is one letter or digit of a token
+#define BUSTER_GEN_DIGITS 62 // smaller choices are one letter or digit of a token
+#define BUSTER_GEN_ESCAPE '~' // larger choices are this and two digits
+#define BUSTER_GEN_TOKEN (3 * BUSTER_GEN_TAPE + 8)
 #define BUSTER_GEN_TEXT (96u * 1024u)
 #define BUSTER_GEN_UNIT 200u // cases in a unit
 #define BUSTER_GEN_SPANS 512u
@@ -93,6 +96,10 @@ struct GenCfg
     const char* wf_cc;
     const char* wf_args[BUSTER_GEN_ARGS];
     uint32_t wf_arg_count;
+    bool has_wf_cc;
+    bool has_level;
+    uint32_t level;
+    WfSearch search;
     const char* clang;
     const char* gcc;
     const char* known;
@@ -100,6 +107,7 @@ struct GenCfg
     char dir[PATH_MAX - 512];
     bool keep_dir;
     uint32_t shrink; // the failures to shrink at most, the first ones
+    bool replay_shrink;
     bool quiet;
     GenMode mode;
     bool has_mode;
@@ -351,14 +359,35 @@ static char gen_digit(uint32_t value)
     return "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"[value % BUSTER_GEN_DIGITS];
 }
 
-// `init:` or `expr:`, and a digit for each choice. The zeros at the end are left out.
-static void gen_token(GenMode mode, const GenTape* tape, char out[BUSTER_GEN_TAPE + 8u])
+static uint32_t gen_digit_value(char c)
+{
+    uint32_t value = 0;
+    while (value < BUSTER_GEN_DIGITS && gen_digit(value) != c)
+    {
+        value += 1;
+    }
+    return value;
+}
+
+// `init:`, `expr:` or `wide:`, and a digit for each choice; larger choices are escaped. The zeros at the end are left out.
+static void gen_token(GenMode mode, const GenTape* tape, char out[BUSTER_GEN_TOKEN])
 {
     uint32_t n = (uint32_t)sprintf(out, "%s:", gen_mode_names[mode]);
     for (uint32_t i = 0u; i < tape->count; i += 1u)
     {
-        out[n] = gen_digit(tape->draws[i]);
-        n += 1u;
+        const uint32_t value = tape->draws[i];
+        if (value < BUSTER_GEN_DIGITS)
+        {
+            out[n] = gen_digit(value);
+            n += 1;
+        }
+        else
+        {
+            out[n] = BUSTER_GEN_ESCAPE;
+            out[n + 1] = gen_digit(value / BUSTER_GEN_DIGITS);
+            out[n + 2] = gen_digit(value % BUSTER_GEN_DIGITS);
+            n += 3;
+        }
     }
     out[n] = '\0';
 }
@@ -366,20 +395,50 @@ static void gen_token(GenMode mode, const GenTape* tape, char out[BUSTER_GEN_TAP
 static bool gen_parse_token(const char* token, GenMode* mode, GenTape* tape)
 {
     memset(tape, 0, sizeof(*tape));
-    bool ok = strncmp(token, "init:", 5u) == 0 || strncmp(token, "expr:", 5u) == 0;
-    *mode = token[0] == 'i' ? GEN_INIT : token[0] == 'w' ? GEN_WIDE : GEN_EXPR;
-    for (const char* p = token + 5; ok && *p != '\0'; p += 1)
+    bool ok = false;
+    const char* digits = token;
+    for (uint32_t m = 0; !ok && m < BUSTER_GEN_COUNT(gen_mode_names); m += 1)
+    {
+        const size_t length = strlen(gen_mode_names[m]);
+        if (strncmp(token, gen_mode_names[m], length) == 0 && token[length] == ':')
+        {
+            *mode = (GenMode)m;
+            digits = token + length + 1;
+            ok = true;
+        }
+    }
+    while (ok && *digits != '\0')
     {
         uint32_t value = 0u;
-        while (value < BUSTER_GEN_DIGITS && gen_digit(value) != *p)
+        if (*digits == BUSTER_GEN_ESCAPE)
         {
-            value += 1u;
+            if (digits[1] == '\0' || digits[2] == '\0')
+            {
+                ok = false;
+            }
+            else
+            {
+                const uint32_t high = gen_digit_value(digits[1]);
+                const uint32_t low = gen_digit_value(digits[2]);
+                value = high * BUSTER_GEN_DIGITS + low;
+                ok = high < BUSTER_GEN_DIGITS && low < BUSTER_GEN_DIGITS && value >= BUSTER_GEN_DIGITS && value <= UINT8_MAX;
+                digits += 3;
+            }
         }
-        ok = value < BUSTER_GEN_DIGITS && tape->count < BUSTER_GEN_TAPE;
-        if (ok)
+        else
+        {
+            value = gen_digit_value(*digits);
+            ok = value < BUSTER_GEN_DIGITS;
+            digits += 1;
+        }
+        if (ok && tape->count < BUSTER_GEN_TAPE)
         {
             tape->draws[tape->count] = (uint8_t)value;
             tape->count += 1u;
+        }
+        else
+        {
+            ok = false;
         }
     }
     return ok;
@@ -2076,6 +2135,7 @@ struct GenVerdict
 {
     GenResult result;
     int unit_status; // of its unit's last case, or of the case alone: the program ended with this, and no case's result tells it
+    bool ref_crash;  // clang or gcc crashed or failed without a located error on this case
     char reason[BUSTER_GEN_REASON];
 };
 
@@ -2107,6 +2167,7 @@ struct GenUnit
     uint64_t* expect[BUSTER_GEN_UNIT];
     uint32_t expect_count[BUSTER_GEN_UNIT];
     GenVerdict* verdicts;
+    bool all_refused;
 };
 
 // The program around the cases. It prints each one's number, size and bytes. A pointer becomes what it points to: 0x1000 and the
@@ -2192,6 +2253,81 @@ static uint32_t gen_drop_refused(GenUnit* u, const char* log, const char* by)
     return dropped;
 }
 
+// Isolates cases that crash or fail a reference compiler without printing a located error line.
+// An empty unit must still compile so a missing or broken reference binary never silently drops every case.
+static uint32_t gen_drop_ref_crash(GenUnit* u, char* const argv[], const char* source, const char* out, const char* log, const char* by)
+{
+    uint32_t dropped = 0;
+    uint32_t active = 0;
+    for (uint32_t i = 0; i < u->count; i += 1)
+    {
+        active += u->in_reference[i] ? 1 : 0;
+    }
+    const bool reference_works = active > 0 && gen_write_unit(u, u->in_reference, 0, 0, source) && gen_exec(argv, out, log, BUSTER_GEN_SECONDS) == 0;
+    uint32_t stack[2 * BUSTER_GEN_UNIT][2];
+    uint32_t top = 0;
+    if (reference_works)
+    {
+        stack[0][0] = 0;
+        stack[0][1] = u->count;
+        top = 1;
+    }
+    while (top > 0)
+    {
+        top -= 1;
+        const uint32_t first = stack[top][0];
+        const uint32_t count = stack[top][1];
+        if (count > 1)
+        {
+            const uint32_t half = count / 2;
+            const uint32_t parts[2][2] = {
+                { first, half },
+                { first + half, count - half },
+            };
+            for (uint32_t p = 0; p < 2; p += 1)
+            {
+                bool has = false;
+                for (uint32_t i = parts[p][0]; i < parts[p][0] + parts[p][1]; i += 1)
+                {
+                    has = has || u->in_reference[i];
+                }
+                if (has && gen_write_unit(u, u->in_reference, parts[p][0], parts[p][1], source) && gen_exec(argv, out, log, BUSTER_GEN_SECONDS) != 0)
+                {
+                    const uint32_t found = gen_drop_refused(u, log, by);
+                    dropped += found;
+                    if (found == 0)
+                    {
+                        stack[top][0] = parts[p][0];
+                        stack[top][1] = parts[p][1];
+                        top += 1;
+                    }
+                }
+            }
+        }
+        else if (u->in_reference[first] && gen_write_unit(u, u->in_reference, first, 1, source))
+        {
+            const int status = gen_exec(argv, out, log, BUSTER_GEN_SECONDS);
+            if (status != 0)
+            {
+                const uint32_t found = gen_drop_refused(u, log, by);
+                if (found > 0)
+                {
+                    dropped += found;
+                }
+                else
+                {
+                    u->in_reference[first] = false;
+                    u->verdicts[first].result = GEN_INVALID;
+                    u->verdicts[first].ref_crash = true;
+                    snprintf(u->verdicts[first].reason, BUSTER_GEN_REASON, "%s crashed (status %d)", by, status);
+                    dropped += 1;
+                }
+            }
+        }
+    }
+    return dropped;
+}
+
 // clang's object, and with BOTH gcc's, of the cases that they accept.
 static bool gen_reference(GenUnit* u, bool both)
 {
@@ -2215,12 +2351,25 @@ static bool gen_reference(GenUnit* u, bool both)
         ok = gen_write_unit(u, u->in_reference, 0u, u->count, source) && gen_exec(clang, out, log, BUSTER_GEN_SECONDS) == 0;
         if (!ok)
         {
-            again = gen_drop_refused(u, log, "clang") > 0u;
+            uint32_t dropped = gen_drop_refused(u, log, "clang");
+            if (dropped == 0)
+            {
+                dropped = gen_drop_ref_crash(u, clang, source, out, log, "clang");
+            }
+            again = dropped > 0;
         }
         else if (both)
         {
             ok = gen_exec(gcc, out, log, BUSTER_GEN_SECONDS) == 0;
-            again = !ok && gen_drop_refused(u, log, "gcc") > 0u;
+            if (!ok)
+            {
+                uint32_t dropped = gen_drop_refused(u, log, "gcc");
+                if (dropped == 0)
+                {
+                    dropped = gen_drop_ref_crash(u, gcc, source, out, log, "gcc");
+                }
+                again = dropped > 0;
+            }
         }
     }
     return ok;
@@ -2232,20 +2381,32 @@ static int gen_compile(const GenUnit* u, uint32_t first, uint32_t count, const c
     char source[PATH_MAX], out[PATH_MAX];
     snprintf(source, sizeof(source), "%s/test.c", u->dir);
     snprintf(out, sizeof(out), "%s/test.out", u->dir);
-    char* argv[BUSTER_GEN_ARGS + 8u];
-    uint32_t n = 0u;
-    argv[n] = (char*)u->cfg->wf_cc;
-    n += 1u;
-    for (uint32_t i = 0u; i < u->cfg->wf_arg_count; i += 1u)
+    char* argv[BUSTER_GEN_ARGS + BUSTER_SEARCH_ARGS + 8];
+    uint32_t n = 0;
+    if (u->cfg->search.modes != NULL)
     {
-        argv[n] = (char*)u->cfg->wf_args[i];
-        n += 1u;
+        const WfCommand* const cmd = &u->cfg->search.command[u->cfg->level];
+        for (uint32_t i = 0; i < cmd->count; i += 1)
+        {
+            argv[n] = cmd->words[i];
+            n += 1;
+        }
+    }
+    else
+    {
+        argv[n] = (char*)u->cfg->wf_cc;
+        n += 1;
+        for (uint32_t i = 0; i < u->cfg->wf_arg_count; i += 1)
+        {
+            argv[n] = (char*)u->cfg->wf_args[i];
+            n += 1;
+        }
     }
     argv[n] = "-c";
-    argv[n + 1u] = source;
-    argv[n + 2u] = "-o";
-    argv[n + 3u] = (char*)object;
-    argv[n + 4u] = NULL;
+    argv[n + 1] = source;
+    argv[n + 2] = "-o";
+    argv[n + 3] = (char*)object;
+    argv[n + 4] = NULL;
     (void)unlink(object);
     return gen_write_unit(u, u->in_test, first, count, source) ? gen_exec(argv, out, log, BUSTER_GEN_SECONDS) : -1;
 }
@@ -2256,10 +2417,15 @@ static bool gen_test_object(GenUnit* u)
     char object[PATH_MAX], log[PATH_MAX];
     snprintf(object, sizeof(object), "%s/test.o", u->dir);
     snprintf(log, sizeof(log), "%s/test.log", u->dir);
+    uint32_t initial_kept = 0;
+    for (uint32_t i = 0; i < u->count; i += 1)
+    {
+        initial_kept += u->in_test[i] ? 1 : 0;
+    }
     uint32_t stack[2u * BUSTER_GEN_UNIT][2];
     uint32_t top = 0u;
-    int status = gen_compile(u, 0u, u->count, object, log);
-    if (status != 0)
+    int status = initial_kept > 0 ? gen_compile(u, 0u, u->count, object, log) : 0;
+    if (initial_kept > 0 && status != 0)
     {
         stack[0][0] = 0u;
         stack[0][1] = u->count;
@@ -2304,7 +2470,33 @@ static bool gen_test_object(GenUnit* u)
             free(text);
         }
     }
-    return gen_compile(u, 0u, u->count, object, log) == 0;
+    uint32_t kept = 0;
+    bool exec_failed = false;
+    for (uint32_t i = 0; i < u->count; i += 1)
+    {
+        if (u->in_test[i])
+        {
+            kept += 1;
+        }
+        else if (u->verdicts[i].result == GEN_REFUSED || u->verdicts[i].result == GEN_CRASH)
+        {
+            if (strstr(u->verdicts[i].reason, "status 127:") != NULL || strstr(u->verdicts[i].reason, "status -1:") != NULL)
+            {
+                exec_failed = true;
+            }
+        }
+    }
+    bool ok = false;
+    if (kept == 0 && !exec_failed)
+    {
+        u->all_refused = true;
+        ok = true;
+    }
+    else
+    {
+        ok = gen_compile(u, 0u, u->count, object, log) == 0;
+    }
+    return ok;
 }
 
 // Links NAME.o with the program around it and runs it, the stack filled with FILL.
@@ -2484,9 +2676,13 @@ static bool gen_judge(const GenCfg* cfg, GenMode mode, const char* dir, bool qui
     if (ok)
     {
         memcpy(u->in_test, u->in_reference, sizeof(u->in_test));
-        ok = gen_test_object(u) && gen_answers(u, "test", "195", &answers[2]);
-        ok = ok && (expected ? gen_expected(u, &answers[0]) : gen_answers(u, "clang", "165", &answers[0]));
-        ok = ok && (expected ? gen_expected(u, &answers[1]) : gen_answers(u, quick ? "clang" : "gcc", "90", &answers[1]));
+        ok = gen_test_object(u);
+        if (ok && !u->all_refused)
+        {
+            ok = gen_answers(u, "test", "195", &answers[2]);
+            ok = ok && (expected ? gen_expected(u, &answers[0]) : gen_answers(u, "clang", "165", &answers[0]));
+            ok = ok && (expected ? gen_expected(u, &answers[1]) : gen_answers(u, quick ? "clang" : "gcc", "90", &answers[1]));
+        }
     }
     if (ok && (answers[0].status != 0 || answers[1].status != 0))
     {
@@ -2801,6 +2997,7 @@ static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* n
             for (uint32_t i = 0u; i < count; i += 1u)
             {
                 gen_seed(&tapes[i], cfg->mode, cfg->first + begin + i);
+                tapes[i].random ^= (uint64_t)cfg->search.seed << 40;
             }
             ok = gen_judge(cfg, cfg->mode, dir, false, tapes, count, verdicts);
             for (uint32_t i = 0u; ok && i < count; i += 1u)
@@ -2808,7 +3005,7 @@ static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* n
                 GenCase* const c = &cases[begin + i];
                 c->verdict = verdicts[i];
                 c->tape = tapes[i];
-                if (gen_failed(verdicts[i].result))
+                if (gen_failed(verdicts[i].result) && verdicts[i].result != GEN_REFUSED)
                 {
                     const int unit_status = verdicts[i].unit_status;
                     ok = gen_judge(cfg, cfg->mode, dir, false, &c->tape, 1u, &c->verdict);
@@ -2868,6 +3065,54 @@ static void gen_print_program(GenMode mode, const GenTape* tape)
     gen_delete(g);
 }
 
+// Normalizes a compiler reason for cause-based matching by removing temporary source paths and line numbers.
+static const char* gen_clean_reason(const char* reason)
+{
+    const char* out = reason;
+    const char* const error = strstr(reason, ": error: ");
+    const char* const path = strstr(reason, "test.c:");
+    if (error != NULL && path != NULL && path < error)
+    {
+        out = error + 9;
+    }
+    return out;
+}
+
+static void gen_emit_events(const GenCfg* cfg, GenMode mode, const GenTape* tape, const GenVerdict* v)
+{
+    if (cfg->search.output != NULL)
+    {
+        const bool failed = gen_failed(v->result) || v->result == GEN_BESIDE || v->result == GEN_MODEL;
+        if (failed || v->ref_crash || v->unit_status != 0)
+        {
+            Gen* const g = gen_new();
+            GenTape copy = *tape;
+            char token[BUSTER_GEN_TOKEN];
+            char cause[32];
+            (void)gen_program(g, mode, &copy, 0);
+            gen_token(mode, tape, token);
+            if (v->ref_crash)
+            {
+                const char* const ref_name = strncmp(v->reason, "gcc", 3) == 0 ? "gcc" : "clang";
+                wf_search_event(&cfg->search, token, "reference", ref_name, v->reason, g->text);
+            }
+            if (failed)
+            {
+                snprintf(cause, sizeof(cause), "%s-O%u", gen_mode_names[mode], cfg->has_level ? cfg->level : 0);
+                wf_search_event(&cfg->search, token, gen_result_names[v->result], cause, gen_clean_reason(v->reason), g->text);
+            }
+            if (v->unit_status != 0)
+            {
+                char msg[96];
+                snprintf(cause, sizeof(cause), "%s-O%u-exit", gen_mode_names[mode], cfg->has_level ? cfg->level : 0);
+                snprintf(msg, sizeof(msg), "program ended with status %d", v->unit_status);
+                wf_search_event(&cfg->search, token, "crash", cause, msg, g->text);
+            }
+            gen_delete(g);
+        }
+    }
+}
+
 // Prints the failures, one of each shrunk program with the cases that came to it, and the totals. True when nothing is unexpected.
 static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, GenKnown* known, uint32_t known_count)
 {
@@ -2883,6 +3128,7 @@ static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, 
         const bool failed = gen_failed(v->result) || v->result == GEN_BESIDE || v->result == GEN_MODEL;
         const bool unqualified = v->result == GEN_INVALID || v->result == GEN_DISAGREE;
         totals[v->result] += 1u;
+        gen_emit_events(cfg, cfg->mode, &cases[i].tape, v);
         if (v->unit_status != 0)
         {
             unexpected += 1u;
@@ -2912,7 +3158,7 @@ static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, 
             {
                 first += 1u;
             }
-            char token[BUSTER_GEN_TAPE + 8u];
+            char token[BUSTER_GEN_TOKEN];
             gen_token(cfg->mode, &cases[i].tape, token);
             if (!cfg->quiet)
             {
@@ -2935,6 +3181,7 @@ static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, 
     }
     const uint32_t completed = totals[GEN_RIGHT] + totals[GEN_WRONG] + totals[GEN_BESIDE];
     const uint32_t references = count - totals[GEN_INVALID];
+    wf_search_total(&cfg->search, count, completed);
     printf("wf_gen %s: %u cases; clang and gcc completed %u and agree on %u; the compiler under test completed %u: %u right, %u wrong; %u crashed, %u refused\n", gen_mode_names[cfg->mode], count, references,
            references - totals[GEN_DISAGREE], completed, totals[GEN_RIGHT], totals[GEN_WRONG], totals[GEN_CRASH], totals[GEN_REFUSED]);
     printf("wf_gen %s: %u failures and %u left-out cases are listed; %u failed only beside others; %u unexpected\n", gen_mode_names[cfg->mode], listed, left_out, totals[GEN_BESIDE], unexpected);
@@ -3001,6 +3248,23 @@ static bool gen_replay(const GenCfg* cfg)
     {
         gen_print_program(mode, &tape);
         ok = gen_judge(cfg, mode, cfg->dir, false, &tape, 1u, &verdict);
+        if (ok && cfg->replay_shrink && gen_failed(verdict.result))
+        {
+            (void)gen_shrink(cfg, mode, cfg->dir, &tape, verdict.result, verdict.reason);
+            ok = gen_judge(cfg, mode, cfg->dir, false, &tape, 1u, &verdict);
+            if (ok)
+            {
+                char shrunk_token[BUSTER_GEN_TOKEN];
+                gen_token(mode, &tape, shrunk_token);
+                printf("shrunk: %s\n", shrunk_token);
+                gen_print_program(mode, &tape);
+            }
+        }
+        if (ok)
+        {
+            gen_emit_events(cfg, mode, &tape, &verdict);
+            wf_search_total(&cfg->search, 1, verdict.result == GEN_RIGHT || verdict.result == GEN_WRONG ? 1 : 0);
+        }
         printf("%s%s%s\n", ok ? gen_result_names[verdict.result] : "a reference compile, link or file failed", verdict.reason[0] != '\0' ? ": " : "", verdict.reason);
         ok = ok && verdict.result == GEN_RIGHT;
     }
@@ -3211,22 +3475,130 @@ static bool gen_check_tokens(void)
     Gen* const a = gen_new();
     Gen* const b = gen_new();
     bool ok = true;
-    for (uint32_t i = 0u; ok && i < 4000u; i += 1u)
+    for (uint32_t m = 0; ok && m < BUSTER_GEN_COUNT(gen_mode_names); m += 1)
     {
-        GenTape tape;
-        GenTape again;
-        GenMode mode = GEN_INIT;
-        char token[BUSTER_GEN_TAPE + 8u];
-        gen_seed(&tape, (GenMode)(i & 1u), i);
-        if (gen_program(a, (GenMode)(i & 1u), &tape, 0u))
+        const GenMode want = (GenMode)m;
+        for (uint32_t i = 0; ok && i < 4000; i += 1)
         {
-            gen_token((GenMode)(i & 1u), &tape, token);
-            ok = gen_parse_token(token, &mode, &again) && gen_program(b, mode, &again, 0u) && strcmp(a->text, b->text) == 0 && gen_order(&tape, &again) == 0;
+            GenTape tape;
+            GenTape again;
+            GenMode mode = GEN_INIT;
+            char token[BUSTER_GEN_TOKEN];
+            gen_seed(&tape, want, i);
+            if (gen_program(a, want, &tape, 0))
+            {
+                gen_token(want, &tape, token);
+                ok = gen_parse_token(token, &mode, &again) && mode == want && gen_program(b, mode, &again, 0) && strcmp(a->text, b->text) == 0 && gen_order(&tape, &again) == 0;
+            }
         }
+    }
+    if (ok)
+    {
+        GenTape rejected;
+        GenMode mode = GEN_INIT;
+        char overlong[BUSTER_GEN_TOKEN];
+        memcpy(overlong, "wide:", 5);
+        memset(overlong + 5, '0', BUSTER_GEN_TAPE + 1);
+        overlong[5 + BUSTER_GEN_TAPE + 1] = '\0';
+        ok = !gen_parse_token("bogus:0", &mode, &rejected) && !gen_parse_token("widex:0", &mode, &rejected) && !gen_parse_token("init:!", &mode, &rejected) &&
+             !gen_parse_token("wide:!", &mode, &rejected) && !gen_parse_token(overlong, &mode, &rejected) && !gen_parse_token("wide:~", &mode, &rejected) &&
+             !gen_parse_token("wide:~1", &mode, &rejected) && !gen_parse_token("wide:~00", &mode, &rejected) && !gen_parse_token("wide:~48", &mode, &rejected);
     }
     printf("  tokens replay their programs: %s\n", ok ? "PASS" : "FAIL");
     gen_delete(a);
     gen_delete(b);
+    return ok;
+}
+
+// Checks G1 search options: mode-table multi-word commands, fresh seeds, per-observation event records, and reference crash isolation.
+static bool gen_check_search(GenCfg cfg)
+{
+    char modes[PATH_MAX];
+    char events[PATH_MAX];
+    char crash_gcc[PATH_MAX];
+    snprintf(modes, sizeof(modes), "%s/modes.tsv", cfg.dir);
+    snprintf(events, sizeof(events), "%s/events.tsv", cfg.dir);
+    snprintf(crash_gcc, sizeof(crash_gcc), "%s/crash-gcc", cfg.dir);
+    FILE* const mfile = fopen(modes, "w");
+    FILE* const sfile = fopen(crash_gcc, "w");
+    bool ok = mfile != NULL && sfile != NULL;
+    if (mfile != NULL)
+    {
+        fprintf(mfile, "test/base/plain\tO0\t%s\tfault\tsound\t%s\n", cfg.self, cfg.clang);
+        fprintf(mfile, "test/base/plain\tO2\t%s\tfault\tor\t%s\n", cfg.self, cfg.clang);
+        ok = fclose(mfile) == 0 && ok;
+    }
+    if (sfile != NULL)
+    {
+        fprintf(sfile,
+                "#!/bin/sh\nfor a; do case $a in *ref.c) if [ -n \"$(sed -n 7p \"$a\")\" ]; then kill -SEGV $$; fi;; esac; done\n"
+                "exec '%s' \"$@\"\n",
+                cfg.gcc);
+        ok = fclose(sfile) == 0 && chmod(crash_gcc, 0755) == 0 && ok;
+    }
+    GenCase seed0[4];
+    GenCase seed7[4];
+    memset(seed0, 0, sizeof(seed0));
+    memset(seed7, 0, sizeof(seed7));
+    if (ok)
+    {
+        GenCfg a = cfg;
+        a.mode = GEN_EXPR;
+        a.first = 1;
+        a.last = 4;
+        a.known = NULL;
+        a.quiet = true;
+        a.shrink = 0;
+        a.has_level = true;
+        a.level = 0;
+        a.search = (WfSearch){ .modes = modes, .profile = "test/base/plain" };
+        ok = wf_search_open(&a.search, (uint32_t)1 << 0) && gen_run(&a, seed0) && wf_search_close(&a.search);
+    }
+    if (ok)
+    {
+        GenCfg b = cfg;
+        b.mode = GEN_EXPR;
+        b.first = 1;
+        b.last = 4;
+        b.known = NULL;
+        b.quiet = true;
+        b.shrink = 0;
+        b.has_level = true;
+        b.level = 0;
+        b.search = (WfSearch){ .modes = modes, .profile = "test/base/plain", .seed = 7 };
+        ok = wf_search_open(&b.search, (uint32_t)1 << 0) && gen_run(&b, seed7) && wf_search_close(&b.search);
+        bool diff = false;
+        for (uint32_t i = 0; ok && i < 4; i += 1)
+        {
+            diff = diff || gen_order(&seed0[i].tape, &seed7[i].tape) != 0;
+        }
+        ok = ok && diff;
+    }
+    if (ok)
+    {
+        GenCfg c = cfg;
+        c.gcc = crash_gcc;
+        c.mode = GEN_EXPR;
+        c.first = 1;
+        c.last = 20;
+        c.known = NULL;
+        c.quiet = true;
+        c.shrink = 0;
+        c.has_level = true;
+        c.level = 2;
+        c.search = (WfSearch){ .modes = modes, .profile = "test/base/plain", .events = events, .seed = 9 };
+        ok = wf_search_open(&c.search, (uint32_t)1 << 2);
+        if (ok)
+        {
+            const bool clean = gen_run(&c, NULL);
+            ok = !clean && wf_search_close(&c.search);
+        }
+        size_t bytes = 0;
+        char* const text = ok ? gen_read(events, &bytes) : NULL;
+        ok = ok && text != NULL && strstr(text, "\treference\tgcc\tgcc crashed") != NULL && strstr(text, "\twrong\texpr-O2\t") != NULL && strstr(text, "\ntotal\t20\t") != NULL;
+        free(text);
+    }
+    printf("  search modes, seeds, events and reference crashes: %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
 
@@ -3238,6 +3610,7 @@ static bool gen_self_test(const GenCfg* cfg)
         ok = gen_check_fault(*cfg, i) && ok;
     }
     ok = gen_check_dropped(*cfg) && ok;
+    ok = gen_check_search(*cfg) && ok;
     printf("wf_gen self-test: %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
@@ -3274,6 +3647,23 @@ static bool gen_option(GenCfg* cfg, const char* name, const char* value)
             cfg->wf_arg_count += 1u;
         }
     }
+    else if (strcmp(name, "--level") == 0)
+    {
+        ok = !cfg->has_level && value[0] == 'O' && value[1] >= '0' && value[1] <= '3' && value[2] == '\0';
+        if (ok)
+        {
+            cfg->has_level = true;
+            cfg->level = (uint32_t)(value[1] - '0');
+        }
+    }
+    else if (strcmp(name, "--seed") == 0)
+    {
+        ok = wf_search_seed(&cfg->search, value);
+    }
+    else if (strcmp(name, "--modes") == 0 || strcmp(name, "--profile") == 0 || strcmp(name, "--events") == 0)
+    {
+        ok = wf_search_option(&cfg->search, name, value);
+    }
     else if (strcmp(name, "--jobs") == 0)
     {
         cfg->jobs = (uint32_t)strtoul(value, NULL, 10);
@@ -3291,6 +3681,7 @@ static bool gen_option(GenCfg* cfg, const char* name, const char* value)
         if (ok)
         {
             *slot = value;
+            cfg->has_wf_cc = cfg->has_wf_cc || strcmp(name, "--wf-cc") == 0;
         }
     }
     return ok;
@@ -3314,7 +3705,8 @@ int main(int argc, char** argv)
     {
         const bool replay = strcmp(command, "replay") == 0;
         const bool run = strcmp(command, "run") == 0;
-        bool ok = replay || run || strcmp(command, "self-test") == 0;
+        const bool self_test = strcmp(command, "self-test") == 0;
+        bool ok = replay || run || self_test;
         int at = 2;
         cpu_set_t cpus;
         cfg.jobs = sched_getaffinity(0, sizeof(cpus), &cpus) == 0 ? (uint32_t)CPU_COUNT(&cpus) : 1u;
@@ -3332,20 +3724,32 @@ int main(int argc, char** argv)
                 cfg.shrink = 0u;
                 at += 1;
             }
+            else if (strcmp(argv[at], "--shrink") == 0)
+            {
+                cfg.replay_shrink = true;
+                at += 1;
+            }
             else
             {
                 ok = at + 1 < argc && gen_option(&cfg, argv[at], argv[at + 1]);
                 at += 2;
             }
         }
+        const bool has_modes = cfg.search.modes != NULL || cfg.search.profile != NULL;
+        const bool modes_ok = !has_modes || (!self_test && !cfg.has_wf_cc && cfg.wf_arg_count == 0 && cfg.has_level);
+        const bool level_ok = !cfg.has_level || has_modes;
+        const bool seed_ok = cfg.search.seed == 0 || (run && cfg.known == NULL);
+        const bool events_ok = cfg.search.events == NULL || (!self_test && cfg.known == NULL);
+        const bool shrink_ok = !cfg.replay_shrink || replay;
         const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
-        ok = ok && length > 0 && (!run || (cfg.has_mode && cfg.has_cases));
+        ok = ok && length > 0 && modes_ok && level_ok && seed_ok && events_ok && shrink_ok && (!run || (cfg.has_mode && cfg.has_cases));
         if (!ok)
         {
             fprintf(stderr, "usage: wf_gen run --mode init|expr|wide --cases A..B | replay TOKEN | self-test\n"
-                            "       [--wf-cc BIN] [--wf-arg ARG]... [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n");
+                            "       [--wf-cc BIN] [--wf-arg ARG]... [--modes FILE --profile NAME --level O0..O3]\n"
+                            "       [--seed N] [--events FILE] [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n");
         }
-        else
+        else if (wf_search_open(&cfg.search, has_modes ? (uint32_t)1 << cfg.level : 0))
         {
             const char* const tmp = getenv("TMPDIR");
             if (!cfg.keep_dir)
@@ -3364,6 +3768,10 @@ int main(int argc, char** argv)
                 {
                     gen_remove_dir(cfg.dir, 1u);
                 }
+            }
+            if (!wf_search_close(&cfg.search))
+            {
+                status = 2;
             }
         }
     }

@@ -371,7 +371,7 @@ index](docs/commands/README.md#detailed-sections).
 
 - `./build.sh, build-work`, `wf_bench --build-times` (against the base's) — [guide](docs/commands/build.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
-- `correctness.tests, costs, nightly observe, nightly-incident, queue-conflicts, queue-facts, queue-plan, campaign, /bench` — `src/buster/tools/ci/` —
+- `correctness.tests, costs, nightly observe, nightly-incident, queue-conflicts, queue-facts, queue-plan, campaign, search, /bench` — `src/buster/tools/ci/` —
   [guide](docs/commands/ci.md).
 - `dco status, audit, compose` — `src/buster/tools/ci/dco.c` — [guide](docs/commands/dco.md).
 - `fetch-suite`, `gcc-torture` — `src/buster/tools/ci/` — [fetch](docs/commands/fetch-suite.md), [torture](docs/commands/gcc-torture.md).
