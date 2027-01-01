@@ -557,6 +557,9 @@ static const EqPair eq_pairs[] = {
     { "product_no_carry", '!', "ul product_no_carry(ul x) { return x / 7; }", "ul product_no_carry(ul x) { return (ul)((unsigned __int128)x * 0x2492492492492493ul >> 64) >> 2; }" },
     { "product_three", '=', "long product_three(long x) { return x / 3; }", "long product_three(long x) { return (long)((__int128)x * 0x5555555555555556l >> 64) + (long)((ul)x >> 63); }" },
     { "product_minus", '=', "long product_minus(long x) { return x / -3; }", "long product_minus(long x) { return -((long)((__int128)x * 0x5555555555555556l >> 64) + (long)((ul)x >> 63)); }" },
+    // 4 times this number less 2^66 is 1 (#7223), but it is more than a signed number can be, and as one it is negative.
+    { "product_large", '!', "long product_large(long x) { return x / -3689348814741910323l; }",
+      BUSTER_EQ_ASM("product_large", "movl $5, %eax\\n imulq %rdi\\n sarq $2, %rdx\\n shrq $63, %rdi\\n leaq (%rdx,%rdi), %rax\\n retq") },
     { "product_byte", '=', "unsigned product_byte(unsigned x) { return (x & 255) / 10u; }", "unsigned product_byte(unsigned x) { return (unsigned)((ul)(x & 255) * 205ul >> 11); }" },
     { "product_short", '!', "unsigned product_short(unsigned x) { return (x & 65535) / 10u; }", "unsigned product_short(unsigned x) { return (unsigned)((ul)(x & 65535) * 205ul >> 11); }" },
     { "product_rest", '=', "unsigned product_rest(unsigned x) { return x % 1000; }", "unsigned product_rest(unsigned x) { return x - (unsigned)((ul)x * 0x10624dd3ul >> 38) * 1000; }" },
