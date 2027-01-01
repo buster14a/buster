@@ -85,7 +85,7 @@ long F(most)(int* p, int* q, long n, long k)
     return m;
 }
 
-// CODE odd branches==1 cmov>=1
+// CODE odd branches==1 cmov>=1 imul==0
 long F(odd)(int* p, int* q, long n, long k)
 {
     unsigned long x = (unsigned long)k;

@@ -3102,6 +3102,8 @@ static uint32_t wf_b1_swaps(const WfOptSsaBuilder* ssa, uint8_t ty, uint32_t x, 
         }
         else if (shifts || (constant && in.op == WF_IR_OP_AND))
         {
+            // A part that no byte of the whole has is none of a swap. So the distance of one that waits is less than COUNT, however many shifts there are.
+            ok = ok && into != 0;
             todo[left] = (WfB1Part){ in.op0, shift, into };
             left += 1;
         }
