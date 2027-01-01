@@ -6262,14 +6262,79 @@ static bool wf_opt_global_align(const WfGateCfg* cfg)
     return ok;
 }
 
-// GNU objdump's suffixes distinguish 32- and 64-bit divides even when the divisor is in an extended register.
+typedef struct WfGateDivides WfGateDivides;
+struct WfGateDivides
+{
+    const char* name;
+    const char* divides;
+};
+
+// Compiles samples/compiler/opt/exec/NAME.c with buster-opt and its caller with clang, runs them, and compares the divide instructions of
+// each function with CASES. A function that isn't there may have none. GNU objdump's suffixes distinguish 32- and 64-bit divides even when the
+// divisor is in an extended register.
+static bool wf_opt_divides(const WfGateCfg* cfg, const char* name, const char* issue, const WfGateDivides* cases, uint32_t count)
+{
+    char found[32][32] = { 0 };
+    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], log[PATH_MAX], dis[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/%s.c", cfg->repo, name);
+    snprintf(obj, sizeof(obj), "%s/%s.o", cfg->tmp_dir, name);
+    snprintf(exe, sizeof(exe), "%s/%s", cfg->tmp_dir, name);
+    snprintf(log, sizeof(log), "%s/%s.log", cfg->tmp_dir, name);
+    snprintf(dis, sizeof(dis), "%s/%s.dis", cfg->tmp_dir, name);
+    char* cc[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+    char* dump[] = { "objdump", "-d", "-Msuffix", "--no-show-raw-insn", obj, NULL };
+    char* caller[] = { (char*)cfg->clang_bin, "-O2", "-no-pie", "-DCALLER", src, obj, "-o", exe, NULL };
+    bool ok = count <= sizeof(found) / sizeof(found[0]) && wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+              wf_run_proc(dump, cfg->tmp_dir, NULL, dis, log, NULL, 0u, 30u) == 0 &&
+              wf_run_proc(caller, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_run_to(exe, cfg->tmp_dir, log) == 0;
+    FILE* const file = ok ? fopen(dis, "r") : NULL;
+    uint32_t at = count;
+    char line[512], word[64], where[64] = "";
+    while (file != NULL && ok && fgets(line, sizeof(line), file) != NULL)
+    {
+        if (sscanf(line, "%*x <%63[^>]>", word) == 1)
+        {
+            snprintf(where, sizeof(where), "%s", word);
+            at = 0u;
+            while (at < count && strcmp(word, cases[at].name) != 0)
+            {
+                at += 1u;
+            }
+        }
+        else if (sscanf(line, "%*x: %63s", word) == 1 && (strncmp(word, "idiv", 4u) == 0 || strncmp(word, "div", 3u) == 0))
+        {
+            if (at < count)
+            {
+                const size_t n = strlen(found[at]);
+                snprintf(found[at] + n, sizeof(found[at]) - n, "%s%s", n == 0u ? "" : " ", word);
+            }
+            else
+            {
+                fprintf(stderr, "[self] FAIL: %s.c %s has '%s' (%s)\n", name, where, word, issue);
+                ok = false;
+            }
+        }
+    }
+    ok = file != NULL && fclose(file) == 0 && ok;
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: %s.c with buster-opt -O2 and a clang caller (%s)\n", name, issue);
+        wf_print_file_tail(log, 2048u);
+    }
+    for (uint32_t i = 0u; i < count && ok; i += 1u)
+    {
+        ok = strcmp(found[i], cases[i].divides) == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: %s.c %s expected '%s', found '%s' (%s)\n", name, cases[i].name, cases[i].divides, found[i], issue);
+        }
+    }
+    return ok;
+}
+
 static bool wf_opt_divmod(const WfGateCfg* cfg)
 {
-    static const struct
-    {
-        const char* name;
-        const char* divides;
-    } cases[] = {
+    static const WfGateDivides cases[] = {
         { "s32_qr", "idivl" },
         { "s32_rq", "idivl" },
         { "u32_qr", "divl" },
@@ -6288,54 +6353,13 @@ static bool wf_opt_divmod(const WfGateCfg* cfg)
         { "mixed", "idivl divl" },
         { "separate", "idivl idivl" },
     };
-    const uint32_t count = sizeof(cases) / sizeof(cases[0]);
-    char found[sizeof(cases) / sizeof(cases[0])][32] = { 0 };
-    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], log[PATH_MAX], dis[PATH_MAX];
-    snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/divmod.c", cfg->repo);
-    snprintf(obj, sizeof(obj), "%s/divmod.o", cfg->tmp_dir);
-    snprintf(exe, sizeof(exe), "%s/divmod", cfg->tmp_dir);
-    snprintf(log, sizeof(log), "%s/divmod.log", cfg->tmp_dir);
-    snprintf(dis, sizeof(dis), "%s/divmod.dis", cfg->tmp_dir);
-    char* cc[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
-    char* dump[] = { "objdump", "-d", "-Msuffix", "--no-show-raw-insn", obj, NULL };
-    char* caller[] = { (char*)cfg->clang_bin, "-O2", "-no-pie", "-DCALLER", src, obj, "-o", exe, NULL };
-    bool ok = wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
-              wf_run_proc(dump, cfg->tmp_dir, NULL, dis, log, NULL, 0u, 30u) == 0 &&
-              wf_run_proc(caller, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_opt_run_to(exe, cfg->tmp_dir, log) == 0;
-    FILE* const file = ok ? fopen(dis, "r") : NULL;
-    uint32_t at = count;
-    char line[512], word[64];
-    while (file != NULL && fgets(line, sizeof(line), file) != NULL)
-    {
-        if (sscanf(line, "%*x <%63[^>]>", word) == 1)
-        {
-            at = 0u;
-            while (at < count && strcmp(word, cases[at].name) != 0)
-            {
-                at += 1u;
-            }
-        }
-        else if (at < count && sscanf(line, "%*x: %63s", word) == 1 && (strncmp(word, "idiv", 4u) == 0 || strncmp(word, "div", 3u) == 0))
-        {
-            const size_t n = strlen(found[at]);
-            snprintf(found[at] + n, sizeof(found[at]) - n, "%s%s", n == 0u ? "" : " ", word);
-        }
-    }
-    ok = file != NULL && fclose(file) == 0;
-    if (!ok)
-    {
-        fprintf(stderr, "[self] FAIL: divmod.c with buster-opt -O2 and a clang caller (#7153)\n");
-        wf_print_file_tail(log, 2048u);
-    }
-    for (uint32_t i = 0u; i < count && ok; i += 1u)
-    {
-        ok = strcmp(found[i], cases[i].divides) == 0;
-        if (!ok)
-        {
-            fprintf(stderr, "[self] FAIL: divmod.c %s expected '%s', found '%s' (#7153)\n", cases[i].name, cases[i].divides, found[i]);
-        }
-    }
-    return ok;
+    // Divisors that nobody knows (#7153), and constants, of which those stay that have to trap (#7019).
+    static const WfGateDivides constants[] = {
+        { "minus_one", "idivl" },
+        { "zero", "divl" },
+    };
+    const bool variable = wf_opt_divides(cfg, "divmod", "#7153", cases, sizeof(cases) / sizeof(cases[0]));
+    return wf_opt_divides(cfg, "divide", "#7019", constants, sizeof(constants) / sizeof(constants[0])) && variable;
 }
 
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)

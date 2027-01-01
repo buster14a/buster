@@ -161,6 +161,8 @@ enum WfCorpusEncForm
     X(NOT, UNARY, "not%w", '-', 'g')                \
     X(CDQ, PLAIN, "cltd", '-', '-')                 \
     X(CQO, PLAIN, "cqto", '-', '-')                 \
+    X(MUL1, UNARY, "mul%x", '-', 'g')               \
+    X(IMUL1, UNARY, "imul%x", '-', 'g')             \
     X(DIV, UNARY, "div%x", '-', 'g')                \
     X(IDIV, UNARY, "idiv%x", '-', 'g')              \
     X(SETCC, UNARY, "set%c", '-', '1')              \

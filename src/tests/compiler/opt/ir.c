@@ -5624,6 +5624,13 @@ static bool wf_trait_get_alu_spec(uint8_t op, WfTraitAluSpec* s)
             s->op_ty[0] = WF_IR_TY_I32;
             s->op_ty[1] = WF_IR_TY_I32;
             break;
+        case WF_IR_OP_SMULH:
+        case WF_IR_OP_UMULH:
+            s->nops = 2u;
+            s->res_ty = WF_IR_TY_I64;
+            s->op_ty[0] = WF_IR_TY_I64;
+            s->op_ty[1] = WF_IR_TY_I64;
+            break;
         case WF_IR_OP_SHL:
         case WF_IR_OP_LSHR:
         case WF_IR_OP_ASHR:
@@ -7184,6 +7191,8 @@ static void wf_trait_observe_op(WfTraitEnv* env, enum WfOptIrOp op, WfTraitObs* 
         case WF_IR_OP_UDIV:
         case WF_IR_OP_SREM:
         case WF_IR_OP_UREM:
+        case WF_IR_OP_SMULH:
+        case WF_IR_OP_UMULH:
         case WF_IR_OP_AND:
         case WF_IR_OP_OR:
         case WF_IR_OP_XOR:

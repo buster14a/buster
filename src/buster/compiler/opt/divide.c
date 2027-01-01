@@ -10,7 +10,7 @@
 //   - A product that fits in 64 bits is one imul. Each 32-bit division has one, but for some unsigned ones of all 32 bits.
 //   - Otherwise it's the upper half of a 64 by 64 bit product, and t is at least 64.
 //   - An unsigned 64-bit x can need an m of 65 bits. An even d is shifted out of both first. For an odd one the sum that
-//     would need the 65th bit is halved on the way.
+//     would need the 65th bit is halved on the way. By more than 2^63 the quotient is one or none, and a comparison.
 // A power of two is a shift or a mask. A signed x gets d - 1 added first if it's negative.
 // A remainder is x - q d, and shares q with the quotient of the same row by the same divisor in its block.
 //
@@ -56,7 +56,8 @@ struct WfDivideBy
     bool carries;
 };
 
-// D isn't a power of two, and the dividend is below 2^BITS, or from -2^BITS on if SIGN. T is at least LEAST, 0 or 64.
+// D isn't a power of two and is below 2^63, and the dividend is below 2^BITS, or from -2^BITS on if SIGN. T is at least LEAST,
+// 0 or 64. There is always one: with 2^(l-1) < D < 2^l, t = BITS + l, which is 127 at most, has e < D < 2^l.
 static WfDivideBy wf_divide_by(uint64_t d, uint32_t bits, bool sign, uint32_t least)
 {
     const __uint128_t most = ((__uint128_t)1u << bits) - (sign ? 0u : 1u);
@@ -140,11 +141,17 @@ static uint32_t wf_divide_bits(const WfOptFunc* fn, uint32_t v, uint32_t bits, u
 // X / D for an X of N bits at most.
 static uint32_t wf_divide_unsigned(WfDivide* w, uint8_t ty, uint32_t x, uint64_t d, uint32_t n)
 {
-    const WfDivideBy low = wf_divide_by(d, n, false, 0u);
+    const bool once = d >> 63 != 0u;
+    const WfDivideBy low = once ? (WfDivideBy){ 0u, 0u, true } : wf_divide_by(d, n, false, 0u);
     const __uint128_t most = ((__uint128_t)1u << n) - 1u;
     const bool narrow = ty == WF_IR_TY_I32;
     uint32_t q = 0u;
-    if (!low.carries && low.t < 64u && (most * low.m) >> 64 == 0u)
+    if (once)
+    {
+        const uint32_t reaches = wf_rewrite_op(&w->out, WF_IR_OP_ICMP, WF_IR_TY_I1, x, wf_divide_literal(w, WF_IR_TY_I64, d), WF_IR_ICMP_UGE) | BUSTER_WF_DIVIDE_NEW;
+        q = wf_divide_op(w, WF_IR_OP_ZEXT, WF_IR_TY_I64, reaches, BUSTER_WF_IR_VAL_NONE);
+    }
+    else if (!low.carries && low.t < 64u && (most * low.m) >> 64 == 0u)
     {
         const uint32_t wide = narrow ? wf_divide_op(w, WF_IR_OP_ZEXT, WF_IR_TY_I64, x, BUSTER_WF_IR_VAL_NONE) : x;
         const uint32_t product = wf_divide_op(w, WF_IR_OP_MUL, WF_IR_TY_I64, wide, wf_divide_literal(w, WF_IR_TY_I64, low.m));
@@ -351,6 +358,12 @@ static uint32_t wf_divide_find(WfDivide* w)
     return count;
 }
 
+// The lanes of a register that the next LEFT words fill. bzhi alone reads no more than the low byte of a count.
+static inline __mmask16 wf_divide_lanes(uint32_t left)
+{
+    return (__mmask16)_bzhi_u32(0xFFFFu, left < 16u ? left : 16u);
+}
+
 // Copies the rows [FROM, TO), which stay as they are but for their numbers.
 static void wf_divide_copy(WfDivide* w, uint32_t from, uint32_t to)
 {
@@ -368,7 +381,7 @@ static void wf_divide_copy(WfDivide* w, uint32_t from, uint32_t to)
         __m512i v = _mm512_add_epi32(_mm512_set1_epi32((int)at), _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
         for (uint32_t k = 0u; k < n; k += 16u)
         {
-            _mm512_mask_storeu_epi32((void*)(w->map + from + k), (__mmask16)_bzhi_u32(0xFFFFu, n - k), v);
+            _mm512_mask_storeu_epi32((void*)(w->map + from + k), wf_divide_lanes(n - k), v);
             v = _mm512_add_epi32(v, _mm512_set1_epi32(16));
         }
         fn->inst_count += n;
@@ -395,7 +408,7 @@ static void wf_divide_renumber_words(const WfDivide* w, uint32_t* v, uint32_t co
 {
     for (uint32_t k = 0u; k < count; k += 16u)
     {
-        const __mmask16 live = (__mmask16)_bzhi_u32(0xFFFFu, count - k);
+        const __mmask16 live = wf_divide_lanes(count - k);
         const __m512i words = _mm512_maskz_loadu_epi32(live, (const void*)(v + k));
         _mm512_mask_storeu_epi32((void*)(v + k), live, wf_divide_numbers(w, words, (__mmask16)(live & want)));
     }
@@ -421,7 +434,7 @@ static void wf_divide_renumber(const WfDivide* w)
     const __m512i places = _mm512_broadcast_i32x4(_mm_setr_epi32(1, 2, 4, 8));
     for (uint32_t i = 0u; i < fn->inst_count; i += 4u)
     {
-        const __mmask16 live = (__mmask16)_bzhi_u32(0xFFFFu, 4u * (fn->inst_count - i));
+        const __mmask16 live = wf_divide_lanes(4u * (fn->inst_count - i));
         const __m512i rows = _mm512_maskz_loadu_epi32(live, (const void*)(fn->insts + i));
         // Each row's operation is its first byte.
         const __m512i which = _mm512_shuffle_epi8(_mm512_permutex2var_epi8(low, rows, high), _mm512_setzero_si512());
