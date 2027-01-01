@@ -92,7 +92,8 @@ static uint64_t eq_divisor_of(uint64_t m, bool carry, uint32_t t, uint64_t most,
     const unsigned __int128 factor = (unsigned __int128)(carry ? 1 : 0) << 64 | m;
     const unsigned __int128 power = t < 128 ? (unsigned __int128)1 << t : 0;
     const unsigned __int128 d = power != 0 && factor != 0 ? power / factor + 1 : 0;
-    const bool some = d > 2 && d >> 64 == 0 && (d & (d - 1)) != 0;
+    // A signed divisor is a number of 64 bits whose highest one is its sign. One that large would be read as a negative number.
+    const bool some = d > 2 && d >> (is_signed ? 63 : 64) == 0 && (d & (d - 1)) != 0;
     // Less than M, and so below 2^65. With MOST below 2^64 the product could pass 128 bits, but then E alone is far too large.
     const unsigned __int128 e = some ? factor * d - power : 0;
     return some && e != 0 && e >> 63 <= 1 && most != 0 && e <= (is_signed ? power : power - 1) / most ? (uint64_t)d : 0;

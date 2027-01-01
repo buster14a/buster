@@ -1241,6 +1241,8 @@ static EqBit eq_condition_bit(EqRun* run, EqState* s, uint32_t cc)
     return (cc & 1u) != 0u ? eq_not(result) : result;
 }
 
+static uint32_t eq_way_of(EqRun* run, EqState* s, const EqInsn* in);
+
 // The flags of an operation. KEEPS is for one that leaves the carry alone.
 static void eq_set_flags(EqState* s, uint8_t kind, EqTerm a, EqTerm b, EqTerm r, bool keeps)
 {
@@ -2388,11 +2390,17 @@ static void eq_step(EqRun* run, EqState* s, const EqInsn* in)
             s->r[EQ_RSP] = eq_offset(q, s->r[EQ_RSP], 8u);
             break;
         }
-        case EQ_X_SET: eq_put(run, s, in, &in->v[0], eq_choose(q, eq_condition_bit(run, s, in->cc), eq_const(q, 1u, 8u), eq_const(q, 0u, 8u))); break;
-        case EQ_X_CMOV:
+        case EQ_X_SET:
         {
             const EqBit c = eq_condition_bit(run, s, in->cc);
             const uint32_t known = eq_known(&s->path, c);
+            eq_put(run, s, in, &in->v[0], known != 2 ? eq_const(q, known, 8) : eq_choose(q, c, eq_const(q, 1u, 8u), eq_const(q, 0u, 8u)));
+            break;
+        }
+        case EQ_X_CMOV:
+        {
+            const EqBit c = eq_condition_bit(run, s, in->cc);
+            const uint32_t known = eq_way_of(run, s, in);
             const EqTerm yes = eq_value(run, s, in, &in->v[0], width);
             const EqTerm no = eq_value(run, s, in, &in->v[1], width);
             eq_put(run, s, in, &in->v[1], known == 1u ? yes : known == 0u ? no : eq_choose(q, c, yes, no));
