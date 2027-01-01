@@ -33,23 +33,28 @@ build/search cohort --defects defects.tsv
 
 `version_hash` hashes the search policy, `known.tsv` and the frozen generator/search sources without `modes.tsv` so
 `#7187` mode-table updates do not fork the version cohort; `modes_hash` tracks `modes.tsv` separately. `search report`
-checks every slot against `--plan` (picking the highest rerun attempt per slot) and records `complete`, `partial` or
-`incomplete` run status alongside `report.tsv` and `summary.md`.
+matches slot artifacts strictly against `--plan` rows (`slot`, `seed`, `budget`, `revision`, `version_hash`,
+`modes_hash`, and `attempt >= plan.attempt`), reusing earlier matching slots on partial reruns while rejecting stale
+slots from changed-plan full reruns, and records `complete`, `partial` or `incomplete` run status alongside
+`report.tsv` and `summary.md`. Issue creation never blindly retries `POST /repos/.../issues`: on a lost response or
+`5xx`, `search report` refreshes open issues and reconciles by the embedded key marker, recording `unresolved` if
+unconfirmed.
 
 ## Tool mode flags
 
 Every standalone search tool accepts `--modes FILE --profile HOST/TARGET/RELOCATION` and `--events FILE` without
-altering its existing fixed-seed gate behavior:
+altering its existing fixed-seed gate behavior. `wf_search_event` and `wf_search_total` flush completed rows so a
+timed-out child preserves completed observations while `search` ignores any unterminated torn tail:
 
 - `wf_gen`: adds `--modes`, `--profile`, `--level O0..O3`, `--seed N` (non-zero 24-bit), `--events FILE`, and
   `replay TOKEN --shrink`. Reference compiler crashes are isolated per case (`kind=reference`). Batch-only `beside`
   failures preserve the batch seed, mode and case range for standalone replay.
 - `wf_calls`: adds `--modes`, `--profile`, `--seed N`, `--events FILE`, and `replay TOKEN --shrink`. Emits each
   refusal, crash, fallback, reference failure and wrong pairing as its own observation row.
-- `wf_tokfuzz`: adds `--modes`, `--profile`, `--clang BIN`, `--gcc BIN`, `--events FILE`. Driver `split` rows are
-  confirmed in-process on the full untruncated mutant with the unit's flags and `-iquote` directory against `clang`
-  and `gcc` (`-fsyntax-only`), separating reference crashes (`reference`) and setup errors (`setup-error`) from true
-  splits.
+- `wf_tokfuzz`: adds `--modes`, `--profile`, `--clang BIN`, `--gcc BIN`, `--events FILE` and `--unit-file FILE` (for
+  standalone `replay` from the recorded revision without ephemeral work files). Driver `split` rows are confirmed
+  in-process on the full untruncated mutant with the unit's flags and `-iquote` directory against `clang` and `gcc`
+  (`-fsyntax-only`), separating reference crashes (`reference`) and setup errors (`setup-error`) from true splits.
 - `wf_opt_diff`: adds `--modes`, `--profile`, `--events FILE` for `csmith`, `yarpgen` and `units`.
 - `wf_fuzz`: opt-in `-DBUSTER_WF_FUZZ_OPT=1` (built with `-fno-sanitize-recover=all`) runs both direct `-O0` and
   optimizing `-O2 --opt-verify` engines in process with `BUSTER_WF_FUZZ_OPT_PROBE=1` verifying optimized emission and
@@ -64,7 +69,8 @@ clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/tools/ci/search.c -o build/te
 ```
 
 `src/tests/tools/ci/search.c` starts a loopback POSIX HTTP mock of GitHub's GraphQL and REST APIs and proves that
-distinct same-mode planted wrong results — alongside co-occurring known refusals, reference compiler crashes, batch-only
-`beside` failures, quoted-header `wf_tokfuzz` controls, binary `wf_fuzz` artifacts, missing/truncated slots and
-multi-page REST pagination behind a `#7187` multi-word `buster cc` command — stay distinct while each reports once
-across multiple hits, slots, seeds and consecutive runs.
+distinct same-mode planted wrong results (including same-destination `{1}` vs `{2.9}` initializers) — alongside
+co-occurring known refusals, reference compiler crashes, batch-only `beside` failures, quoted-header `wf_tokfuzz`
+controls and post-cleanup `--unit-file` replay, binary `wf_fuzz` artifacts, flushed-vs-torn event tails, partial and
+changed-plan reruns, lost-response marker reconciliation, and multi-page REST pagination behind a `#7187` multi-word
+`buster cc` command — stay distinct while each reports once across multiple hits, slots, seeds and consecutive runs.

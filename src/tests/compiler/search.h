@@ -153,6 +153,7 @@ static inline void wf_search_event(const WfSearch* search, const char* token, co
             }
             fputc(i == 4 ? '\n' : '\t', out);
         }
+        (void)fflush(out);
     }
 }
 
@@ -162,6 +163,7 @@ static inline void wf_search_total(const WfSearch* search, uint64_t cases, uint6
     if (search->output != NULL)
     {
         fprintf(search->output, "total\t%llu\t%llu\n", (unsigned long long)cases, (unsigned long long)compared);
+        (void)fflush(search->output);
     }
 }
 

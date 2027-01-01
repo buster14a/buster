@@ -223,6 +223,7 @@ struct TfCfg
     const char* gcc_bin;
     WfSearch search;
     const char* list_path;
+    const char* unit_file_path;
     const char* known_path;
     const char* out_dir;
     const char* worker_fault;
@@ -2322,7 +2323,18 @@ static int tf_cmd_replay(TfCfg* cfg, const char* spec)
     else
     {
         cfg->seed = seed_val;
-        if (tf_load_inputs(cfg) && tf_load_known(cfg) && tf_prepare_dirs(cfg))
+        bool loaded = false;
+        if (cfg->unit_file_path != NULL)
+        {
+            uint32_t skipped_large = 0;
+            uint32_t skipped_small = 0;
+            loaded = tf_add_unit(cfg, unit_name, cfg->unit_file_path, (char* const*)cfg->extra_flags, cfg->extra_flag_count, &skipped_large, &skipped_small);
+        }
+        else
+        {
+            loaded = tf_load_inputs(cfg);
+        }
+        if (loaded && tf_load_known(cfg) && tf_prepare_dirs(cfg))
         {
             uint32_t unit_idx = 0u;
             if (!tf_find_unit_by_name(cfg, unit_name, &unit_idx))
@@ -2926,7 +2938,7 @@ static void tf_usage(void)
             "       wf_tokfuzz self-test [--cc BIN] [--opt BIN]\n"
             "options: --cc BIN --opt BIN --clang BIN --gcc BIN --modes FILE --profile NAME --events FILE\n"
             "         --seed N --seconds N --cases N --per-unit N --select K/M --jobs N\n"
-            "         --list FILE --known FILE --flag ARG --max-bytes N --max-findings N\n"
+            "         --list FILE --unit-file FILE --known FILE --flag ARG --max-bytes N --max-findings N\n"
             "         --timeout N --dir DIR --print-mutant\n");
 }
 
@@ -3042,6 +3054,10 @@ int main(int argc, char** argv)
             else if (strcmp(a, "--list") == 0 && argi < argc)
             {
                 cfg.list_path = argv[argi++];
+            }
+            else if (strcmp(a, "--unit-file") == 0 && argi < argc)
+            {
+                cfg.unit_file_path = argv[argi++];
             }
             else if (strcmp(a, "--known") == 0 && argi < argc)
             {

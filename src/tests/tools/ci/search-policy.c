@@ -458,6 +458,11 @@ static bool parse_plan_tsv(const char* text, PolicyPlan* plan)
             {
                 // The fixture does not need the revision line.
             }
+            else if (strncmp(line, "attempt\t", 8) == 0)
+            {
+                uint64_t value = 0;
+                ok = parse_u64_text(line + 8, &value) && value >= 1 && value <= 1000;
+            }
             else if (strncmp(line, "version_hash\t", 13) == 0)
             {
                 const int written = snprintf(plan->version_hash, sizeof(plan->version_hash), "%s", line + 13);

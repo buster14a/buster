@@ -1293,9 +1293,10 @@ static bool search_is_c_keyword(const char* tok, size_t len)
 }
 
 // Computes a canonical structural SHA-256 signature of a C reproducer by preserving C keywords,
-// type keywords, operators, and punctuation while normalizing user identifiers, numeric literals,
-// string literals, and character literals. Distinct shrunk bugs (e.g. '+' vs '*' in expr-O0)
-// produce distinct signatures while repeats across seeds, variable names, and constants collapse.
+// type keywords, operators, punctuation, and numeric literal type/conversion classes (plain/unsigned/long
+// integers vs float/double/long-double constants vs char/string literals) while normalizing user
+// identifiers and literal values. Distinct shrunk bugs (e.g. '+' vs '*', or '{1}' vs '{2.9}' in init-O0)
+// produce distinct signatures while repeats across seeds, variable names, and same-type values collapse.
 static void search_program_struct_sig(const char* program, char sig[65])
 {
     SearchBuf b = { 0 };
@@ -1358,12 +1359,13 @@ static void search_program_struct_sig(const char* program, char sig[65])
             }
             else
             {
-                search_buf_putc(&b, 'I');
+                search_buf_puts(&b, "ID");
             }
             search_buf_putc(&b, ' ');
         }
-        else if (isdigit((unsigned char)*p))
+        else if (isdigit((unsigned char)*p) || (p[0] == '.' && isdigit((unsigned char)p[1])))
         {
+            const char* const start = p;
             while (isalnum((unsigned char)*p) || *p == '.' || *p == '_')
             {
                 if ((*p == 'e' || *p == 'E' || *p == 'p' || *p == 'P') && (p[1] == '+' || p[1] == '-'))
@@ -1375,7 +1377,60 @@ static void search_program_struct_sig(const char* program, char sig[65])
                     p += 1;
                 }
             }
-            search_buf_puts(&b, "N ");
+            const size_t nlen = (size_t)(p - start);
+            const bool is_hex = nlen >= 2 && start[0] == '0' && (start[1] == 'x' || start[1] == 'X');
+            bool is_float = false;
+            uint32_t u_cnt = 0;
+            uint32_t l_cnt = 0;
+            for (size_t k = 0; k < nlen; k += 1)
+            {
+                const char ch = start[k];
+                if (ch == '.' || (is_hex ? (ch == 'p' || ch == 'P') : (ch == 'e' || ch == 'E')))
+                {
+                    is_float = true;
+                }
+                if (ch == 'u' || ch == 'U')
+                {
+                    u_cnt += 1;
+                }
+                if (ch == 'l' || ch == 'L')
+                {
+                    l_cnt += 1;
+                }
+            }
+            if (is_float)
+            {
+                const char last = nlen > 0 ? start[nlen - 1] : '\0';
+                if (last == 'f' || last == 'F')
+                {
+                    search_buf_puts(&b, "FF ");
+                }
+                else if (last == 'l' || last == 'L')
+                {
+                    search_buf_puts(&b, "FL ");
+                }
+                else
+                {
+                    search_buf_puts(&b, "FD ");
+                }
+            }
+            else
+            {
+                search_buf_puts(&b, "NI");
+                if (u_cnt > 0)
+                {
+                    search_buf_putc(&b, 'U');
+                }
+                if (l_cnt >= 2)
+                {
+                    search_buf_puts(&b, "LL");
+                }
+                else if (l_cnt == 1)
+                {
+                    search_buf_putc(&b, 'L');
+                }
+                search_buf_putc(&b, ' ');
+            }
         }
         else
         {
@@ -1914,8 +1969,9 @@ static bool search_write_curl_auth(const char* path, const char* token)
 }
 
 // Performs an HTTP GET or POST via curl without a shell. Uses a 0600 -K config file so GH_TOKEN
-// never appears in /proc/<pid>/cmdline, retries transient 429/5xx responses, and logs errors.
-static int search_http_call(const char* method, const char* url, const char* body_file, const char* tmp_dir, char** out_body)
+// never appears in /proc/<pid>/cmdline, retries transient 429/5xx responses only when allow_retry
+// is true (idempotent GETs and read-only GraphQL queries), and logs errors.
+static int search_http_call(const char* method, const char* url, const char* body_file, const char* tmp_dir, bool allow_retry, char** out_body)
 {
     char resp_path[PATH_MAX];
     char code_path[PATH_MAX];
@@ -1959,7 +2015,8 @@ static int search_http_call(const char* method, const char* url, const char* bod
     argv[n] = NULL;
     int code = -1;
     char* body_buf = NULL;
-    for (uint32_t attempt = 0; attempt < 3; attempt += 1)
+    const uint32_t max_attempts = allow_retry ? 3 : 1;
+    for (uint32_t attempt = 0; attempt < max_attempts; attempt += 1)
     {
         free(body_buf);
         body_buf = NULL;
@@ -1978,8 +2035,8 @@ static int search_http_call(const char* method, const char* url, const char* bod
             free(ctext);
             body_buf = search_read_file(resp_path, NULL);
         }
-        const bool transient = code < 0 || code == 429 || (code >= 500 && code <= 599);
-        if (!transient || attempt == 2)
+        const bool transient = code <= 0 || code == 429 || (code >= 500 && code <= 599);
+        if (!allow_retry || !transient || attempt + 1 >= max_attempts)
         {
             break;
         }
@@ -2074,7 +2131,7 @@ static bool search_query_merge_queue(const SearchPlanCfg* cfg, uint64_t* out_cou
             char* body = NULL;
             if (!query.oom && !payload.oom && search_write_file(req_path, search_buf_str(&payload), payload.len))
             {
-                const int code = search_http_call("POST", url, req_path, tmp_dir, &body);
+                const int code = search_http_call("POST", url, req_path, tmp_dir, true, &body);
                 ok = code == 200 && body != NULL && search_parse_merge_queue_count(body, out_count);
             }
             free(body);
@@ -2233,8 +2290,8 @@ static int search_cmd_plan(int argc, char** argv)
         search_buf_puts(&matrix, "{\"include\":[");
         char hdr[768];
         snprintf(hdr, sizeof(hdr),
-                 "revision\t%s\nversion_hash\t%s\nmodes_hash\t%s\nqueue_state\t%s\nqueue_count\t%" PRIu64 "\nguaranteed\t%u\nspare_active\t%u\ntotal_slots\t%u\nbudget\t%u\n",
-                 cfg.revision, vhash, mhash, qstate, qknown ? qcount : 0, cfg.guaranteed, spare_active, total, cfg.budget);
+                 "revision\t%s\nattempt\t%u\nversion_hash\t%s\nmodes_hash\t%s\nqueue_state\t%s\nqueue_count\t%" PRIu64 "\nguaranteed\t%u\nspare_active\t%u\ntotal_slots\t%u\nbudget\t%u\n",
+                 cfg.revision, cfg.attempt, vhash, mhash, qstate, qknown ? qcount : 0, cfg.guaranteed, spare_active, total, cfg.budget);
         search_buf_puts(&tsv, hdr);
         for (uint32_t s = 0; s < total; s += 1)
         {
@@ -2288,6 +2345,7 @@ struct SearchCandidate
 {
     char key[65];
     char bucket_key[65];
+    char struct_key[65];
     char tool[32];
     char kind[32];
     char cause[64];
@@ -2368,7 +2426,10 @@ static void search_append_unique_csv(char* dst, size_t cap, const char* item)
 static SearchCandidate* search_cand_upsert(SearchCandList* l, const SearchCandidate* incoming, uint32_t bucket_cap)
 {
     SearchCandidate* slot = NULL;
+    SearchCandidate* first_struct = NULL;
+    SearchCandidate* first_bucket = NULL;
     uint32_t bucket_count = 0;
+    uint32_t struct_count = 0;
     for (uint32_t i = 0; i < l->count && slot == NULL; i += 1)
     {
         if (strcmp(l->items[i].key, incoming->key) == 0)
@@ -2378,6 +2439,29 @@ static SearchCandidate* search_cand_upsert(SearchCandList* l, const SearchCandid
         else if (bucket_cap > 0 && incoming->bucket_key[0] != '\0' && strcmp(l->items[i].bucket_key, incoming->bucket_key) == 0)
         {
             bucket_count += 1;
+            if (first_bucket == NULL)
+            {
+                first_bucket = &l->items[i];
+            }
+            if (incoming->struct_key[0] != '\0' && strcmp(l->items[i].struct_key, incoming->struct_key) == 0)
+            {
+                struct_count += 1;
+                if (first_struct == NULL)
+                {
+                    first_struct = &l->items[i];
+                }
+            }
+        }
+    }
+    if (slot == NULL && bucket_cap > 0)
+    {
+        if (struct_count >= 2 && first_struct != NULL)
+        {
+            slot = first_struct;
+        }
+        else if (bucket_count >= bucket_cap)
+        {
+            slot = first_struct != NULL ? first_struct : first_bucket;
         }
     }
     if (slot != NULL)
@@ -2419,7 +2503,7 @@ static SearchCandidate* search_cand_upsert(SearchCandList* l, const SearchCandid
             }
         }
     }
-    else if (bucket_cap == 0 || bucket_count < bucket_cap)
+    else
     {
         bool ok = true;
         if (l->count == l->cap)
@@ -2641,6 +2725,58 @@ static void search_extract_cases_range(const char* message, const char* fallback
     }
 }
 
+static bool search_append_tokfuzz_unit_args(SearchBuf* b, const char* list_path, const char* token)
+{
+    bool resolved = false;
+    const char* const c1 = token != NULL ? strchr(token, ':') : NULL;
+    const char* const c2 = c1 != NULL ? strrchr(token, ':') : NULL;
+    if (list_path != NULL && list_path[0] != '\0' && c1 != NULL && c2 != NULL && c2 > c1 + 1)
+    {
+        const size_t ulen = (size_t)(c2 - (c1 + 1));
+        char* const text = search_read_file(list_path, NULL);
+        if (text != NULL)
+        {
+            char* p = text;
+            while (*p != '\0' && !resolved)
+            {
+                char* const nl = strchr(p, '\n');
+                if (nl != NULL)
+                {
+                    *nl = '\0';
+                }
+                if (p[0] != '#' && p[0] != '\0')
+                {
+                    char* rest = p;
+                    const char* const name = strsep(&rest, "\t");
+                    const char* const path = rest != NULL ? strsep(&rest, "\t") : NULL;
+                    if (name != NULL && path != NULL && path[0] != '\0' && strlen(name) == ulen && memcmp(name, c1 + 1, ulen) == 0)
+                    {
+                        search_buf_puts(b, " --unit-file ");
+                        search_buf_puts(b, path);
+                        while (rest != NULL)
+                        {
+                            const char* const fl = strsep(&rest, "\t");
+                            if (fl != NULL && fl[0] != '\0')
+                            {
+                                search_buf_puts(b, " --flag ");
+                                search_buf_puts(b, fl);
+                            }
+                        }
+                        resolved = true;
+                    }
+                }
+                if (nl == NULL)
+                {
+                    break;
+                }
+                p = nl + 1;
+            }
+            free(text);
+        }
+    }
+    return resolved;
+}
+
 static char* search_build_replay_cmd(
     const SearchRunCfg* cfg,
     const char* tool,
@@ -2703,15 +2839,21 @@ static char* search_build_replay_cmd(
         search_buf_puts(&b, cfg->wf_tokfuzz);
         search_buf_puts(&b, " replay ");
         search_buf_puts(&b, token);
+        const char* const list_path = bctx != NULL ? bctx->tokfuzz_list : NULL;
+        const bool resolved = search_append_tokfuzz_unit_args(&b, list_path, token);
+        if (!resolved && list_path != NULL && list_path[0] != '\0')
+        {
+            search_buf_puts(&b, " --list ");
+            search_buf_puts(&b, list_path);
+        }
         search_buf_puts(&b, " --modes ");
         search_buf_puts(&b, cfg->modes_path);
         search_buf_puts(&b, " --profile ");
         search_buf_puts(&b, profile);
-        if (bctx != NULL && bctx->tokfuzz_list != NULL && bctx->tokfuzz_list[0] != '\0')
-        {
-            search_buf_puts(&b, " --list ");
-            search_buf_puts(&b, bctx->tokfuzz_list);
-        }
+        search_buf_puts(&b, " --clang ");
+        search_buf_puts(&b, cfg->clang);
+        search_buf_puts(&b, " --gcc ");
+        search_buf_puts(&b, cfg->gcc);
     }
     else if (strcmp(tool, "wf_opt_diff") == 0)
     {
@@ -2763,9 +2905,11 @@ static void search_record_observation(
     const char* const kind = kind_in;
     char norm_msg[512];
     char bucket_key[65];
+    char struct_key[65];
     char key[65];
     search_normalize_message(message, norm_msg, sizeof(norm_msg));
     search_compute_key(tool, kind, cause, norm_msg, NULL, bucket_key);
+    snprintf(struct_key, sizeof(struct_key), "%s", bucket_key);
     snprintf(key, sizeof(key), "%s", bucket_key);
     if (strcmp(kind, "setup-error") == 0)
     {
@@ -2840,16 +2984,30 @@ static void search_record_observation(
         {
             stats->new_reportable_hits += 1;
             const bool generic_wrong = search_is_generic_mismatch(tool, kind, norm_msg);
+            const bool needs_shrink = (strcmp(tool, "wf_gen") == 0 && strcmp(kind, "beside") != 0) ||
+                                      strcmp(tool, "wf_calls") == 0 ||
+                                      strcmp(tool, "wf_fuzz") == 0;
             if (generic_wrong && program != NULL && program[0] != '\0')
             {
                 char ssig[65];
                 search_program_struct_sig(program, ssig);
-                search_compute_key(tool, kind, cause, norm_msg, ssig, key);
+                search_compute_key(tool, kind, cause, norm_msg, ssig, struct_key);
+                if (needs_shrink)
+                {
+                    char raw_sig[65];
+                    (void)search_sha256_bytes(program, strlen(program), raw_sig);
+                    search_compute_key(tool, kind, cause, norm_msg, raw_sig, key);
+                }
+                else
+                {
+                    snprintf(key, sizeof(key), "%s", struct_key);
+                }
             }
             char* const rep_cmd = search_build_replay_cmd(cfg, tool, kind, profile, level, token, message, artifact, bctx);
             SearchCandidate incoming = { 0 };
             snprintf(incoming.key, sizeof(incoming.key), "%s", key);
             snprintf(incoming.bucket_key, sizeof(incoming.bucket_key), "%s", bucket_key);
+            snprintf(incoming.struct_key, sizeof(incoming.struct_key), "%s", struct_key);
             snprintf(incoming.tool, sizeof(incoming.tool), "%s", tool);
             snprintf(incoming.kind, sizeof(incoming.kind), "%s", kind);
             snprintf(incoming.cause, sizeof(incoming.cause), "%s", cause);
@@ -2877,9 +3035,7 @@ static void search_record_observation(
             }
             incoming.replay_cmd = rep_cmd;
             incoming.hits = 1;
-            incoming.needs_shrink = (strcmp(tool, "wf_gen") == 0 && strcmp(kind, "beside") != 0) ||
-                                    strcmp(tool, "wf_calls") == 0 ||
-                                    strcmp(tool, "wf_fuzz") == 0;
+            incoming.needs_shrink = needs_shrink;
             const uint32_t bcap = generic_wrong ? BUSTER_SEARCH_BUCKET_WITNESSES : 0;
             (void)search_cand_upsert(cands, &incoming, bcap);
             free(rep_cmd);
@@ -2950,10 +3106,12 @@ static bool search_consume_events_file(
         while (*p != '\0')
         {
             char* const nl = strchr(p, '\n');
-            if (nl != NULL)
+            if (nl == NULL)
             {
-                *nl = '\0';
+                // Ignore any torn unterminated trailing line left by a mid-write timeout kill.
+                break;
             }
+            *nl = '\0';
             if (strncmp(p, "total\t", 6) == 0)
             {
                 char* rest = p + 6;
@@ -2977,7 +3135,7 @@ static bool search_consume_events_file(
                 {
                     cols[c++] = strsep(&rest, "\t");
                 }
-                if (c == 5)
+                if (c == 5 && rest == NULL)
                 {
                     char* const tok = search_unescape_tsv(cols[0]);
                     char* const kind = search_unescape_tsv(cols[1]);
@@ -2993,10 +3151,6 @@ static bool search_consume_events_file(
                     free(msg);
                     free(prog);
                 }
-            }
-            if (nl == NULL)
-            {
-                break;
             }
             p = nl + 1;
         }
@@ -3323,10 +3477,11 @@ static void search_shrink_candidates(const SearchRunCfg* cfg, SearchCandList* ca
                 while (*p != '\0')
                 {
                     char* const nl = strchr(p, '\n');
-                    if (nl != NULL)
+                    if (nl == NULL)
                     {
-                        *nl = '\0';
+                        break;
                     }
+                    *nl = '\0';
                     if (strncmp(p, "total\t", 6) != 0 && *p != '\0')
                     {
                         char* rest = p;
@@ -3336,7 +3491,7 @@ static void search_shrink_candidates(const SearchRunCfg* cfg, SearchCandList* ca
                         {
                             cols[k++] = strsep(&rest, "\t");
                         }
-                        if (k == 5)
+                        if (k == 5 && rest == NULL)
                         {
                             char* const st_tok = search_unescape_tsv(cols[0]);
                             char* const st_kind = search_unescape_tsv(cols[1]);
@@ -3352,16 +3507,6 @@ static void search_shrink_candidates(const SearchRunCfg* cfg, SearchCandList* ca
                                 snprintf(c->message, sizeof(c->message), "%s", st_msg);
                                 snprintf(c->norm_msg, sizeof(c->norm_msg), "%s", nm);
                                 search_compute_key(c->tool, c->kind, c->cause, c->norm_msg, NULL, c->bucket_key);
-                                if (search_is_generic_mismatch(c->tool, c->kind, c->norm_msg) && st_prog != NULL && st_prog[0] != '\0')
-                                {
-                                    char ssig[65];
-                                    search_program_struct_sig(st_prog, ssig);
-                                    search_compute_key(c->tool, c->kind, c->cause, c->norm_msg, ssig, c->key);
-                                }
-                                else
-                                {
-                                    snprintf(c->key, sizeof(c->key), "%s", c->bucket_key);
-                                }
                                 free(c->program);
                                 c->program = st_prog;
                                 char* const new_rep = search_build_replay_cmd(cfg, c->tool, c->kind, c->profile, c->level, c->token, c->message, c->artifact, NULL);
@@ -3384,22 +3529,33 @@ static void search_shrink_candidates(const SearchRunCfg* cfg, SearchCandList* ca
                             free(st_prog);
                         }
                     }
-                    if (nl == NULL)
-                    {
-                        break;
-                    }
                     p = nl + 1;
                 }
                 free(text);
             }
         }
     }
-    // Re-deduplicate after shrinking so distinct pre-shrink witnesses that reduce to the same
-    // canonical reproducer merge into one candidate with summed hits, while distinct bugs stay separate.
+    // Always compute the final canonical key from the (shrunk or fallback) structural signature so
+    // distinct pre-shrink witnesses that reduce to the same reproducer merge with summed hits while
+    // distinct literal/type/operator faults remain separate.
     SearchCandList merged = { 0 };
     for (uint32_t i = 0; i < cands->count; i += 1)
     {
-        (void)search_cand_upsert(&merged, &cands->items[i], 0);
+        SearchCandidate* const c = &cands->items[i];
+        search_compute_key(c->tool, c->kind, c->cause, c->norm_msg, NULL, c->bucket_key);
+        if (search_is_generic_mismatch(c->tool, c->kind, c->norm_msg) && c->program != NULL && c->program[0] != '\0')
+        {
+            char ssig[65];
+            search_program_struct_sig(c->program, ssig);
+            search_compute_key(c->tool, c->kind, c->cause, c->norm_msg, ssig, c->struct_key);
+            snprintf(c->key, sizeof(c->key), "%s", c->struct_key);
+        }
+        else
+        {
+            snprintf(c->struct_key, sizeof(c->struct_key), "%s", c->bucket_key);
+            snprintf(c->key, sizeof(c->key), "%s", c->bucket_key);
+        }
+        (void)search_cand_upsert(&merged, c, 0);
     }
     search_cand_list_free(cands);
     *cands = merged;
@@ -3655,7 +3811,7 @@ static int search_cmd_run(int argc, char** argv)
         snprintf(cands_path, sizeof(cands_path), "%s/candidates.tsv", cfg.out_dir);
         snprintf(run_path, sizeof(run_path), "%s/run.tsv", cfg.out_dir);
         snprintf(sum_path, sizeof(sum_path), "%s/summary.md", cfg.out_dir);
-        snprintf(tf_list_auto, sizeof(tf_list_auto), "%s/tokfuzz-units.tsv", work_dir);
+        snprintf(tf_list_auto, sizeof(tf_list_auto), "%s/tokfuzz-units.tsv", cfg.out_dir);
         ok = search_mkdir_p(cfg.out_dir) && search_mkdir_p(work_dir);
         FILE* const events_out = ok ? fopen(events_path, "wb") : NULL;
         ok = ok && events_out != NULL;
@@ -3974,6 +4130,15 @@ struct SearchReportCfg
     bool dry_run;
 };
 
+typedef struct SearchPlanSlot SearchPlanSlot;
+struct SearchPlanSlot
+{
+    uint32_t slot;
+    uint32_t spare;
+    uint32_t seed;
+    uint32_t budget;
+};
+
 typedef struct SearchPlanMeta SearchPlanMeta;
 struct SearchPlanMeta
 {
@@ -3981,9 +4146,11 @@ struct SearchPlanMeta
     char revision[64];
     char version_hash[65];
     char modes_hash[65];
+    uint32_t attempt;
+    uint32_t budget;
     uint32_t total_slots;
-    uint32_t slot_ids[BUSTER_SEARCH_MAX_IN_DIRS];
-    uint32_t slot_id_count;
+    SearchPlanSlot slots[BUSTER_SEARCH_MAX_IN_DIRS];
+    uint32_t slot_count;
 };
 
 typedef struct SearchSlotMeta SearchSlotMeta;
@@ -3992,8 +4159,12 @@ struct SearchSlotMeta
     const char* dir;
     bool has_run_tsv;
     bool has_slot;
+    bool has_seed;
+    bool has_budget;
     uint32_t slot;
     uint32_t attempt;
+    uint32_t seed;
+    uint32_t budget_sec;
     uint64_t batches;
     uint64_t complete_batches;
     uint64_t incomplete_batches;
@@ -4105,6 +4276,7 @@ static bool search_load_candidates_tsv(const char* path, SearchCandList* cands)
 static bool search_read_plan_meta(const char* path, SearchPlanMeta* meta)
 {
     memset(meta, 0, sizeof(*meta));
+    meta->attempt = 1;
     char* const text = search_read_file(path, NULL);
     bool ok = text != NULL;
     if (ok)
@@ -4127,6 +4299,10 @@ static bool search_read_plan_meta(const char* path, SearchPlanMeta* meta)
                 {
                     snprintf(meta->revision, sizeof(meta->revision), "%s", val);
                 }
+                else if (strcmp(p, "attempt") == 0 && search_parse_u64(val, &num) && num >= 1 && num <= 1000)
+                {
+                    meta->attempt = (uint32_t)num;
+                }
                 else if (strcmp(p, "version_hash") == 0)
                 {
                     snprintf(meta->version_hash, sizeof(meta->version_hash), "%s", val);
@@ -4135,17 +4311,36 @@ static bool search_read_plan_meta(const char* path, SearchPlanMeta* meta)
                 {
                     snprintf(meta->modes_hash, sizeof(meta->modes_hash), "%s", val);
                 }
+                else if (strcmp(p, "budget") == 0 && search_parse_u64(val, &num) && num <= UINT32_MAX)
+                {
+                    meta->budget = (uint32_t)num;
+                }
                 else if (strcmp(p, "total_slots") == 0 && search_parse_u64(val, &num) && num <= BUSTER_SEARCH_MAX_IN_DIRS)
                 {
                     meta->total_slots = (uint32_t)num;
                 }
-                else if (strcmp(p, "slot") == 0 && meta->slot_id_count < BUSTER_SEARCH_MAX_IN_DIRS)
+                else if (strcmp(p, "slot") == 0 && meta->slot_count < BUSTER_SEARCH_MAX_IN_DIRS)
                 {
                     char* rest = (char*)val;
                     const char* const sid = strsep(&rest, "\t");
-                    if (search_parse_u64(sid, &num) && num < 1000)
+                    const char* const sp = rest != NULL ? strsep(&rest, "\t") : NULL;
+                    const char* const sd = rest != NULL ? strsep(&rest, "\t") : NULL;
+                    const char* const bg = rest != NULL ? strsep(&rest, "\t") : NULL;
+                    uint64_t v_slot = 0;
+                    uint64_t v_spare = 0;
+                    uint64_t v_seed = 0;
+                    uint64_t v_budget = 0;
+                    if (search_parse_u64(sid, &v_slot) && v_slot < 1000 &&
+                        search_parse_u64(sp, &v_spare) && v_spare <= 1 &&
+                        search_parse_u64(sd, &v_seed) && v_seed >= 1 && v_seed <= BUSTER_SEARCH_SEED_MASK &&
+                        search_parse_u64(bg, &v_budget) && v_budget <= UINT32_MAX)
                     {
-                        meta->slot_ids[meta->slot_id_count++] = (uint32_t)num;
+                        meta->slots[meta->slot_count++] = (SearchPlanSlot){
+                            .slot = (uint32_t)v_slot,
+                            .spare = (uint32_t)v_spare,
+                            .seed = (uint32_t)v_seed,
+                            .budget = (uint32_t)v_budget,
+                        };
                     }
                 }
             }
@@ -4157,13 +4352,25 @@ static bool search_read_plan_meta(const char* path, SearchPlanMeta* meta)
         }
         if (meta->total_slots == 0)
         {
-            meta->total_slots = meta->slot_id_count;
+            meta->total_slots = meta->slot_count;
         }
-        meta->loaded = meta->total_slots > 0;
+        meta->loaded = meta->total_slots > 0 && meta->slot_count == meta->total_slots;
         ok = meta->loaded;
         free(text);
     }
     return ok;
+}
+
+static bool search_slot_matches_plan_row(const SearchSlotMeta* m, const SearchPlanMeta* plan, const SearchPlanSlot* ps)
+{
+    const bool rev_ok = plan->revision[0] == '\0' || strcmp(m->revision, plan->revision) == 0;
+    const bool vh_ok = plan->version_hash[0] == '\0' || strcmp(m->version_hash, plan->version_hash) == 0;
+    const bool mh_ok = plan->modes_hash[0] == '\0' || strcmp(m->modes_hash, plan->modes_hash) == 0;
+    return m->has_run_tsv && m->has_slot && m->slot == ps->slot &&
+           m->attempt >= plan->attempt &&
+           m->has_seed && m->seed == ps->seed &&
+           m->has_budget && m->budget_sec == ps->budget &&
+           rev_ok && vh_ok && mh_ok;
 }
 
 static void search_read_slot_meta(const char* dir, SearchSlotMeta* meta)
@@ -4212,6 +4419,16 @@ static void search_read_slot_meta(const char* dir, SearchSlotMeta* meta)
                 else if (strcmp(p, "attempt") == 0 && search_parse_u64(val, &num) && num >= 1 && num <= 1000)
                 {
                     meta->attempt = (uint32_t)num;
+                }
+                else if (strcmp(p, "seed") == 0 && search_parse_u64(val, &num) && num <= UINT32_MAX)
+                {
+                    meta->seed = (uint32_t)num;
+                    meta->has_seed = true;
+                }
+                else if (strcmp(p, "budget_sec") == 0 && search_parse_u64(val, &num) && num <= UINT32_MAX)
+                {
+                    meta->budget_sec = (uint32_t)num;
+                    meta->has_budget = true;
                 }
                 else if (strcmp(p, "batches") == 0 && search_parse_u64(val, &num))
                 {
@@ -4276,7 +4493,7 @@ static bool search_fetch_open_issues(const SearchReportCfg* cfg, const char* tmp
             snprintf(url, sizeof(url), "%s/repos/%s/issues?state=open&sort=created&direction=asc&per_page=100&page=%u",
                      cfg->api_base, cfg->repo, page);
             char* body = NULL;
-            const int code = search_http_call("GET", url, NULL, tmp_dir, &body);
+            const int code = search_http_call("GET", url, NULL, tmp_dir, true, &body);
             uint32_t items = 0;
             ok = code == 200 && body != NULL && search_parse_issues_page(body, set, &items);
             free(body);
@@ -4415,7 +4632,15 @@ static void search_build_issue_body(const SearchCandidate* c, const char* revisi
     search_buf_puts(body, " -->\n");
 }
 
-static bool search_post_issue(const SearchReportCfg* cfg, const SearchCandidate* c, const char* revision, const char* vhash, const char* mhash, const char* tmp_dir, uint64_t* out_number)
+typedef enum SearchPostResult SearchPostResult;
+enum SearchPostResult
+{
+    SEARCH_POST_CREATED = 0,
+    SEARCH_POST_REJECTED = 1,
+    SEARCH_POST_AMBIGUOUS = 2,
+};
+
+static SearchPostResult search_post_issue(const SearchReportCfg* cfg, const SearchCandidate* c, const char* revision, const char* vhash, const char* mhash, const char* tmp_dir, uint64_t* out_number)
 {
     SearchBuf title = { 0 };
     SearchBuf body = { 0 };
@@ -4439,19 +4664,31 @@ static bool search_post_issue(const SearchReportCfg* cfg, const SearchCandidate*
     snprintf(req_path, sizeof(req_path), "%s/issue-post.json", tmp_dir);
     char url[512];
     snprintf(url, sizeof(url), "%s/repos/%s/issues", cfg->api_base, cfg->repo);
-    bool ok = !payload.oom && search_write_file(req_path, search_buf_str(&payload), payload.len);
+    SearchPostResult result = SEARCH_POST_REJECTED;
     char* resp = NULL;
-    if (ok)
+    if (!payload.oom && search_write_file(req_path, search_buf_str(&payload), payload.len))
     {
-        const int code = search_http_call("POST", url, req_path, tmp_dir, &resp);
+        // Never blindly retry a non-idempotent issue creation POST; reconcile ambiguous outcomes by marker.
+        const int code = search_http_call("POST", url, req_path, tmp_dir, false, &resp);
         char html_url[256];
-        ok = code == 201 && resp != NULL && search_parse_created_issue(resp, out_number, html_url, sizeof(html_url));
+        if (code == 201 && resp != NULL && search_parse_created_issue(resp, out_number, html_url, sizeof(html_url)))
+        {
+            result = SEARCH_POST_CREATED;
+        }
+        else if (code >= 400 && code < 500)
+        {
+            result = SEARCH_POST_REJECTED;
+        }
+        else
+        {
+            result = SEARCH_POST_AMBIGUOUS;
+        }
     }
     free(resp);
     search_buf_free(&title);
     search_buf_free(&body);
     search_buf_free(&payload);
-    return ok;
+    return result;
 }
 
 static int search_cmd_report(int argc, char** argv)
@@ -4574,34 +4811,79 @@ static int search_cmd_report(int argc, char** argv)
     ok = ok && cfg.out_dir != NULL && search_mkdir_p(cfg.out_dir) && search_load_known(cfg.known_path, &known);
     if (ok)
     {
-        // Deduplicate multiple rerun attempts of the same slot by keeping the highest attempt per slot.
+        // When --plan is supplied, accept only slot artifacts matching a planned row's
+        // (slot, seed, budget, revision, version_hash, modes_hash), picking the highest attempt
+        // among matching artifacts so partial reruns reuse identical planned work while changed-plan
+        // reruns reject stale attempts.
         SearchSlotMeta selected[BUSTER_SEARCH_MAX_IN_DIRS];
         uint32_t sel_count = 0;
-        for (uint32_t d = 0; d < cfg.in_dir_count; d += 1)
+        uint32_t ignored_stale_slots = 0;
+        if (plan.loaded)
         {
-            SearchSlotMeta m;
-            search_read_slot_meta(cfg.in_dirs[d], &m);
-            int existing = -1;
-            if (m.has_slot)
+            bool has_match[BUSTER_SEARCH_MAX_IN_DIRS] = { 0 };
+            SearchSlotMeta matched[BUSTER_SEARCH_MAX_IN_DIRS];
+            memset(matched, 0, sizeof(matched));
+            for (uint32_t d = 0; d < cfg.in_dir_count; d += 1)
             {
-                for (uint32_t s = 0; s < sel_count && existing < 0; s += 1)
+                SearchSlotMeta m;
+                search_read_slot_meta(cfg.in_dirs[d], &m);
+                int plan_idx = -1;
+                for (uint32_t pi = 0; pi < plan.slot_count && plan_idx < 0; pi += 1)
                 {
-                    if (selected[s].has_slot && selected[s].slot == m.slot)
+                    if (search_slot_matches_plan_row(&m, &plan, &plan.slots[pi]))
                     {
-                        existing = (int)s;
+                        plan_idx = (int)pi;
                     }
                 }
-            }
-            if (existing >= 0)
-            {
-                if (m.attempt >= selected[existing].attempt)
+                if (plan_idx >= 0)
                 {
-                    selected[existing] = m;
+                    if (!has_match[plan_idx] || m.attempt >= matched[plan_idx].attempt)
+                    {
+                        matched[plan_idx] = m;
+                        has_match[plan_idx] = true;
+                    }
+                }
+                else
+                {
+                    ignored_stale_slots += 1;
                 }
             }
-            else if (sel_count < BUSTER_SEARCH_MAX_IN_DIRS)
+            for (uint32_t pi = 0; pi < plan.slot_count; pi += 1)
             {
-                selected[sel_count++] = m;
+                if (has_match[pi] && sel_count < BUSTER_SEARCH_MAX_IN_DIRS)
+                {
+                    selected[sel_count++] = matched[pi];
+                }
+            }
+        }
+        else
+        {
+            for (uint32_t d = 0; d < cfg.in_dir_count; d += 1)
+            {
+                SearchSlotMeta m;
+                search_read_slot_meta(cfg.in_dirs[d], &m);
+                int existing = -1;
+                if (m.has_slot)
+                {
+                    for (uint32_t s = 0; s < sel_count && existing < 0; s += 1)
+                    {
+                        if (selected[s].has_slot && selected[s].slot == m.slot)
+                        {
+                            existing = (int)s;
+                        }
+                    }
+                }
+                if (existing >= 0)
+                {
+                    if (m.attempt >= selected[existing].attempt)
+                    {
+                        selected[existing] = m;
+                    }
+                }
+                else if (sel_count < BUSTER_SEARCH_MAX_IN_DIRS)
+                {
+                    selected[sel_count++] = m;
+                }
             }
         }
         SearchCandList cands = { 0 };
@@ -4671,23 +4953,7 @@ static int search_cmd_report(int argc, char** argv)
             }
         }
         const uint32_t expected_slots = plan.loaded ? plan.total_slots : sel_count;
-        uint32_t missing_slots = 0;
-        if (plan.loaded)
-        {
-            for (uint32_t pi = 0; pi < plan.slot_id_count; pi += 1)
-            {
-                bool found = false;
-                for (uint32_t s = 0; s < sel_count && !found; s += 1)
-                {
-                    found = selected[s].has_slot && selected[s].slot == plan.slot_ids[pi];
-                }
-                missing_slots += found ? 0 : 1;
-            }
-            if (plan.slot_id_count == 0 && plan.total_slots > sel_count)
-            {
-                missing_slots = plan.total_slots - sel_count;
-            }
-        }
+        const uint32_t missing_slots = plan.loaded && plan.total_slots > sel_count ? plan.total_slots - sel_count : 0;
         const char* const run_status = (missing_slots > 0 || empty_slots > 0 || sel_count == 0) ? "incomplete"
                                        : (partial_slots > 0 || total_incomplete_batches > 0 || total_setup_errors > 0) ? "partial"
                                        : "complete";
@@ -4700,12 +4966,13 @@ static int search_cmd_report(int argc, char** argv)
         ok = ok && search_mkdir_p(tmp_dir) && search_fetch_open_issues(&cfg, tmp_dir, &open_set);
         SearchBuf report = { 0 };
         SearchBuf summary = { 0 };
-        char meta_hdr[512];
+        char meta_hdr[640];
         snprintf(meta_hdr, sizeof(meta_hdr),
                  "# run_status\t%s\n# expected_slots\t%u\n# received_slots\t%u\n# missing_slots\t%u\n"
-                 "# partial_slots\t%u\n# empty_slots\t%u\n# complete_batches\t%" PRIu64 "\n# incomplete_batches\t%" PRIu64 "\n"
+                 "# ignored_stale_slots\t%u\n# partial_slots\t%u\n# empty_slots\t%u\n"
+                 "# complete_batches\t%" PRIu64 "\n# incomplete_batches\t%" PRIu64 "\n"
                  "# version_hash\t%s\n# modes_hash\t%s\n",
-                 run_status, expected_slots, sel_count, missing_slots, partial_slots, empty_slots,
+                 run_status, expected_slots, sel_count, missing_slots, ignored_stale_slots, partial_slots, empty_slots,
                  total_complete_batches, total_incomplete_batches,
                  vhash[0] != '\0' ? vhash : "unknown", mhash[0] != '\0' ? mhash : "unknown");
         search_buf_puts(&report, meta_hdr);
@@ -4715,6 +4982,7 @@ static int search_cmd_report(int argc, char** argv)
         uint32_t known_filtered = 0;
         uint32_t would_open = 0;
         uint32_t capped = 0;
+        uint32_t unresolved = 0;
         uint32_t post_errors = 0;
         for (uint32_t k = 0; ok && k < cands.count; k += 1)
         {
@@ -4751,11 +5019,32 @@ static int search_cmd_report(int argc, char** argv)
                 else
                 {
                     uint64_t created = 0;
-                    if (search_post_issue(&cfg, c, revision, vhash, mhash, tmp_dir, &created))
+                    const SearchPostResult pr = search_post_issue(&cfg, c, revision, vhash, mhash, tmp_dir, &created);
+                    if (pr == SEARCH_POST_CREATED)
                     {
                         (void)search_open_set_add(&open_set, c->key, created);
                         snprintf(issue_col, sizeof(issue_col), "#%" PRIu64, created);
                         opened += 1;
+                    }
+                    else if (pr == SEARCH_POST_AMBIGUOUS)
+                    {
+                        // Reconcile lost-response / 5xx POST by refreshing open issues and checking the marker.
+                        SearchOpenSet refreshed = { 0 };
+                        const bool got_refresh = search_fetch_open_issues(&cfg, tmp_dir, &refreshed);
+                        const uint64_t found = got_refresh ? search_open_set_find(&refreshed, c->key) : 0;
+                        if (found > 0)
+                        {
+                            (void)search_open_set_add(&open_set, c->key, found);
+                            snprintf(issue_col, sizeof(issue_col), "#%" PRIu64, found);
+                            opened += 1;
+                        }
+                        else
+                        {
+                            action = "unresolved";
+                            unresolved += 1;
+                            post_errors += 1;
+                        }
+                        search_open_set_free(&refreshed);
                     }
                     else
                     {
@@ -4791,14 +5080,14 @@ static int search_cmd_report(int argc, char** argv)
         snprintf(sbuf, sizeof(sbuf),
                  "## Hosted search report (version 0, #5715 G1)\n\n"
                  "- **Run status:** `%s` · **Revision:** `%s` · **Version:** `%.12s` · **Modes:** `%.12s`\n"
-                 "- **Slots:** `%u/%u` received (`%u` missing, `%u` partial, `%u` empty) · **Batches:** `%" PRIu64 "` complete, `%" PRIu64 "` incomplete, `%" PRIu64 "` setup errors\n"
+                 "- **Slots:** `%u/%u` received (`%u` missing, `%u` stale ignored, `%u` partial, `%u` empty) · **Batches:** `%" PRIu64 "` complete, `%" PRIu64 "` incomplete, `%" PRIu64 "` setup errors\n"
                  "- **Cases:** `%" PRIu64 "` total (`%" PRIu64 "` compared) · **CPU hours:** `%.3f`\n"
-                 "- **Unique candidates:** `%u` (`%u` opened, `%u` already open, `%u` known, `%u` would open, `%u` capped, `%u` post failed)\n",
+                 "- **Unique candidates:** `%u` (`%u` opened, `%u` already open, `%u` known, `%u` would open, `%u` capped, `%u` unresolved, `%u` post failed)\n",
                  run_status, revision, vhash[0] != '\0' ? vhash : "unknown", mhash[0] != '\0' ? mhash : "unknown",
-                 sel_count, expected_slots, missing_slots, partial_slots, empty_slots,
+                 sel_count, expected_slots, missing_slots, ignored_stale_slots, partial_slots, empty_slots,
                  total_complete_batches, total_incomplete_batches, total_setup_errors,
                  total_cases, total_compared, total_cpu_hours,
-                 cands.count, opened, already_open, known_filtered, would_open, capped, post_errors);
+                 cands.count, opened, already_open, known_filtered, would_open, capped, unresolved, post_errors - unresolved);
         search_buf_puts(&summary, sbuf);
         char rep_path[PATH_MAX];
         char sum_path[PATH_MAX];
@@ -5103,6 +5392,12 @@ static int search_self_test(void)
     search_program_struct_sig("int f1(void){int x=1;return x+2;}", s_add1);
     search_program_struct_sig("int f2(void){int y=9;return y+4;}", s_add2);
     search_program_struct_sig("int f3(void){int y=7;return y*3;}", s_mul);
+    char s_i1[65], s_i2[65], s_f1[65], s_f2[65];
+    search_program_struct_sig("static int o0[3] = {1};", s_i1);
+    search_program_struct_sig("static int o1[3] = {3};", s_i2);
+    search_program_struct_sig("static int o0[3] = {2.9};", s_f1);
+    search_program_struct_sig("static int o1[3] = {4.5};", s_f2);
+    ok = ok && strcmp(s_i1, s_i2) == 0 && strcmp(s_f1, s_f2) == 0 && strcmp(s_i1, s_f1) != 0;
     ok = ok && strcmp(s_add1, s_add2) == 0 && strcmp(s_add1, s_mul) != 0;
     search_compute_key("wf_gen", "wrong", "expr-O2", n1, s_add1, k1);
     search_compute_key("wf_gen", "wrong", "expr-O2", n2, s_add2, k2);

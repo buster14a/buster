@@ -3,30 +3,34 @@
 //
 // End-to-end G1 proof fixture for src/buster/tools/ci/search.c (#5715):
 //   1. GraphQL merge-queue planning over real HTTP (empty -> 8 slots, busy -> 2 slots, error -> fail-safe 2 slots).
-//   2. Two independent same-mode byte errors (addition vs multiplication in expr-O0) stay distinct through discovery,
-//      shrinking, and reporting, while repeated hits across seeds, slots, and consecutive hourly runs report each
-//      EXACTLY ONCE; co-occurring known refusals never hide wrong results; reference crashes are isolated; #7187
-//      multi-word `buster cc` commands and >512-byte wide tokens are preserved untruncated.
+//   2. Distinct same-mode wrong answers stay distinct while repeats report EXACTLY ONCE:
+//      a) Addition vs multiplication in expr-O0 with co-occurring known refusal, reference crash, #7187 multi-word
+//         `buster cc`, and >512-byte wide token preserved untruncated across slots, seeds, and consecutive runs.
+//      b) Same-destination literal-type collision control (`static int o0[3] = {1};` vs `{2.9};`, with repeats
+//         `{3}` and `{4.5}`) in init-O0 opens 2 issues on run 1 and 0 duplicates on run 2.
 //   3. Real compiled `wf_gen`:
-//      a) Two independent planted faults in the SAME `init-O0` mode (`static short` vs `static float` `'a' -> 'b'`)
-//         behind a #7187 `buster cc` wrapper open EXACTLY 2 issues on run 1 and ZERO duplicates on run 2 (fresh seed).
+//      a) Two independent planted faults in the SAME `init-O0` mode (`short` vs `float` `'a' -> 'b'`) behind a
+//         #7187 `buster cc` wrapper open EXACTLY 2 issues on run 1 and ZERO duplicates on run 2 (fresh seed).
 //      b) Real `wf_gen fault batch` (`GEN_BESIDE`) opens 1 issue whose extracted `## Replay` command reproduces the
 //         `beside` failure standalone directly from the published issue body.
-//   4. Real compiled `wf_tokfuzz` in-context confirmation:
-//      a) Quoted local header (`#include "pairs.h"`) with O0 accepting / O2 refusing a known gap is classified as
-//         `known_gap` (ZERO false reportable `split`).
-//      b) Crashing `--clang` (`SIGSEGV`) is isolated as `reference_crash` (ZERO candidates).
-//      c) Missing `--clang` is isolated as `setup_errors` + `incomplete_batches` (ZERO candidates).
-//      d) `bad-outcome` observation is reportable and opens an issue (never dropped as `new_refused`).
+//   4. Real compiled `wf_tokfuzz` in-context confirmation & standalone replay:
+//      a) Quoted local header (`#include "pairs.h"`) with O0 accepting / O2 refusing a known gap -> `known_gap`
+//         (ZERO false reportable `split`).
+//      b) Crashing `--clang` (`SIGSEGV`) -> `reference_crash` (ZERO candidates).
+//      c) Missing `--clang` -> `setup_errors` + `incomplete_batches` (ZERO candidates).
+//      d) Genuine `split` opens 1 issue whose extracted `## Replay` command (`--unit-file`) reproduces the finding
+//         even after the slot directory, work directory, and `tokfuzz-units.tsv` are completely deleted.
+//      e) `bad-outcome` observation is reportable and opens an issue (never dropped as `new_refused`).
 //   5. Completeness and protocol hardening:
-//      a) Timed-out batch preserves already-written observations while marking `incomplete_batches=1`.
-//      b) Missing slot against `--plan` reports `missing_slots=1`, `run_status=incomplete`, and picks highest rerun
-//         attempt per slot when attempts 1 and 2 are both present.
-//      c) Binary `wf_fuzz` crash artifact (containing NUL and invalid UTF-8 bytes) encodes as valid JSON and uploads
-//         cleanly with ASan `SUMMARY:` frame extraction.
-//      d) Multi-page REST pagination (100 filler issues with `\b`/`\f`/`\u0000` on page 1, real open issues on page 2)
-//         deduplicates accurately, and a 422 failure on one `POST` does not abort subsequent candidates or drop
-//         `report.tsv`/`summary.md`.
+//      a) Real `wf_search_event` writer (src/tests/compiler/search.h) flushes a complete row before a torn
+//         unterminated tail and timeout kill: complete row is salvaged, torn tail is ignored, `incomplete_batches=1`.
+//      b) Plan-matched partial rerun (same plan, attempt 2 replaces slot 1 -> `complete`, 2/2) vs changed-plan
+//         full rerun (stale attempt-1 slots rejected -> `incomplete`, 1/2, `ignored_stale_slots=8`, zero stale leak).
+//      c) Binary `wf_fuzz` crash artifact (NUL + invalid UTF-8) encodes as valid JSON with ASan `SUMMARY:` frame.
+//      d) Multi-page REST pagination (100 `\b`/`\f`/`\u0000` filler issues on page 1, real issues on page 2) +
+//         422 on one `POST` preserves remaining candidates and `report.tsv`/`summary.md`.
+//      e) Lost HTTP response after issue creation reconciles by marker without creating a duplicate (1 creation
+//         across initial report and rerun); lost response without creation records `unresolved` without retrying.
 
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -48,6 +52,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include "../../compiler/search.h"
 
 typedef struct MockState MockState;
 struct MockState
@@ -263,6 +269,27 @@ static void mock_send_issues_array(int fd, const MockState* m)
     }
 }
 
+static char* mock_save_issue(const MockState* m, const char* body, size_t body_len)
+{
+    char* const ctext = read_all(m->count_file, NULL);
+    const uint32_t next = (ctext != NULL ? (uint32_t)strtoul(ctext, NULL, 10) : 0) + 1;
+    free(ctext);
+    char nbuf[32];
+    snprintf(nbuf, sizeof(nbuf), "%u\n", next);
+    (void)write_str(m->count_file, nbuf);
+    char* stored = calloc(1, body_len + 256);
+    if (stored != NULL)
+    {
+        snprintf(stored, body_len + 256,
+                 "{\"number\":%u,\"html_url\":\"http://127.0.0.1:%u/issues/%u\",%.*s",
+                 next, (unsigned)m->port, next, (int)(body_len - 1), body + 1);
+        char ipath[PATH_MAX];
+        snprintf(ipath, sizeof(ipath), "%s/%u.json", m->issues_dir, next);
+        (void)write_str(ipath, stored);
+    }
+    return stored;
+}
+
 static void mock_handle_client(int fd, const MockState* m)
 {
     char* req = calloc(1, 262144);
@@ -375,34 +402,36 @@ static void mock_handle_client(int fd, const MockState* m)
         else if (strncmp(req, "POST /repos/", 12) == 0 && strstr(req, "/issues ") != NULL)
         {
             char* const pfail = read_all(m->post_fail_file, NULL);
-            const bool fail_now = pfail != NULL && strncmp(pfail, "fail1", 5) == 0;
+            const bool fail_422 = pfail != NULL && strncmp(pfail, "fail1", 5) == 0;
+            const bool drop_saved = pfail != NULL && strncmp(pfail, "drop_saved1", 11) == 0;
+            const bool drop_unsaved = pfail != NULL && strncmp(pfail, "drop_unsaved1", 13) == 0;
             free(pfail);
-            if (fail_now)
+            if (fail_422)
             {
                 (void)write_str(m->post_fail_file, "ok\n");
                 send_http(fd, 422, "Unprocessable Entity", "{\"message\":\"simulated validation error\"}");
+            }
+            else if (drop_unsaved)
+            {
+                (void)write_str(m->post_fail_file, "ok\n");
+                // Drop connection immediately without saving or sending a response.
             }
             else if (body_len == 0 || body[0] != '{' || !has_valid_json_utf8(body, body_len))
             {
                 send_http(fd, 422, "Unprocessable Entity", "{\"message\":\"invalid utf8 or json\"}");
             }
+            else if (drop_saved)
+            {
+                (void)write_str(m->post_fail_file, "ok\n");
+                char* const stored = mock_save_issue(m, body, body_len);
+                free(stored);
+                // Issue committed on server, then TCP connection closes before sending HTTP response!
+            }
             else
             {
-                char* const ctext = read_all(m->count_file, NULL);
-                const uint32_t next = (ctext != NULL ? (uint32_t)strtoul(ctext, NULL, 10) : 0) + 1;
-                free(ctext);
-                char nbuf[32];
-                snprintf(nbuf, sizeof(nbuf), "%u\n", next);
-                (void)write_str(m->count_file, nbuf);
-                char* stored = calloc(1, body_len + 256);
+                char* const stored = mock_save_issue(m, body, body_len);
                 if (stored != NULL)
                 {
-                    snprintf(stored, body_len + 256,
-                             "{\"number\":%u,\"html_url\":\"http://127.0.0.1:%u/issues/%u\",%.*s",
-                             next, (unsigned)m->port, next, (int)(body_len - 1), body + 1);
-                    char ipath[PATH_MAX];
-                    snprintf(ipath, sizeof(ipath), "%s/%u.json", m->issues_dir, next);
-                    (void)write_str(ipath, stored);
                     send_http(fd, 201, "Created", stored);
                     free(stored);
                 }
@@ -534,6 +563,55 @@ static bool extract_replay_cmd_from_issue_json(const char* issue_json, char* out
     return ok;
 }
 
+static bool extract_plan_field(const char* plan_text, const char* key, char* out, size_t cap)
+{
+    bool found = false;
+    const size_t klen = strlen(key);
+    const char* p = plan_text;
+    while (p != NULL && *p != '\0' && !found)
+    {
+        const char* const nl = strchr(p, '\n');
+        const size_t len = nl != NULL ? (size_t)(nl - p) : strlen(p);
+        if (len > klen + 1 && memcmp(p, key, klen) == 0 && p[klen] == '\t')
+        {
+            const size_t vlen = len - klen - 1;
+            if (vlen < cap)
+            {
+                memcpy(out, p + klen + 1, vlen);
+                out[vlen] = '\0';
+                found = true;
+            }
+        }
+        p = nl != NULL ? nl + 1 : NULL;
+    }
+    return found;
+}
+
+static bool extract_plan_slot_seed(const char* plan_text, uint32_t slot_id, uint32_t* out_seed)
+{
+    bool found = false;
+    char prefix[32];
+    snprintf(prefix, sizeof(prefix), "slot\t%u\t", slot_id);
+    const size_t plen = strlen(prefix);
+    const char* p = plan_text;
+    while (p != NULL && *p != '\0' && !found)
+    {
+        const char* const nl = strchr(p, '\n');
+        if (strncmp(p, prefix, plen) == 0)
+        {
+            unsigned spare = 0;
+            unsigned seed = 0;
+            if (sscanf(p + plen, "%u\t%u", &spare, &seed) == 2)
+            {
+                *out_seed = (uint32_t)seed;
+                found = true;
+            }
+        }
+        p = nl != NULL ? nl + 1 : NULL;
+    }
+    return found;
+}
+
 static bool expect_check(bool cond, const char* what)
 {
     if (!cond)
@@ -543,7 +621,31 @@ static bool expect_check(bool cond, const char* what)
     return cond;
 }
 
-int main(int argc, char** argv)
+// Helper mode invoked by Test 5a: uses the real wf_search_event writer from src/tests/compiler/search.h
+// to flush one complete event row to a regular file, appends an unterminated torn second row, and then
+// sleeps without closing FILE* so search run kills it via wall timeout.
+static int run_emit_torn_helper(const char* events_path)
+{
+    WfSearch s = { .events = events_path };
+    int rc = 1;
+    if (wf_search_open(&s, 0))
+    {
+        // Emit row 1 through the real search.h writer (which must flush itself), then append an
+        // unterminated torn second row directly to the fd without flushing s.output so removing
+        // fflush() from wf_search_event causes this test to lose row 1 and fail.
+        wf_search_event(&s, "expr:flushed1", "wrong", "expr-O0",
+                        "bytes from 0: 01 02, clang's 03 04",
+                        "int flushed_obs(void){return 9;}");
+        static const char torn[] = "expr:torn2\twrong\texpr-O0\tbytes from 0: 09, clang's 0a\tint torn_partial(";
+        (void)write(fileno(s.output), torn, sizeof(torn) - 1);
+        sleep(10);
+        (void)wf_search_close(&s);
+        rc = 0;
+    }
+    return rc;
+}
+
+static int run_e2e_tests(int argc, char** argv)
 {
     const char* search_bin = "build/search";
     const char* real_wf_gen = NULL;
@@ -575,6 +677,8 @@ int main(int argc, char** argv)
     {
         real_wf_tokfuzz = "build/wf_tokfuzz";
     }
+    char* const self_abs = realpath(argv[0], NULL);
+    const char* const self_path = self_abs != NULL ? self_abs : argv[0];
     char dir_tmpl[PATH_MAX];
     snprintf(dir_tmpl, sizeof(dir_tmpl), "%s/search-e2e.XXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
     char* const root = mkdtemp(dir_tmpl);
@@ -610,17 +714,15 @@ int main(int argc, char** argv)
                                 strstr(t_empty, "total_slots\t8\n") != NULL &&
                                 strstr(t_empty, "modes_hash\t") != NULL,
                                 "empty queue gives 8 slots and modes_hash");
-        free(t_empty);
 
         ok = ok && write_str(mock.queue_mode_file, "busy\n");
         char* p_busy[] = {
-            (char*)search_bin, "plan", "--revision", "deadbeef", "--run-id", "77", "--attempt", "1",
+            (char*)search_bin, "plan", "--revision", "deadbeef", "--run-id", "77", "--attempt", "2",
             "--api-base", api_base, "--out-matrix", mat_busy, "--out-tsv", tsv_busy, NULL,
         };
         ok = ok && expect_check(run_cmd(p_busy, NULL) == 0, "plan busy queue via GraphQL HTTP");
         char* t_busy = read_all(tsv_busy, NULL);
         ok = ok && expect_check(t_busy != NULL && strstr(t_busy, "queue_state\tbusy\n") != NULL && strstr(t_busy, "total_slots\t2\n") != NULL, "busy queue gives 2 guaranteed slots");
-        free(t_busy);
 
         ok = ok && write_str(mock.queue_mode_file, "error\n");
         char* p_err[] = {
@@ -633,7 +735,7 @@ int main(int argc, char** argv)
         free(t_err);
 
         // -------------------------------------------------------------------
-        // Test 2: Two independent same-mode byte errors (addition vs multiplication in expr-O0),
+        // Test 2a: Two independent same-mode byte errors (addition vs multiplication in expr-O0),
         // co-occurring known refusal, reference crash, #7187 `buster cc`, >512-byte wide token,
         // and exactly-once reporting for BOTH across slots, seeds, and consecutive runs.
         // -------------------------------------------------------------------
@@ -733,7 +835,7 @@ int main(int argc, char** argv)
         free(c0_txt);
 
         char* rep1[] = {
-            (char*)search_bin, "report", "--plan", tsv_busy, "--in-dir", s0, "--in-dir", s1,
+            (char*)search_bin, "report", "--in-dir", s0, "--in-dir", s1,
             "--api-base", api_base, "--out-dir", r1, NULL,
         };
         ok = ok && expect_check(run_cmd(rep1, NULL) == 0, "report run1 succeeds");
@@ -763,7 +865,6 @@ int main(int argc, char** argv)
         free(issue1);
         free(issue2);
 
-        // Run 2 (next hourly run, fresh seed 333333, both open): ZERO duplicates!
         char* run2_0[] = {
             (char*)search_bin, "run", "--slot", "0", "--attempt", "1", "--seed", "333333", "--budget", "6", "--jobs", "1",
             "--host", "v3", "--modes", modes_file, "--wf-gen", fake_gen, "--tools", "gen",
@@ -785,8 +886,67 @@ int main(int argc, char** argv)
         free(rep2_txt);
 
         // -------------------------------------------------------------------
+        // Test 2b: Same-destination literal-type separation (`{1}` vs `{2.9}` on `static int o0[3]`)
+        // with repeated copies (`{3}`, `{4.5}`): opens 2 issues on run 1, 0 duplicates on run 2.
+        // -------------------------------------------------------------------
+        char lit_gen[PATH_MAX], ls1[PATH_MAX], ls2[PATH_MAX], lr1[PATH_MAX], lr2[PATH_MAX];
+        snprintf(lit_gen, sizeof(lit_gen), "%s/fake_lit_gen", root);
+        snprintf(ls1, sizeof(ls1), "%s/lit-run1", root);
+        snprintf(ls2, sizeof(ls2), "%s/lit-run2", root);
+        snprintf(lr1, sizeof(lr1), "%s/lit-rep1", root);
+        snprintf(lr2, sizeof(lr2), "%s/lit-rep2", root);
+        ok = ok && write_str(lit_gen,
+                             "#!/bin/sh\n"
+                             "set -e\n"
+                             "sub=\"$1\"; shift\n"
+                             "tok=\"\"\n"
+                             "if [ \"$sub\" = \"replay\" ]; then tok=\"$1\"; shift; fi\n"
+                             "ev=\"\"\n"
+                             "while [ $# -gt 0 ]; do\n"
+                             "  if [ \"$1\" = \"--events\" ]; then ev=\"$2\"; shift 2; else shift; fi\n"
+                             "done\n"
+                             "if [ \"$sub\" = \"replay\" ]; then\n"
+                             "  case \"$tok\" in\n"
+                             "    init:int*)\n"
+                             "      printf 'init:shrunk_int\\twrong\\tinit-O0\\tbytes from 0: 01 00, clang'\"'\"'s 02 00\\tstatic int o0[3] = {1};\\n' > \"$ev\"\n"
+                             "      ;;\n"
+                             "    *)\n"
+                             "      printf 'init:shrunk_dbl\\twrong\\tinit-O0\\tbytes from 0: 02 00, clang'\"'\"'s 03 00\\tstatic int o0[3] = {2.9};\\n' > \"$ev\"\n"
+                             "      ;;\n"
+                             "  esac\n"
+                             "  printf 'total\\t1\\t1\\n' >> \"$ev\"\n"
+                             "  exit 1\n"
+                             "fi\n"
+                             "printf 'init:int_a\\twrong\\tinit-O0\\tbytes from 0: 01 00, clang'\"'\"'s 02 00\\tstatic int o0[3] = {1};\\n' > \"$ev\"\n"
+                             "printf 'init:int_b\\twrong\\tinit-O0\\tbytes from 4: 03 00, clang'\"'\"'s 04 00\\tstatic int o1[3] = {3};\\n' >> \"$ev\"\n"
+                             "printf 'init:dbl_a\\twrong\\tinit-O0\\tbytes from 0: 02 00, clang'\"'\"'s 03 00\\tstatic int o0[3] = {2.9};\\n' >> \"$ev\"\n"
+                             "printf 'init:dbl_b\\twrong\\tinit-O0\\tbytes from 8: 04 00, clang'\"'\"'s 05 00\\tstatic int o1[3] = {4.5};\\n' >> \"$ev\"\n"
+                             "printf 'total\\t10\\t10\\n' >> \"$ev\"\n"
+                             "exit 1\n") && chmod(lit_gen, 0755) == 0;
+        const uint32_t before_lit = mock_issue_count(&mock);
+        char* lit_r1[] = {
+            (char*)search_bin, "run", "--slot", "0", "--attempt", "1", "--seed", "12121", "--budget", "6", "--jobs", "1",
+            "--host", "v3", "--modes", modes_file, "--wf-gen", lit_gen, "--tools", "gen",
+            "--max-batches", "1", "--out-dir", ls1, "--revision", "litrev1", NULL,
+        };
+        char* lit_r2[] = {
+            (char*)search_bin, "run", "--slot", "0", "--attempt", "1", "--seed", "23232", "--budget", "6", "--jobs", "1",
+            "--host", "v3", "--modes", modes_file, "--wf-gen", lit_gen, "--tools", "gen",
+            "--max-batches", "1", "--out-dir", ls2, "--revision", "litrev2", NULL,
+        };
+        char* lit_rep1[] = { (char*)search_bin, "report", "--in-dir", ls1, "--api-base", api_base, "--out-dir", lr1, NULL };
+        char* lit_rep2[] = { (char*)search_bin, "report", "--in-dir", ls2, "--api-base", api_base, "--out-dir", lr2, NULL };
+        ok = ok && expect_check(run_cmd(lit_r1, NULL) == 0, "literal-type run1 succeeds");
+        ok = ok && expect_check(run_cmd(lit_rep1, NULL) == 0, "literal-type report1 succeeds");
+        const uint32_t after_lit1 = mock_issue_count(&mock);
+        ok = ok && expect_check(after_lit1 == before_lit + 2, "same-destination {1} and {2.9} open EXACTLY 2 issues while repeats {3} and {4.5} collapse");
+        ok = ok && expect_check(run_cmd(lit_r2, NULL) == 0, "literal-type run2 succeeds");
+        ok = ok && expect_check(run_cmd(lit_rep2, NULL) == 0, "literal-type report2 succeeds");
+        ok = ok && expect_check(mock_issue_count(&mock) == after_lit1, "literal-type run2 creates ZERO extra issues");
+
+        // -------------------------------------------------------------------
         // Test 3: Real compiled wf_gen:
-        //   3a) Two distinct same-mode (`init-O0`) planted faults (`static short` vs `static float`)
+        //   3a) Two distinct same-mode (`init-O0`) planted faults (`short` vs `float`)
         //       behind `#7187` `buster cc` -> 2 issues on run 1, 0 duplicates on run 2 (fresh seed).
         //   3b) Real `wf_gen fault batch` (`GEN_BESIDE`) -> 1 issue whose extracted `## Replay` command
         //       reproduces `beside` standalone directly from the published issue JSON.
@@ -912,8 +1072,8 @@ int main(int argc, char** argv)
         }
 
         // -------------------------------------------------------------------
-        // Test 4: Real wf_tokfuzz in-context confirmation (quoted header, crashing clang,
-        // missing clang setup-error) + reportable `bad-outcome` observation.
+        // Test 4: Real wf_tokfuzz in-context confirmation + standalone replay after
+        // removing original slot/work/list directory + reportable `bad-outcome`.
         // -------------------------------------------------------------------
         char crash_clang[PATH_MAX];
         snprintf(crash_clang, sizeof(crash_clang), "%s/crash-clang", root);
@@ -921,6 +1081,8 @@ int main(int argc, char** argv)
 
         if (ok && real_wf_tokfuzz != NULL && access(real_wf_tokfuzz, X_OK) == 0)
         {
+            char* const abs_tf = realpath(real_wf_tokfuzz, NULL);
+            const char* const tf_path = abs_tf != NULL ? abs_tf : real_wf_tokfuzz;
             char tf_dir[PATH_MAX], tf_hdr[PATH_MAX], tf_src[PATH_MAX], tf_units[PATH_MAX];
             char tf_ok_cc[PATH_MAX], tf_refuse_opt[PATH_MAX], tf_modes[PATH_MAX];
             snprintf(tf_dir, sizeof(tf_dir), "%s/tf_quoted", root);
@@ -949,14 +1111,14 @@ int main(int argc, char** argv)
                      tf_ok_cc, tf_refuse_opt, tf_refuse_opt, tf_refuse_opt);
             ok = ok && write_str(tf_units, urow) && write_str(tf_modes, tfmtable);
 
-            // 4a: Quoted-header control -> confirmed as refused -> known_gap (ZERO false reportable splits!)
+            // 4a: Quoted-header control -> confirmed as refused -> known_gap (ZERO false splits)
             char tf_s_ok[PATH_MAX], tf_r_ok[PATH_MAX], tf_e_ok[PATH_MAX];
             snprintf(tf_s_ok, sizeof(tf_s_ok), "%s/tf-quoted-ok", root);
             snprintf(tf_r_ok, sizeof(tf_r_ok), "%s/run.tsv", tf_s_ok);
             snprintf(tf_e_ok, sizeof(tf_e_ok), "%s/events.tsv", tf_s_ok);
             char* tf_cmd_ok[] = {
                 (char*)search_bin, "run", "--slot", "0", "--attempt", "1", "--seed", "77771", "--budget", "10", "--jobs", "1",
-                "--host", "v3", "--modes", tf_modes, "--wf-tokfuzz", (char*)real_wf_tokfuzz, "--tokfuzz-list", tf_units,
+                "--host", "v3", "--modes", tf_modes, "--wf-tokfuzz", (char*)tf_path, "--tokfuzz-list", tf_units,
                 "--clang", "clang", "--gcc", "gcc", "--tools", "tokfuzz", "--max-batches", "1", "--out-dir", tf_s_ok, NULL,
             };
             ok = ok && expect_check(run_cmd(tf_cmd_ok, NULL) == 0, "real wf_tokfuzz quoted-header control runs");
@@ -977,7 +1139,7 @@ int main(int argc, char** argv)
             snprintf(tf_r_crash, sizeof(tf_r_crash), "%s/run.tsv", tf_s_crash);
             char* tf_cmd_crash[] = {
                 (char*)search_bin, "run", "--slot", "0", "--attempt", "1", "--seed", "77771", "--budget", "10", "--jobs", "1",
-                "--host", "v3", "--modes", tf_modes, "--wf-tokfuzz", (char*)real_wf_tokfuzz, "--tokfuzz-list", tf_units,
+                "--host", "v3", "--modes", tf_modes, "--wf-tokfuzz", (char*)tf_path, "--tokfuzz-list", tf_units,
                 "--clang", crash_clang, "--gcc", "gcc", "--tools", "tokfuzz", "--max-batches", "1", "--out-dir", tf_s_crash, NULL,
             };
             ok = ok && expect_check(run_cmd(tf_cmd_crash, NULL) == 0, "real wf_tokfuzz crashing-clang run succeeds");
@@ -994,7 +1156,7 @@ int main(int argc, char** argv)
             snprintf(tf_r_miss, sizeof(tf_r_miss), "%s/run.tsv", tf_s_miss);
             char* tf_cmd_miss[] = {
                 (char*)search_bin, "run", "--slot", "0", "--attempt", "1", "--seed", "77771", "--budget", "10", "--jobs", "1",
-                "--host", "v3", "--modes", tf_modes, "--wf-tokfuzz", (char*)real_wf_tokfuzz, "--tokfuzz-list", tf_units,
+                "--host", "v3", "--modes", tf_modes, "--wf-tokfuzz", (char*)tf_path, "--tokfuzz-list", tf_units,
                 "--clang", "/nonexistent-search-clang", "--gcc", "gcc", "--tools", "tokfuzz", "--max-batches", "1", "--out-dir", tf_s_miss, NULL,
             };
             ok = ok && expect_check(run_cmd(tf_cmd_miss, NULL) == 0, "real wf_tokfuzz missing-clang run finishes");
@@ -1005,9 +1167,68 @@ int main(int argc, char** argv)
                                     strstr(t_ms, "incomplete_batches\t0\n") == NULL,
                                     "real wf_tokfuzz missing reference flags setup_errors and incomplete_batches, not defect");
             free(t_ms);
+
+            // 4d: Genuine split opens 1 issue whose extracted `## Replay` command (`--unit-file`)
+            // still reproduces AFTER the slot directory, work directory, and unit list file are deleted!
+            char tf_sp_cc[PATH_MAX], tf_sp_opt[PATH_MAX], tf_sp_modes[PATH_MAX], tf_sp_list[PATH_MAX];
+            char tf_sp_slot[PATH_MAX], tf_sp_rep[PATH_MAX], tf_sp_log[PATH_MAX];
+            snprintf(tf_sp_cc, sizeof(tf_sp_cc), "%s/tf-sp-cc", root);
+            snprintf(tf_sp_opt, sizeof(tf_sp_opt), "%s/tf-sp-opt", root);
+            snprintf(tf_sp_modes, sizeof(tf_sp_modes), "%s/tf-sp-modes.tsv", root);
+            snprintf(tf_sp_list, sizeof(tf_sp_list), "%s/tf-ephemeral-list.tsv", root);
+            snprintf(tf_sp_slot, sizeof(tf_sp_slot), "%s/tf-sp-slot", root);
+            snprintf(tf_sp_rep, sizeof(tf_sp_rep), "%s/tf-sp-rep", root);
+            snprintf(tf_sp_log, sizeof(tf_sp_log), "%s/tf-sp-replay.log", root);
+            // O0 accepts every mutant (including invalid C that clang/gcc both reject), O2 refuses -> true split!
+            ok = ok && write_str(tf_sp_cc, "#!/bin/sh\nexit 0\n") && chmod(tf_sp_cc, 0755) == 0 &&
+                 write_str(tf_sp_opt, "#!/bin/sh\nprintf 'error: synthetic split diagnostic\\n' >&2\nexit 1\n") && chmod(tf_sp_opt, 0755) == 0 &&
+                 write_str(tf_sp_list, urow);
+            char spmtable[4096];
+            snprintf(spmtable, sizeof(spmtable),
+                     "v3/base/plain\tO0\t%s\t-O0\n"
+                     "v3/base/plain\tO1\t%s\t-O1\n"
+                     "v3/base/plain\tO2\t%s\t-O2\n"
+                     "v3/base/plain\tO3\t%s\t-O3\n",
+                     tf_sp_cc, tf_sp_opt, tf_sp_opt, tf_sp_opt);
+            ok = ok && write_str(tf_sp_modes, spmtable);
+            const uint32_t before_sp = mock_issue_count(&mock);
+            char* tf_sp_cmd[] = {
+                (char*)search_bin, "run", "--slot", "0", "--attempt", "1", "--seed", "77775", "--budget", "10", "--jobs", "1",
+                "--host", "v3", "--modes", tf_sp_modes, "--wf-tokfuzz", (char*)tf_path, "--tokfuzz-list", tf_sp_list,
+                "--clang", "clang", "--gcc", "gcc", "--tools", "tokfuzz", "--max-batches", "1", "--out-dir", tf_sp_slot, NULL,
+            };
+            char* tf_sp_rcmd[] = { (char*)search_bin, "report", "--in-dir", tf_sp_slot, "--api-base", api_base, "--out-dir", tf_sp_rep, NULL };
+            ok = ok && expect_check(run_cmd(tf_sp_cmd, NULL) == 0, "real wf_tokfuzz true-split run succeeds");
+            ok = ok && expect_check(run_cmd(tf_sp_rcmd, NULL) == 0, "real wf_tokfuzz true-split report succeeds");
+            const uint32_t after_sp = mock_issue_count(&mock);
+            ok = ok && expect_check(after_sp == before_sp + 1, "real wf_tokfuzz true split opens 1 issue");
+            if (ok)
+            {
+                // Delete the entire slot directory (and its work dir) AND the ephemeral list file!
+                rm_tree(tf_sp_slot);
+                (void)unlink(tf_sp_list);
+                char sp_issue_path[PATH_MAX];
+                snprintf(sp_issue_path, sizeof(sp_issue_path), "%s/%u.json", mock.issues_dir, after_sp);
+                char* const sp_issue = read_all(sp_issue_path, NULL);
+                char sp_replay[4096];
+                const bool got_sp = extract_replay_cmd_from_issue_json(sp_issue, sp_replay, sizeof(sp_replay));
+                ok = ok && expect_check(got_sp && strstr(sp_replay, " --unit-file ") != NULL && strstr(sp_replay, "tokfuzz-units.tsv") == NULL && strstr(sp_replay, "tf-ephemeral-list.tsv") == NULL,
+                                        "tokfuzz issue replay uses --unit-file with zero dependency on ephemeral list/work dir");
+                if (ok)
+                {
+                    char* sh_argv[] = { "/bin/sh", "-c", sp_replay, NULL };
+                    const int src_rc = run_cmd(sh_argv, tf_sp_log);
+                    char* const slog = read_all(tf_sp_log, NULL);
+                    ok = ok && expect_check(src_rc != 0 && slog != NULL && strstr(slog, "split") != NULL,
+                                            "tokfuzz replay command reproduces split after slot dir, work dir, and list file are deleted");
+                    free(slog);
+                }
+                free(sp_issue);
+            }
+            free(abs_tf);
         }
 
-        // 4d: `bad-outcome` observation MUST be reportable and open an issue (not dropped as new_refused).
+        // 4e: `bad-outcome` observation MUST be reportable and open an issue (not dropped as new_refused).
         char fake_bad[PATH_MAX], bad_list[PATH_MAX], bad_slot[PATH_MAX], bad_rep[PATH_MAX];
         snprintf(fake_bad, sizeof(fake_bad), "%s/fake_bad_outcome", root);
         snprintf(bad_list, sizeof(bad_list), "%s/bad-units.tsv", root);
@@ -1035,69 +1256,154 @@ int main(int argc, char** argv)
         ok = ok && expect_check(mock_issue_count(&mock) == before_bad + 1, "bad-outcome opens a reportable issue");
 
         // -------------------------------------------------------------------
-        // Test 5: Completeness, timeout observation preservation, missing slots + highest-attempt
-        // dedup, binary wf_fuzz artifact JSON upload, multi-page REST + \b/\f/\u0000 + failed POST.
+        // Test 5: Completeness, real writer flush + torn tail on timeout, plan-matched partial vs
+        // changed-plan reruns, binary wf_fuzz JSON, multi-page REST + 422, and lost-response reconcile.
         // -------------------------------------------------------------------
 
-        // 5a: Timed-out batch preserves already-written observation AND marks incomplete_batches=1.
+        // 5a: Real wf_search_event writer flushes complete row before torn tail and timeout kill.
         char slow_gen[PATH_MAX], slow_slot[PATH_MAX];
-        snprintf(slow_gen, sizeof(slow_gen), "%s/slow_wf_gen", root);
+        snprintf(slow_gen, sizeof(slow_gen), "%s/slow_real_writer", root);
         snprintf(slow_slot, sizeof(slow_slot), "%s/slow-slot", root);
-        ok = ok && write_str(slow_gen,
-                             "#!/bin/sh\n"
-                             "ev=\"\"\n"
-                             "while [ $# -gt 0 ]; do\n"
-                             "  if [ \"$1\" = \"--events\" ]; then ev=\"$2\"; shift 2; else shift; fi\n"
-                             "done\n"
-                             "printf 'expr:slow1\\twrong\\texpr-O0\\tbytes from 0: 01, clang'\"'\"'s 02\\tint slow_obs(void){return 9;}\\n' > \"$ev\"\n"
-                             "sleep 10\n") && chmod(slow_gen, 0755) == 0;
+        char slow_script[PATH_MAX + 256];
+        snprintf(slow_script, sizeof(slow_script),
+                 "#!/bin/sh\n"
+                 "ev=\"\"\n"
+                 "while [ $# -gt 0 ]; do\n"
+                 "  if [ \"$1\" = \"--events\" ]; then ev=\"$2\"; shift 2; else shift; fi\n"
+                 "done\n"
+                 "exec \"%s\" --emit-torn-events \"$ev\"\n",
+                 self_path);
+        ok = ok && write_str(slow_gen, slow_script) && chmod(slow_gen, 0755) == 0;
         char* slow_cmd[] = {
             (char*)search_bin, "run", "--slot", "0", "--attempt", "1", "--seed", "88881", "--budget", "3", "--jobs", "1",
             "--host", "v3", "--modes", modes_file, "--wf-gen", slow_gen, "--tools", "gen",
             "--max-batches", "1", "--out-dir", slow_slot, NULL,
         };
-        ok = ok && expect_check(run_cmd(slow_cmd, NULL) == 0, "timed-out batch exits cleanly");
-        char slow_run_path[PATH_MAX];
+        ok = ok && expect_check(run_cmd(slow_cmd, NULL) == 0, "timed-out batch using real wf_search_event writer exits cleanly");
+        char slow_run_path[PATH_MAX], slow_cand_path[PATH_MAX];
         snprintf(slow_run_path, sizeof(slow_run_path), "%s/run.tsv", slow_slot);
+        snprintf(slow_cand_path, sizeof(slow_cand_path), "%s/candidates.tsv", slow_slot);
         char* const sl_txt = read_all(slow_run_path, NULL);
-        ok = ok && expect_check(sl_txt != NULL &&
+        char* const sl_cand = read_all(slow_cand_path, NULL);
+        ok = ok && expect_check(sl_txt != NULL && sl_cand != NULL &&
                                 strstr(sl_txt, "incomplete_batches\t1\n") != NULL &&
-                                strstr(sl_txt, "unique_candidates\t1\n") != NULL,
-                                "timed-out batch preserves already-written observation and records incomplete_batches=1");
+                                strstr(sl_txt, "new_reportable_hits\t1\n") != NULL &&
+                                strstr(sl_txt, "unique_candidates\t1\n") != NULL &&
+                                strstr(sl_cand, "expr:flushed1") != NULL &&
+                                strstr(sl_cand, "expr:torn2") == NULL,
+                                "real wf_search_event flushes complete row on timeout while reader ignores torn tail");
         free(sl_txt);
+        free(sl_cand);
 
-        // 5b: Missing slot against --plan (2 expected slots, only slot 0 present in attempts 1 and 2).
-        char att_root[PATH_MAX], att1_dir[PATH_MAX], att2_dir[PATH_MAX], att_rep[PATH_MAX];
-        snprintf(att_root, sizeof(att_root), "%s/att-slots", root);
-        snprintf(att1_dir, sizeof(att1_dir), "%s/search-slot-77-0-1", att_root);
-        snprintf(att2_dir, sizeof(att2_dir), "%s/search-slot-77-0-2", att_root);
-        snprintf(att_rep, sizeof(att_rep), "%s/att-report", root);
-        ok = ok && mkdir(att_root, 0755) == 0 && mkdir(att1_dir, 0755) == 0 && mkdir(att2_dir, 0755) == 0;
-        ok = ok && write_str(att1_dir[0] != '\0' ? (snprintf(rtsv_path, sizeof(rtsv_path), "%s/run.tsv", att1_dir), rtsv_path) : "",
-                             "slot\t0\nattempt\t1\ncomplete_batches\t1\nincomplete_batches\t0\nsetup_errors\t0\ncases_total\t10\ncases_compared\t10\ncpu_hours\t0.01\n") &&
-             write_str((snprintf(ctsv_path, sizeof(ctsv_path), "%s/candidates.tsv", att1_dir), ctsv_path),
-                       "# key\thits\ttool\tkind\tcause\tprofile\tprofiles_seen\tlevel\tmode_cmd\ttoken\tnorm_msg\tmessage\tshrunk\tbatch_seed\tbatch_mode\tbatch_range\treplay_cmd\tprogram\n");
-        ok = ok && write_str((snprintf(rtsv_path, sizeof(rtsv_path), "%s/run.tsv", att2_dir), rtsv_path),
-                             "slot\t0\nattempt\t2\ncomplete_batches\t2\nincomplete_batches\t0\nsetup_errors\t0\ncases_total\t20\ncases_compared\t20\ncpu_hours\t0.02\n") &&
-             write_str((snprintf(ctsv_path, sizeof(ctsv_path), "%s/candidates.tsv", att2_dir), ctsv_path),
-                       "# key\thits\ttool\tkind\tcause\tprofile\tprofiles_seen\tlevel\tmode_cmd\ttoken\tnorm_msg\tmessage\tshrunk\tbatch_seed\tbatch_mode\tbatch_range\treplay_cmd\tprogram\n"
-                       "aaaa1111bbbb2222cccc3333dddd4444\t3\twf_gen\twrong\texpr-O0\tv3/base/plain\tv3/base/plain\tO0\tbuster cc -O0\texpr:att2\tatt2 msg\tatt2 msg\t1\t10\texpr\t1..10\twf_gen replay expr:att2\tint att2(void){return 2;}\n");
-        char* att_cmd[] = {
-            (char*)search_bin, "report", "--plan", tsv_busy, "--in-root", att_root,
-            "--api-base", api_base, "--dry-run", "--out-dir", att_rep, NULL,
+        // 5b: Plan-matched partial rerun vs changed-plan full rerun!
+        //   tsv_empty = attempt 1 (8 slots, revision deadbeef, seeds S0..S7, budget 1800)
+        //   tsv_busy  = attempt 2 (2 slots, revision deadbeef, seeds T0..T1, budget 1800)
+        char plan_vh[80] = { 0 }, plan_mh[80] = { 0 };
+        uint32_t s_seeds[8] = { 0 }, t_seeds[2] = { 0 };
+        ok = ok && extract_plan_field(t_busy, "version_hash", plan_vh, sizeof(plan_vh)) &&
+             extract_plan_field(t_busy, "modes_hash", plan_mh, sizeof(plan_mh)) &&
+             extract_plan_slot_seed(t_busy, 0, &t_seeds[0]) &&
+             extract_plan_slot_seed(t_busy, 1, &t_seeds[1]);
+        for (uint32_t idx = 0; ok && idx < 8; idx += 1)
+        {
+            ok = extract_plan_slot_seed(t_empty, idx, &s_seeds[idx]);
+        }
+
+        // 5b-1: Partial rerun (same plan tsv_busy from attempt 2: slot 0 attempt 2 + slot 1 attempt 2 + slot 1 attempt 3).
+        char part_root[PATH_MAX], part_rep[PATH_MAX];
+        snprintf(part_root, sizeof(part_root), "%s/part-slots", root);
+        snprintf(part_rep, sizeof(part_rep), "%s/part-report", root);
+        ok = ok && mkdir(part_root, 0755) == 0;
+        for (uint32_t k = 0; ok && k < 3; k += 1)
+        {
+            const uint32_t sl = k == 0 ? 0 : 1;
+            const uint32_t att = k == 2 ? 3 : 2;
+            char sdir[PATH_MAX], rbuf[512];
+            snprintf(sdir, sizeof(sdir), "%s/search-slot-77-%u-%u", part_root, sl, att);
+            snprintf(rbuf, sizeof(rbuf),
+                     "revision\tdeadbeef\nversion_hash\t%s\nmodes_hash\t%s\nslot\t%u\nattempt\t%u\nseed\t%u\nbudget_sec\t1800\n"
+                     "complete_batches\t2\nincomplete_batches\t0\nsetup_errors\t0\ncases_total\t20\ncases_compared\t20\ncpu_hours\t0.02\n",
+                     plan_vh, plan_mh, sl, att, t_seeds[sl]);
+            ok = mkdir(sdir, 0755) == 0 &&
+                 write_str((snprintf(rtsv_path, sizeof(rtsv_path), "%s/run.tsv", sdir), rtsv_path), rbuf) &&
+                 write_str((snprintf(ctsv_path, sizeof(ctsv_path), "%s/candidates.tsv", sdir), ctsv_path),
+                           k == 2
+                               ? "# key\thits\ttool\tkind\tcause\tprofile\tprofiles_seen\tlevel\tmode_cmd\ttoken\tnorm_msg\tmessage\tshrunk\tbatch_seed\tbatch_mode\tbatch_range\treplay_cmd\tprogram\n"
+                                 "aaaa1111bbbb2222cccc3333dddd4444aaaa1111bbbb2222cccc3333dddd4444\t3\twf_gen\twrong\texpr-O0\tv3/base/plain\tv3/base/plain\tO0\tbuster cc -O0\texpr:att3\tatt3 msg\tatt3 msg\t1\t10\texpr\t1..10\twf_gen replay expr:att3\tint att3(void){return 3;}\n"
+                               : "# key\thits\ttool\tkind\tcause\tprofile\tprofiles_seen\tlevel\tmode_cmd\ttoken\tnorm_msg\tmessage\tshrunk\tbatch_seed\tbatch_mode\tbatch_range\treplay_cmd\tprogram\n");
+        }
+        char* part_cmd[] = {
+            (char*)search_bin, "report", "--plan", tsv_busy, "--in-root", part_root,
+            "--api-base", api_base, "--dry-run", "--out-dir", part_rep, NULL,
         };
-        ok = ok && expect_check(run_cmd(att_cmd, NULL) == 0, "report with --plan and multi-attempt slot succeeds");
-        char att_rep_tsv[PATH_MAX];
-        snprintf(att_rep_tsv, sizeof(att_rep_tsv), "%s/report.tsv", att_rep);
-        char* const att_txt = read_all(att_rep_tsv, NULL);
-        ok = ok && expect_check(att_txt != NULL &&
-                                strstr(att_txt, "# run_status\tincomplete\n") != NULL &&
-                                strstr(att_txt, "# expected_slots\t2\n") != NULL &&
-                                strstr(att_txt, "# received_slots\t1\n") != NULL &&
-                                strstr(att_txt, "# missing_slots\t1\n") != NULL &&
-                                strstr(att_txt, "aaaa1111bbbb2222cccc3333dddd4444\twould_open\t") != NULL,
-                                "report detects missing slot against --plan and selects attempt 2 over attempt 1");
-        free(att_txt);
+        ok = ok && expect_check(run_cmd(part_cmd, NULL) == 0, "partial rerun report succeeds");
+        char part_rep_tsv[PATH_MAX];
+        snprintf(part_rep_tsv, sizeof(part_rep_tsv), "%s/report.tsv", part_rep);
+        char* const pt_txt = read_all(part_rep_tsv, NULL);
+        ok = ok && expect_check(pt_txt != NULL &&
+                                strstr(pt_txt, "# run_status\tcomplete\n") != NULL &&
+                                strstr(pt_txt, "# expected_slots\t2\n") != NULL &&
+                                strstr(pt_txt, "# received_slots\t2\n") != NULL &&
+                                strstr(pt_txt, "# missing_slots\t0\n") != NULL &&
+                                strstr(pt_txt, "# ignored_stale_slots\t0\n") != NULL &&
+                                strstr(pt_txt, "aaaa1111bbbb2222cccc3333dddd4444aaaa1111bbbb2222cccc3333dddd4444\twould_open\t") != NULL,
+                                "partial rerun reuses matching attempt-2 slot 0 and picks attempt-3 slot 1");
+        free(pt_txt);
+
+        // 5b-2: Changed-plan full rerun (attempt 1 had 8 slots S0..S7, plus slot 1 even with matching seed T1 to
+        // prove pinned-seed reruns reject attempt < plan.attempt; attempt 2 planned 2 slots T0..T1, slot 0 uploaded
+        // with T0 while slot 1 failed before upload -> all 8 stale attempt-1 slots ignored!).
+        char chg_root[PATH_MAX], chg_rep[PATH_MAX];
+        snprintf(chg_root, sizeof(chg_root), "%s/chg-slots", root);
+        snprintf(chg_rep, sizeof(chg_rep), "%s/chg-report", root);
+        ok = ok && mkdir(chg_root, 0755) == 0;
+        for (uint32_t sl = 0; ok && sl < 8; sl += 1)
+        {
+            char sdir[PATH_MAX], rbuf[512];
+            snprintf(sdir, sizeof(sdir), "%s/search-slot-77-%u-1", chg_root, sl);
+            snprintf(rbuf, sizeof(rbuf),
+                     "revision\tdeadbeef\nversion_hash\t%s\nmodes_hash\t%s\nslot\t%u\nattempt\t1\nseed\t%u\nbudget_sec\t1800\n"
+                     "complete_batches\t2\nincomplete_batches\t0\nsetup_errors\t0\ncases_total\t20\ncases_compared\t20\ncpu_hours\t0.02\n",
+                     plan_vh, plan_mh, sl, sl == 1 ? t_seeds[1] : s_seeds[sl]);
+            ok = mkdir(sdir, 0755) == 0 &&
+                 write_str((snprintf(rtsv_path, sizeof(rtsv_path), "%s/run.tsv", sdir), rtsv_path), rbuf) &&
+                 write_str((snprintf(ctsv_path, sizeof(ctsv_path), "%s/candidates.tsv", sdir), ctsv_path),
+                           sl == 1
+                               ? "# key\thits\ttool\tkind\tcause\tprofile\tprofiles_seen\tlevel\tmode_cmd\ttoken\tnorm_msg\tmessage\tshrunk\tbatch_seed\tbatch_mode\tbatch_range\treplay_cmd\tprogram\n"
+                                 "deadbeef000011112222333344445555deadbeef000011112222333344445555\t9\twf_gen\twrong\texpr-O0\tv3/base/plain\tv3/base/plain\tO0\tbuster cc -O0\texpr:stale\tstale msg\tstale msg\t1\t10\texpr\t1..10\twf_gen replay expr:stale\tint stale(void){return 0;}\n"
+                               : "# key\thits\ttool\tkind\tcause\tprofile\tprofiles_seen\tlevel\tmode_cmd\ttoken\tnorm_msg\tmessage\tshrunk\tbatch_seed\tbatch_mode\tbatch_range\treplay_cmd\tprogram\n");
+        }
+        {
+            char sdir[PATH_MAX], rbuf[512];
+            snprintf(sdir, sizeof(sdir), "%s/search-slot-77-0-2", chg_root);
+            snprintf(rbuf, sizeof(rbuf),
+                     "revision\tdeadbeef\nversion_hash\t%s\nmodes_hash\t%s\nslot\t0\nattempt\t2\nseed\t%u\nbudget_sec\t1800\n"
+                     "complete_batches\t2\nincomplete_batches\t0\nsetup_errors\t0\ncases_total\t20\ncases_compared\t20\ncpu_hours\t0.02\n",
+                     plan_vh, plan_mh, t_seeds[0]);
+            ok = ok && mkdir(sdir, 0755) == 0 &&
+                 write_str((snprintf(rtsv_path, sizeof(rtsv_path), "%s/run.tsv", sdir), rtsv_path), rbuf) &&
+                 write_str((snprintf(ctsv_path, sizeof(ctsv_path), "%s/candidates.tsv", sdir), ctsv_path),
+                           "# key\thits\ttool\tkind\tcause\tprofile\tprofiles_seen\tlevel\tmode_cmd\ttoken\tnorm_msg\tmessage\tshrunk\tbatch_seed\tbatch_mode\tbatch_range\treplay_cmd\tprogram\n");
+        }
+        char* chg_cmd[] = {
+            (char*)search_bin, "report", "--plan", tsv_busy, "--in-root", chg_root,
+            "--api-base", api_base, "--dry-run", "--out-dir", chg_rep, NULL,
+        };
+        ok = ok && expect_check(run_cmd(chg_cmd, NULL) == 0, "changed-plan full rerun report succeeds");
+        char chg_rep_tsv[PATH_MAX];
+        snprintf(chg_rep_tsv, sizeof(chg_rep_tsv), "%s/report.tsv", chg_rep);
+        char* const cg_txt = read_all(chg_rep_tsv, NULL);
+        ok = ok && expect_check(cg_txt != NULL &&
+                                strstr(cg_txt, "# run_status\tincomplete\n") != NULL &&
+                                strstr(cg_txt, "# expected_slots\t2\n") != NULL &&
+                                strstr(cg_txt, "# received_slots\t1\n") != NULL &&
+                                strstr(cg_txt, "# missing_slots\t1\n") != NULL &&
+                                strstr(cg_txt, "# ignored_stale_slots\t8\n") != NULL &&
+                                strstr(cg_txt, "deadbeef000011112222333344445555deadbeef000011112222333344445555") == NULL,
+                                "changed-plan full rerun rejects all 8 stale attempt-1 slots and reports missing slot 1");
+        free(cg_txt);
+        free(t_empty);
+        free(t_busy);
 
         // 5c: Binary wf_fuzz crash artifact (0x00, 0xFF, 0x80) encodes safely to JSON with ASan SUMMARY frame.
         char fake_fuzz[PATH_MAX], fuzz_corpus[PATH_MAX], fuzz_slot[PATH_MAX], fuzz_rep[PATH_MAX];
@@ -1148,7 +1454,6 @@ int main(int argc, char** argv)
         snprintf(pg_slot, sizeof(pg_slot), "%s/paged-slot", root);
         snprintf(pg_rep, sizeof(pg_rep), "%s/paged-rep", root);
         ok = ok && mkdir(pg_slot, 0755) == 0;
-        // Extract key of issue #1 from report1 so we verify page-2 deduplication against #1!
         char* const rep1_again = read_all(rep1_tsv_path, NULL);
         char open_key[80] = { 0 };
         if (rep1_again != NULL)
@@ -1200,12 +1505,81 @@ int main(int argc, char** argv)
         free(pg_txt);
         free(pg_stxt);
 
+        // 5e: Lost HTTP response after commit reconciles by marker with ZERO duplicate creations;
+        // lost HTTP response without commit records `unresolved` without blind retry.
+        char dr_slot[PATH_MAX], dr_rep1[PATH_MAX], dr_rep2[PATH_MAX];
+        char un_slot[PATH_MAX], un_rep[PATH_MAX];
+        snprintf(dr_slot, sizeof(dr_slot), "%s/drop-saved-slot", root);
+        snprintf(dr_rep1, sizeof(dr_rep1), "%s/drop-saved-rep1", root);
+        snprintf(dr_rep2, sizeof(dr_rep2), "%s/drop-saved-rep2", root);
+        snprintf(un_slot, sizeof(un_slot), "%s/drop-unsaved-slot", root);
+        snprintf(un_rep, sizeof(un_rep), "%s/drop-unsaved-rep", root);
+        ok = ok && mkdir(dr_slot, 0755) == 0 && mkdir(un_slot, 0755) == 0 &&
+             write_str(mock.rest_mode_file, "single\n") &&
+             write_str(mock.post_fail_file, "drop_saved1\n") &&
+             write_str((snprintf(rtsv_path, sizeof(rtsv_path), "%s/run.tsv", dr_slot), rtsv_path),
+                       "slot\t0\nattempt\t1\ncomplete_batches\t1\nincomplete_batches\t0\nsetup_errors\t0\ncases_total\t1\ncases_compared\t1\ncpu_hours\t0.01\n") &&
+             write_str((snprintf(ctsv_path, sizeof(ctsv_path), "%s/candidates.tsv", dr_slot), ctsv_path),
+                       "# key\thits\ttool\tkind\tcause\tprofile\tprofiles_seen\tlevel\tmode_cmd\ttoken\tnorm_msg\tmessage\tshrunk\tbatch_seed\tbatch_mode\tbatch_range\treplay_cmd\tprogram\n"
+                       "7777666655554444333322221111000077776666555544443333222211110000\t2\twf_gen\twrong\texpr-O0\tv3/base/plain\tv3/base/plain\tO0\tbuster cc -O0\texpr:drop1\tdrop msg\tdrop msg\t1\t1\texpr\t1..1\twf_gen replay expr:drop1\tint drop1(void){return 7;}\n");
+        const uint32_t before_drop = mock_issue_count(&mock);
+        char* dr_cmd1[] = { (char*)search_bin, "report", "--in-dir", dr_slot, "--api-base", api_base, "--out-dir", dr_rep1, NULL };
+        char* dr_cmd2[] = { (char*)search_bin, "report", "--in-dir", dr_slot, "--api-base", api_base, "--out-dir", dr_rep2, NULL };
+        ok = ok && expect_check(run_cmd(dr_cmd1, NULL) == 0, "lost-response report reconciles committed issue by marker");
+        ok = ok && expect_check(mock_issue_count(&mock) == before_drop + 1, "lost response after commit creates EXACTLY 1 issue (no blind POST retry)");
+        ok = ok && expect_check(run_cmd(dr_cmd2, NULL) == 0, "rerun after lost-response reconcile succeeds");
+        ok = ok && expect_check(mock_issue_count(&mock) == before_drop + 1, "rerun after lost-response reconcile opens ZERO duplicates");
+        char dr_r1_tsv[PATH_MAX], dr_r2_tsv[PATH_MAX];
+        snprintf(dr_r1_tsv, sizeof(dr_r1_tsv), "%s/report.tsv", dr_rep1);
+        snprintf(dr_r2_tsv, sizeof(dr_r2_tsv), "%s/report.tsv", dr_rep2);
+        char* const dr1_txt = read_all(dr_r1_tsv, NULL);
+        char* const dr2_txt = read_all(dr_r2_tsv, NULL);
+        ok = ok && expect_check(dr1_txt != NULL && dr2_txt != NULL &&
+                                strstr(dr1_txt, "7777666655554444333322221111000077776666555544443333222211110000\topened\t#") != NULL &&
+                                strstr(dr2_txt, "7777666655554444333322221111000077776666555544443333222211110000\talready_open\t#") != NULL,
+                                "lost-response initial report records opened and rerun records already_open");
+        free(dr1_txt);
+        free(dr2_txt);
+
+        // Lost response WITHOUT server commit -> records `unresolved`, exits non-zero, 0 creations!
+        ok = ok && write_str(mock.post_fail_file, "drop_unsaved1\n") &&
+             write_str((snprintf(rtsv_path, sizeof(rtsv_path), "%s/run.tsv", un_slot), rtsv_path),
+                       "slot\t0\nattempt\t1\ncomplete_batches\t1\nincomplete_batches\t0\nsetup_errors\t0\ncases_total\t1\ncases_compared\t1\ncpu_hours\t0.01\n") &&
+             write_str((snprintf(ctsv_path, sizeof(ctsv_path), "%s/candidates.tsv", un_slot), ctsv_path),
+                       "# key\thits\ttool\tkind\tcause\tprofile\tprofiles_seen\tlevel\tmode_cmd\ttoken\tnorm_msg\tmessage\tshrunk\tbatch_seed\tbatch_mode\tbatch_range\treplay_cmd\tprogram\n"
+                       "8888777766665555444433332222111188887777666655554444333322221111\t2\twf_gen\twrong\texpr-O0\tv3/base/plain\tv3/base/plain\tO0\tbuster cc -O0\texpr:unres1\tunres msg\tunres msg\t1\t1\texpr\t1..1\twf_gen replay expr:unres1\tint unres1(void){return 8;}\n");
+        const uint32_t before_un = mock_issue_count(&mock);
+        char* un_cmd[] = { (char*)search_bin, "report", "--in-dir", un_slot, "--api-base", api_base, "--out-dir", un_rep, NULL };
+        const int un_rc = run_cmd(un_cmd, NULL);
+        char un_tsv[PATH_MAX];
+        snprintf(un_tsv, sizeof(un_tsv), "%s/report.tsv", un_rep);
+        char* const un_txt = read_all(un_tsv, NULL);
+        ok = ok && expect_check(un_rc != 0 && mock_issue_count(&mock) == before_un && un_txt != NULL &&
+                                strstr(un_txt, "8888777766665555444433332222111188887777666655554444333322221111\tunresolved\t-\t") != NULL,
+                                "unconfirmed lost-response POST records unresolved without blind retry");
+        free(un_txt);
+
         mock_stop(&mock);
     }
     if (root != NULL)
     {
         rm_tree(root);
     }
+    free(self_abs);
     printf("search e2e planted-fault proof: %s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
+}
+
+int main(int argc, char** argv)
+{
+    int rc = 0;
+    if (argc == 3 && strcmp(argv[1], "--emit-torn-events") == 0)
+    {
+        rc = run_emit_torn_helper(argv[2]);
+    }
+    else
+    {
+        rc = run_e2e_tests(argc, argv);
+    }
+    return rc;
 }
