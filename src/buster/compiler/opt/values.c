@@ -261,8 +261,8 @@ static inline __attribute__((always_inline)) uint32_t wf_values_block(const uint
     return before[i >> 6] + (uint32_t)_mm_popcnt_u64(_bzhi_u64(starts[i >> 6], (i & 63) + 1)) - 1;
 }
 
-// Looks closely at row I, whose hash is that of row J, and notes J's value for it if it's the same.
-static BUSTER_B2_OUTLINE void wf_values_match(WfValues* w, uint32_t j, uint32_t i)
+// Looks closely at row I, whose hash is that of row J, and notes J's value for it if it's the same. Returns whether it is.
+static BUSTER_B2_OUTLINE bool wf_values_match(WfValues* w, uint32_t j, uint32_t i)
 {
     const WfOptFunc* const fn = w->fn;
     const WfValuesRows r = wf_values_rows(w);
@@ -291,13 +291,15 @@ static BUSTER_B2_OUTLINE void wf_values_match(WfValues* w, uint32_t j, uint32_t 
         same = same && wf_values_now(r, old.op0) == x && (constant ? r.aux[in.op1].imm_u64 == r.aux[old.op1].imm_u64 : wf_values_now(r, old.op1) == y) && !scales &&
                (BUSTER_WF_VALUES_INTS >> in.ty & 1) != 0;
     }
-    if (same && wf_values_holds(w, j, i, wf_values_block(w->starts, w->before, i), x, y, loads ? &place : NULL))
+    same = same && wf_values_holds(w, j, i, wf_values_block(w->starts, w->before, i), x, y, loads ? &place : NULL);
+    if (same)
     {
         w->take[i] = w->take[j];
         w->gone[i >> 6 & 7] |= (uint64_t)1 << (i & 63);
         w->first = w->count == 0 ? i : w->first;
         w->count += 1;
     }
+    return same;
 }
 
 // Notes which rows have the hash of an earlier one on their path, the last of those each time. Returns how many there are.
@@ -461,12 +463,13 @@ static BUSTER_B2_OUTLINE void wf_values_hash(const WfValues* w)
         __mmask16 ay[3];
         for (uint32_t k = 0; k < 3; k += 1)
         {
-            ax[k] = _mm512_cmpeq_epi32_mask(dx, _mm512_set1_epi32((int)k + 1));
-            ay[k] = _mm512_cmpeq_epi32_mask(dy, _mm512_set1_epi32((int)k + 1));
+            // No operand is all ones, and the first rows aren't behind it.
+            ax[k] = _mm512_cmpeq_epi32_mask(dx, _mm512_set1_epi32((int)k + 1)) & _mm512_cmplt_epu32_mask(x, index);
+            ay[k] = _mm512_cmpeq_epi32_mask(dy, _mm512_set1_epi32((int)k + 1)) & _mm512_cmplt_epu32_mask(y, index);
         }
         const __m512i own = _mm512_add_epi32(_mm512_mullo_epi32(head, _mm512_set1_epi32((int)0x85EBCA77)), _mm512_mullo_epi32(wf_values_column(aux, 0), _mm512_set1_epi32((int)0xC2B2AE3D)));
-        // A constant, the shift of an index by it, the sum with a pointer and the load behind that are four rounds.
-        __m512i now = index;
+        // A constant, the shift of an index by it, the sum with a pointer and the load behind that are four rounds. What is further up counts as an operation alone.
+        __m512i now = _mm512_mask_mov_epi32(index, hashed, own);
         for (uint32_t round = 0; round < 4; round += 1)
         {
             const __m512i hx = _mm512_mullo_epi32(wf_values_operand(x, ax, now, old), _mm512_set1_epi32((int)0x9E3779B1));
@@ -582,7 +585,11 @@ static bool wf_values_run(WfOptIrArena* arena, WfValues* w, uint32_t asks, WfOpt
         {
             const uint32_t j = w->pairs[2 * k];
             const uint32_t i = w->pairs[2 * k + 1];
-            wf_values_match(w, j, i);
+            // J may be in the other arm of a branch, where I can't use it, and the row that J takes its value from in front of both.
+            if (!wf_values_match(w, j, i) && w->take[j] != j)
+            {
+                wf_values_match(w, w->take[j], i);
+            }
         }
     }
     if (w->count != 0)

@@ -3042,6 +3042,67 @@ static BUSTER_WF_OPT_B1_COLD_OZ uint32_t wf_b1_emit_iconst128_pair_cold(WfB1FnCt
 BUSTER_WF_OPT_B1_COLD_OZ static uint32_t wf_b1_divide(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint16_t flags, uint32_t x, uint32_t v);
 BUSTER_WF_OPT_B1_COLD_OZ static uint32_t wf_b1_remainder_bits(WfB1FnCtx* fc, uint32_t rem);
 
+// Where each byte of a value comes from: byte N of row OF is N + 1, and zeros are 0.
+typedef struct WfB1Bytes WfB1Bytes;
+struct WfB1Bytes
+{
+    uint64_t from; // a byte for each, the lowest first
+    uint32_t of;   // WF_VAL_NONE until one is known
+    bool ok;
+};
+
+// Follows value V of COUNT bytes through shifts by whole bytes, masks of whole bytes and OR, at most DEEP rows down.
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Bytes wf_b1_bytes(const WfOptSsaBuilder* ssa, uint32_t v, uint32_t count, uint32_t deep)
+{
+    const uint64_t all = _bzhi_u64(UINT64_C(0x0807060504030201), 8 * count);
+    const WfOptInst in = v < ssa->draft_count ? ssa->draft_inst[v] : (WfOptInst){ .op = WF_IR_OP_INVALID };
+    WfB1Bytes out = { all, v, true };
+    uint64_t by = 0;
+    const bool constant = (in.op == WF_IR_OP_AND || in.op == WF_IR_OP_SHL || in.op == WF_IR_OP_LSHR) && wf_b1_const_int(ssa, in.op1, &by);
+    if (deep != 0 && in.op == WF_IR_OP_OR)
+    {
+        const WfB1Bytes x = wf_b1_bytes(ssa, in.op0, count, deep - 1);
+        const WfB1Bytes y = wf_b1_bytes(ssa, in.op1, count, deep - 1);
+        // No byte may come from both sides.
+        const __m128i both = _mm_min_epu8(_mm_cvtsi64_si128((long long)x.from), _mm_cvtsi64_si128((long long)y.from));
+        out = (WfB1Bytes){ x.from | y.from, x.of, x.ok && y.ok && x.of == y.of && _mm_cvtsi128_si64(both) == 0 };
+    }
+    else if (deep != 0 && constant && in.op == WF_IR_OP_AND)
+    {
+        const __m128i mask = _mm_cvtsi64_si128((long long)_bzhi_u64(by, 8 * count));
+        const __m128i whole = _mm_or_si128(_mm_cmpeq_epi8(mask, _mm_setzero_si128()), _mm_cmpeq_epi8(mask, _mm_set1_epi8(-1)));
+        out = wf_b1_bytes(ssa, in.op0, count, deep - 1);
+        out.from &= (uint64_t)_mm_cvtsi128_si64(mask);
+        out.ok = out.ok && _mm_movemask_epi8(whole) == 0xFFFF;
+    }
+    else if (deep != 0 && constant && by % 8 == 0 && by < 8 * count)
+    {
+        out = wf_b1_bytes(ssa, in.op0, count, deep - 1);
+        out.from = in.op == WF_IR_OP_SHL ? _bzhi_u64(out.from << by, 8 * count) : out.from >> by;
+    }
+    return out;
+}
+
+// The value whose bytes, in the other order, X | Y of type TY is, or WF_VAL_NONE (#7032).
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_swaps(const WfOptSsaBuilder* ssa, uint8_t ty, uint32_t x, uint32_t y)
+{
+    const uint32_t count = wf_ir_type_bits(ty) / 8;
+    const WfB1Bytes a = wf_b1_bytes(ssa, x, count, 8);
+    const WfB1Bytes b = a.ok ? wf_b1_bytes(ssa, y, count, 8) : a;
+    const uint64_t other = __builtin_bswap64(UINT64_C(0x0807060504030201)) >> (64 - 8 * count);
+    const uint64_t order = count == 4 ? UINT64_C(0x01020304) : other;
+    return a.ok && b.ok && a.of == b.of && (a.from & b.from) == 0 && (a.from | b.from) == order ? a.of : BUSTER_WF_IR_VAL_NONE;
+}
+
+// Whether X | Y may be the last of a swap: one side is such a sum already.
+static inline bool wf_b1_may_swap(const WfOptSsaBuilder* ssa, uint8_t op, uint8_t ty, uint32_t x, uint32_t y)
+{
+    return op == WF_IR_OP_OR && (ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64) && x < ssa->draft_count && y < ssa->draft_count &&
+           (ssa->draft_inst[x].op == WF_IR_OP_OR || ssa->draft_inst[y].op == WF_IR_OP_OR);
+}
+
 static inline bool wf_b1_divides(uint8_t op)
 {
     return (uint8_t)(op - WF_IR_OP_SDIV) <= WF_IR_OP_UREM - WF_IR_OP_SDIV;
@@ -3065,6 +3126,11 @@ static uint32_t wf_b1_emit_op2_slow_cold(WfB1FnCtx* fc, uint8_t op, uint8_t ty, 
         if (id == BUSTER_WF_IR_VAL_NONE && wf_b1_divides(op))
         {
             id = wf_b1_divide(fc, op, ty, 0, op0, op1);
+        }
+        const uint32_t swapped = id == BUSTER_WF_IR_VAL_NONE && wf_b1_may_swap(ssa, op, ty, op0, op1) && !fc->mc->whole_divisions ? wf_b1_swaps(ssa, ty, op0, op1) : BUSTER_WF_IR_VAL_NONE;
+        if (BUSTER_UNLIKELY(swapped != BUSTER_WF_IR_VAL_NONE))
+        {
+            id = wf_b1_emit_checked(fc, WF_IR_OP_X86_UN, ty, 0, swapped, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, WF_X86_BSWAP, 0, 0);
         }
         if (id == BUSTER_WF_IR_VAL_NONE)
         {
@@ -3101,7 +3167,7 @@ static uint32_t wf_b1_emit_op2(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint32_t o
         }
         else
         {
-            fast_ok = true;
+            fast_ok = !wf_b1_may_swap(ssa, op, ty, op0, op1);
         }
     }
     if (BUSTER_LIKELY(fast_ok))
