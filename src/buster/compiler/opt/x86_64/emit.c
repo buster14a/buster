@@ -4000,6 +4000,8 @@ static WfEmitNeeds wf_ke_needs(const WfOptPhysMop* ops, uint32_t count)
     return needs;
 }
 
+#define BUSTER_WF_EMIT_LOOPS 1024 // that are turned in a function
+
 // The last place in ORDER of the loop whose header B is at START, or START if B is no header. K-LiveDCE has the blocks of a loop next to
 // each other, its header first. Those of a loop inside it can stand behind its last jump back, and are deeper than B.
 static uint32_t wf_ke_loop_end(const WfOptFunc* fn, const WfOptB2FuncOut* b2, uint32_t b, uint32_t start, uint32_t* latches)
@@ -4043,20 +4045,50 @@ static bool wf_ke_leaves(const WfOptFunc* fn, const WfOptB2FuncOut* b2, const ui
 static BUSTER_B2_OUTLINE const uint32_t* wf_ke_turned(WfOptIrArena* arena, const WfOptFunc* fn, const WfOptB2FuncOut* b2)
 {
     const uint32_t n = b2->rpo_count;
-    uint32_t* const order = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)n * 4 * sizeof(*order), 64);
+    uint32_t* const order = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)n * 4 + 1) * sizeof(*order), 64);
     uint32_t turned = 0;
     if (order != NULL)
     {
         uint32_t* const spare = order + n;
         uint32_t* const last_of = spare + n; // for the place of a turned loop's header in the order of B2, its last block's. 0 for the others
+        // The headers are the places that a jump leads back to. Most blocks have one or two ways on.
+        uint64_t* const heads = (uint64_t*)(void*)spare;
+        uint32_t left = 0;
+        memset(heads, 0, ((size_t)n + 63) / 64 * sizeof(*heads));
+        for (uint32_t ri = 0; ri < n; ri += 1)
+        {
+            const WfOptBlock* const blk = &fn->blocks[b2->rpo_order[ri]];
+            // A block without a way on looks at some other edge, and one with one way twice at it: whether there are one or two is nothing to foresee.
+            const uint32_t s0 = blk->succ_off < fn->succ_count ? blk->succ_off : 0;
+            const uint32_t to = b2->rpo_num[fn->succs[s0]];
+            const uint32_t too = b2->rpo_num[fn->succs[__builtin_unpredictable(blk->succ_count > 1) ? s0 + 1 : s0]];
+            const uint64_t is = blk->succ_count != 0 ? 1 : 0;
+            heads[to < n ? to >> 6 : 0] |= (is & (uint64_t)(to <= ri)) << (to & 63);
+            heads[too < n ? too >> 6 : 0] |= (is & (uint64_t)(too <= ri)) << (too & 63);
+            for (uint32_t s = 2; BUSTER_UNLIKELY(s < blk->succ_count); s += 1)
+            {
+                const uint32_t other = b2->rpo_num[fn->succs[blk->succ_off + s]];
+                heads[other >> 6] |= (uint64_t)(other <= ri) << (other & 63);
+            }
+        }
+        uint32_t starts[BUSTER_WF_EMIT_LOOPS];
+        for (uint32_t word = 0; word < (n + 63) / 64; word += 1)
+        {
+            for (uint64_t some = heads[word]; some != 0 && left < BUSTER_WF_EMIT_LOOPS; some &= some - 1)
+            {
+                starts[left] = (word << 6) + (uint32_t)_tzcnt_u64(some);
+                left += 1;
+            }
+        }
         memcpy(order, b2->rpo_order, (size_t)n * sizeof(*order));
         memset(last_of, 0, (size_t)n * sizeof(*last_of));
-        // Inner loops first, so that an outer one is turned around finished ones. The entry has no predecessors.
-        for (uint32_t start = n - 1; start != 0 && start < n; start -= 1)
+        // Inner loops first, so that an outer one is turned around finished ones.
+        while (left-- > 0)
         {
+            const uint32_t start = starts[left];
             const uint32_t h = order[start];
             uint32_t latches = 0;
-            const uint32_t end = b2->loop_depth[h] != 0 && fn->blocks[h].pred_count > 1 ? wf_ke_loop_end(fn, b2, h, start, &latches) : start;
+            const uint32_t end = b2->loop_depth[h] != 0 ? wf_ke_loop_end(fn, b2, h, start, &latches) : start;
             if (end > start)
             {
                 const WfOptBlock* const last = &fn->blocks[order[end]];
@@ -4090,14 +4122,18 @@ static BUSTER_B2_OUTLINE const uint32_t* wf_ke_turned(WfOptIrArena* arena, const
         for (uint32_t k = 0; k < n && turned != 0; k += 1)
         {
             const uint32_t place = b2->rpo_num[b2->layout[k]];
-            for (uint32_t i = place; i <= (last_of[place] != 0 ? last_of[place] : place) && done[place] == 0; i += 1)
+            code[at] = order[place];
+            if (BUSTER_UNLIKELY(last_of[place] != 0) && done[place] == 0)
             {
-                code[at] = order[i];
-                at += 1;
+                // A turned loop that isn't in another one: all of it.
+                const uint32_t count = last_of[place] + 1 - place;
+                memcpy(code + at, order + place, (size_t)count * sizeof(*order));
+                memset(done + place, 1, count);
+                at += count;
             }
-            for (uint32_t i = place; i <= last_of[place]; i += 1)
+            else
             {
-                done[i] = 1;
+                at += done[place] ^ 1;
             }
         }
     }

@@ -12,13 +12,13 @@
 // The sum of what an arm computes is its price. Loads, divisions and all else that could fault, and what has an effect, stays behind its branch.
 #pragma once
 
-#include <buster/compiler/opt/rewrite.c>
+#include <buster/compiler/opt/values.c>
 
 #define BUSTER_WF_CHOOSE_PRICE 2   // operations that the arms may have together
 #define BUSTER_WF_CHOOSE_ODD 6     // the same where the test is whether a number is odd, which no processor can foresee for most numbers
 #define BUSTER_WF_CHOOSE_NEVER 64  // what is more than any price
 #define BUSTER_WF_CHOOSE_SELECTS 2 // values that differ
-#define BUSTER_WF_CHOOSE_ROWS 16   // of an arm, with those that nobody reads
+#define BUSTER_WF_CHOOSE_ROWS BUSTER_WF_VALUES_ARM // of an arm, with those that nobody reads
 #define BUSTER_WF_CHOOSE_WRITES 16 // homes that the blocks write together
 
 // The types of values that a conditional move takes.
@@ -37,9 +37,10 @@ typedef struct WfChoose WfChoose;
 struct WfChoose
 {
     WfOptIrArena* arena;
+    const WfValues* rows;
     WfOptFunc* fn;
-    WfOptFunc* saved;
-    bool shared;
+    WfOptFunc** saved;
+    bool* shared;
     bool full;
     uint32_t count;
 };
@@ -521,7 +522,7 @@ static void wf_choose_block(WfChoose* w, uint32_t b)
         good = good && price <= (wf_choose_is_odd(fn, in.op0) ? BUSTER_WF_CHOOSE_ODD : BUSTER_WF_CHOOSE_PRICE) && selects + written <= BUSTER_WF_CHOOSE_SELECTS && live + written + (whole ? 0 : 1) <= rows;
         if (good)
         {
-            w->fn = wf_private(w->arena, w->fn, &w->saved, &w->shared, &w->full);
+            w->fn = wf_private(w->arena, w->fn, w->saved, w->shared, &w->full);
             if (!w->full)
             {
                 wf_choose_merge(w, b, arms, j, whole);
@@ -531,25 +532,45 @@ static void wf_choose_block(WfChoose* w, uint32_t b)
     }
 }
 
-// Turns FN's short branches into selections, in a copy if SHARED. Returns FN as it was if it has a copy now, or NULL.
-static WfOptFunc* wf_choose_run(WfOptIrArena* arena, WfOptFunc* fn, bool shared, bool* changed)
+// Turns the short branches of R's function into selections, in a copy if *SHARED (wf_private). Returns whether there was one.
+static bool wf_choose_run(WfOptIrArena* arena, const WfValues* r, WfOptFunc** saved, bool* shared)
 {
-    WfChoose w = { arena, fn, NULL, shared, false, 0 };
-    // From the last block on, since a branch's arms and where they meet come behind it: those inside are done first.
-    for (uint32_t b = fn->block_count; b-- > 0 && !w.full;)
+    WfOptFunc* const fn = r->fn;
+    WfChoose w = { .arena = arena, .rows = r, .fn = fn, .saved = saved, .shared = shared };
+    // From the last arm on, since a branch's arms and where they meet come behind it: those inside are done first.
+    for (uint32_t word = (fn->block_count + 63) / 64; word-- > 0;)
     {
-        const WfOptBlock* const blk = &fn->blocks[b];
-        if (blk->succ_count == 2 && blk->inst_count != 0 && fn->insts[blk->inst_off + blk->inst_count - 1].op == WF_IR_OP_COND_BR)
+        uint64_t left = r->arms[word];
+        while (left != 0 && !w.full)
         {
-            wf_choose_block(&w, b);
+            const uint32_t x = (word << 6) + 63 - (uint32_t)_lzcnt_u64(left);
+            left &= ~((uint64_t)1 << (x & 63));
+            const WfOptBlock* const arm = &fn->blocks[x];
+            const uint32_t b = fn->preds[arm->pred_off];
+            const WfOptBlock* const blk = &fn->blocks[b];
+            if (blk->succ_count == 2 && fn->insts[blk->inst_off + blk->inst_count - 1].op == WF_IR_OP_COND_BR)
+            {
+                const uint32_t other = fn->succs[blk->succ_off] == x ? fn->succs[blk->succ_off + 1] : fn->succs[blk->succ_off];
+                const uint32_t to = fn->succs[arm->succ_off];
+                // Of two arms the first one asks, when what is inside of both is done.
+                const uint32_t count = w.count;
+                if (to == other || (x < other && wf_choose_is_arm(fn, other) && fn->succs[fn->blocks[other].succ_off] == to))
+                {
+                    wf_choose_block(&w, b);
+                }
+                if (w.count != count && b != 0 && wf_choose_is_arm(fn, b) && fn->preds[blk->pred_off] < b && !wf_values_any(r->writes, blk->inst_off, blk->inst_off + blk->inst_count))
+                {
+                    r->arms[b >> 6] |= (uint64_t)1 << (b & 63);
+                    left |= b >> 6 == word ? (uint64_t)1 << (b & 63) : 0;
+                }
+            }
         }
     }
-    *changed = w.count != 0;
     uint32_t at = 0;
     for (uint32_t b = 0; b < fn->block_count && w.count != 0; b += 1)
     {
         fn->blocks[b].inst_off = at; // those that are gone stand where the next one does
         at += fn->blocks[b].inst_count;
     }
-    return w.saved;
+    return w.count != 0;
 }

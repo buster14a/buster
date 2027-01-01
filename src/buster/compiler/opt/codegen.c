@@ -987,13 +987,13 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
     if (cg->why == NULL && !eng->failed)
     {
         // The rows of a function that goes into others stay as they are for them. A copy that was made above is this call's own.
-        const bool shared = saved == NULL && lowered && (cg->mc.inl.last != fi || cg->mc.inl.fns[fi].state == WF_INL_TAKEN);
-        WfOptFunc* (*const passes[])(WfOptIrArena*, WfOptFunc*, bool, bool*) = { wf_values_run, wf_choose_run, wf_hoist_run };
-        for (uint32_t p = 0; p < sizeof(passes) / sizeof(passes[0]) && cg->why == NULL; p += 1)
+        bool shared = saved == NULL && lowered && (cg->mc.inl.last != fi || cg->mc.inl.fns[fi].state == WF_INL_TAKEN);
+        WfOptIrArena* const arena = &cg->mod.arena;
+        WfValues rows;
+        const uint32_t asks = wf_values_begin(arena, &rows, &cg->mod.funcs[built]);
+        for (uint32_t pass = 0; pass < 3 && rows.calls != NULL && cg->why == NULL; pass += 1)
         {
-            bool changed = false;
-            WfOptFunc* const before = passes[p](&cg->mod.arena, &cg->mod.funcs[built], shared && saved == NULL, &changed);
-            saved = saved == NULL ? before : saved;
+            const bool changed = pass == 0 ? wf_values_run(arena, &rows, asks, &saved, &shared) : pass == 1 ? wf_choose_run(arena, &rows, &saved, &shared) : wf_hoist_run(arena, &rows, &saved);
             if (changed && verify)
             {
                 wf_opt_codegen_verify_ir(cg, eng, fn, built);
