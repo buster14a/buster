@@ -64,9 +64,8 @@ inherit its portability layers, build system, or performance-acceptance machiner
   `(uint64_t)1 << 63` for the high bit of a 64-bit mask. Cast **before**
   shifting: the promoted left operand determines the shift width, not
   the destination or a cast of the result.
-- Keep an explicit type when the expression depends on it. For example,
-  `~0u` and `~0` give different values when converted to `uint64_t` on
-  our hosts.
+- For an all-ones mask, cast zero **before** applying `~`. Write
+  `~(uint32_t)0` for 32 bits or `~(uint64_t)0` for 64 bits.
 
 ## Base header and branch hints
 
