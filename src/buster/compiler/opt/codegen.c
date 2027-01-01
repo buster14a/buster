@@ -191,6 +191,11 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
         ok = cg->homes != NULL && cg->placing != NULL && cg->homed != NULL && cg->referred != NULL;
         cg->mc.referred = cg->referred;
         cg->mc.referred_cap = cg->referred_cap;
+        cg->mc.whole_divisions = eng->opt->cfg.periodic_loops;
+        for (uint32_t f = 0; f < eng->opt->store.fn_count; f += 1)
+        {
+            cg->mc.whole_divisions = cg->mc.whole_divisions || eng->opt->store.fns[f].spmd != NULL;
+        }
     }
     cg->ready = ok;
     (void)wf_opt_names_for(eng, names);
@@ -994,7 +999,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
             }
         }
     }
-    if (cg->why == NULL && !eng->failed)
+    if (cg->mc.whole_divisions && cg->why == NULL && !eng->failed)
     {
         WfOptFunc* const divided = wf_divide_try(&cg->mod.arena, &cg->mod.funcs[built]);
         saved = saved == NULL ? divided : saved;

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Divisions and remainders by a constant as products and shifts (#7019). Runs on a copy of B1's rows just before B2, so
-// that K-Gang, the periodic loops and the inliner's sizes have whole divisions, and a divisor that only inlining makes
-// constant counts as well.
+// Divisions and remainders by a constant as products and shifts (#7019). B1 asks here before it writes such a row, also for the copy of an
+// inlined function, where a divisor can have become a constant. K-Gang and the periodic loops need whole divisions: in a unit that has
+// either of them B1 writes those, and wf_divide_try takes them out on a copy of the rows just before B2.
 //
 // Let 2^t / d < m and e = m d - 2^t. For 0 <= x < 2^n, floor(x m / 2^t) is floor(x / d) if e (2^n - 1) < 2^t, since the
 // product is then less than 1/d above x / d. For -2^n <= x < 0 and e 2^n <= 2^t it is one less than the quotient that C
@@ -37,6 +37,7 @@ struct WfDivideKnown
 typedef struct WfDivide WfDivide;
 struct WfDivide
 {
+    WfB1FnCtx* fc; // B1, which takes the rows, or NULL for the copy
     WfCopy copy;
     uint64_t* rows; // a bit for each row that changes
     WfDivideKnown known[BUSTER_WF_DIVIDE_KNOWN];
@@ -75,13 +76,16 @@ static WfDivideBy wf_divide_by(uint64_t d, uint32_t bits, bool sign, uint32_t le
 
 static uint32_t wf_divide_op(WfDivide* w, uint8_t op, uint8_t ty, uint32_t a, uint32_t b)
 {
-    return wf_rewrite_op(&w->copy.out, op, ty, a, b, 0) | BUSTER_WF_COPY_NEW;
+    return w->fc == NULL                     ? wf_rewrite_op(&w->copy.out, op, ty, a, b, 0) | BUSTER_WF_COPY_NEW
+           : b == BUSTER_WF_IR_VAL_NONE     ? wf_b1_emit_op1(w->fc, op, ty, a)
+           : op == WF_IR_OP_SMULH || op == WF_IR_OP_UMULH ? wf_b1_emit_checked(w->fc, op, ty, 0, a, b, BUSTER_WF_IR_VAL_NONE, 0, 0, 0)
+                                                          : wf_b1_emit_op2(w->fc, op, ty, a, b);
 }
 
 static uint32_t wf_divide_literal(WfDivide* w, uint8_t ty, uint64_t n)
 {
     const uint64_t value = ty == WF_IR_TY_I32 ? (uint64_t)(int64_t)(int32_t)(uint32_t)n : n;
-    return wf_rewrite_literal(&w->copy.out, ty, value) | BUSTER_WF_COPY_NEW;
+    return w->fc == NULL ? wf_rewrite_literal(&w->copy.out, ty, value) | BUSTER_WF_COPY_NEW : wf_b1_emit_imm(w->fc, WF_IR_OP_ICONST, ty, value);
 }
 
 // X shifted by N places, which may be none.
@@ -100,36 +104,38 @@ static inline bool wf_divide_const(const WfOptFunc* fn, uint32_t v)
     return v < fn->inst_count && fn->insts[v].op == WF_IR_OP_ICONST;
 }
 
+// The row that makes V and its constant, or an operation that says nothing for a value without one.
+static WfOptInst wf_divide_row_of(const WfDivide* w, uint32_t v, uint64_t* imm)
+{
+    const uint32_t n = w->fc == NULL ? w->copy.src->inst_count : w->fc->ssa->draft_count;
+    const WfOptInst* const insts = w->fc == NULL ? w->copy.src->insts : w->fc->ssa->draft_inst;
+    const WfOptInstAux* const aux = w->fc == NULL ? w->copy.src->aux : w->fc->ssa->draft_aux;
+    *imm = v < n ? aux[v].imm_u64 : 0;
+    return v < n ? insts[v] : (WfOptInst){ .op = WF_IR_OP_INVALID };
+}
+
 // How many low bits value V of BITS bits can have set, by the row that makes it. SIGN is how many one that a signed
 // extension makes has beside its sign, or else BITS - 1.
-static uint32_t wf_divide_bits(const WfOptFunc* fn, uint32_t v, uint32_t bits, uint32_t* sign)
+static uint32_t wf_divide_bits(const WfDivide* w, uint32_t v, uint32_t bits, uint32_t* sign)
 {
+    uint64_t imm = 0;
+    const WfOptInst in = wf_divide_row_of(w, v, &imm);
+    const uint64_t mask = wf_divide_mask(bits);
     uint32_t n = bits;
     *sign = bits - 1;
-    if (v < fn->inst_count)
+    if (in.op == WF_IR_OP_ZEXT || in.op == WF_IR_OP_SEXT)
     {
-        const WfOptInst in = fn->insts[v];
-        const uint32_t from = in.op0 < fn->inst_count && (in.op == WF_IR_OP_ZEXT || in.op == WF_IR_OP_SEXT) ? wf_ir_type_bits(fn->insts[in.op0].ty)
-                              : in.op0 - fn->inst_count < fn->home_count                                    ? wf_ir_type_bits(fn->home_tys[in.op0 - fn->inst_count])
-                                                                                                            : bits;
-        if (in.op == WF_IR_OP_ZEXT)
-        {
-            n = from;
-        }
-        else if (in.op == WF_IR_OP_SEXT && from > 1)
-        {
-            *sign = from - 1;
-        }
-        else if (in.op == WF_IR_OP_LSHR && wf_divide_const(fn, in.op1))
-        {
-            const uint64_t by = fn->aux[in.op1].imm_u64 & wf_divide_mask(bits);
-            n = by < bits ? bits - (uint32_t)by : bits;
-        }
-        else if (in.op == WF_IR_OP_AND && (wf_divide_const(fn, in.op1) || wf_divide_const(fn, in.op0)))
-        {
-            const uint32_t k = wf_divide_const(fn, in.op1) ? in.op1 : in.op0;
-            n = 64 - (uint32_t)_lzcnt_u64(fn->aux[k].imm_u64 & wf_divide_mask(bits));
-        }
+        const uint32_t from = wf_ir_type_bits(w->fc == NULL ? wf_rewrite_ty(w->copy.src, in.op0) : wf_opt_ssa_val_ty(w->fc->ssa, in.op0));
+        n = in.op == WF_IR_OP_ZEXT ? from : n;
+        *sign = in.op == WF_IR_OP_SEXT && from > 1 ? from - 1 : *sign;
+    }
+    else if (in.op == WF_IR_OP_LSHR && wf_divide_row_of(w, in.op1, &imm).op == WF_IR_OP_ICONST)
+    {
+        n = (imm & mask) < bits ? bits - (uint32_t)(imm & mask) : bits;
+    }
+    else if (in.op == WF_IR_OP_AND && (wf_divide_row_of(w, in.op1, &imm).op == WF_IR_OP_ICONST || wf_divide_row_of(w, in.op0, &imm).op == WF_IR_OP_ICONST))
+    {
+        n = 64 - (uint32_t)_lzcnt_u64(imm & mask);
     }
     return n;
 }
@@ -144,7 +150,9 @@ static uint32_t wf_divide_unsigned(WfDivide* w, uint8_t ty, uint32_t x, uint64_t
     uint32_t q = 0;
     if (once)
     {
-        const uint32_t reaches = wf_rewrite_op(&w->copy.out, WF_IR_OP_ICMP, WF_IR_TY_I1, x, wf_divide_literal(w, WF_IR_TY_I64, d), WF_IR_ICMP_UGE) | BUSTER_WF_COPY_NEW;
+        const uint32_t least = wf_divide_literal(w, WF_IR_TY_I64, d);
+        const uint32_t reaches = w->fc == NULL ? wf_rewrite_op(&w->copy.out, WF_IR_OP_ICMP, WF_IR_TY_I1, x, least, WF_IR_ICMP_UGE) | BUSTER_WF_COPY_NEW
+                                               : wf_b1_emit_icmp(w->fc, WF_IR_ICMP_UGE, x, least);
         q = wf_divide_op(w, WF_IR_OP_ZEXT, WF_IR_TY_I64, reaches, BUSTER_WF_IR_VAL_NONE);
     }
     else if (!low.carries && low.t < 64 && (most * low.m) >> 64 == 0)
@@ -228,15 +236,13 @@ static uint32_t wf_divide_exact(WfDivide* w, uint8_t ty, uint32_t x, uint64_t d,
     return odd == 1 ? y : wf_divide_op(w, WF_IR_OP_MUL, ty, y, wf_divide_literal(w, ty, inverse));
 }
 
-// Makes row I of the source, a division by a constant, out of others.
-static void wf_divide_row(WfDivide* w, uint32_t i)
+// Makes the division IN by the constant BY out of other operations, and returns its value.
+static uint32_t wf_divide_all(WfDivide* w, WfOptInst in, uint64_t by)
 {
-    const WfOptFunc* const fn = w->copy.src;
-    const WfOptInst in = fn->insts[i];
     const uint8_t ty = in.ty;
     const uint32_t x = in.op0;
     const uint32_t bits = wf_ir_type_bits(ty);
-    const uint64_t c = fn->aux[in.op1].imm_u64 & wf_divide_mask(bits);
+    const uint64_t c = by & wf_divide_mask(bits);
     const bool rem = in.op == WF_IR_OP_SREM || in.op == WF_IR_OP_UREM;
     const bool sign = in.op == WF_IR_OP_SDIV || in.op == WF_IR_OP_SREM;
     const bool minus = sign && (c >> (bits - 1)) != 0;
@@ -244,7 +250,7 @@ static void wf_divide_row(WfDivide* w, uint32_t i)
     const bool two = (d & (d - 1)) == 0;
     const uint32_t k = (uint32_t)_tzcnt_u64(d);
     uint32_t beside_sign = 0;
-    const uint32_t n = wf_divide_bits(fn, x, bits, &beside_sign);
+    const uint32_t n = wf_divide_bits(w, x, bits, &beside_sign);
     const bool negative = sign && n == bits; // x may be
     uint32_t q = BUSTER_WF_IR_VAL_NONE;
     uint32_t out = BUSTER_WF_IR_VAL_NONE;
@@ -283,7 +289,59 @@ static void wf_divide_row(WfDivide* w, uint32_t i)
     {
         out = minus ? wf_divide_op(w, WF_IR_OP_NEG, ty, q, BUSTER_WF_IR_VAL_NONE) : q;
     }
-    w->copy.map[i] = out & ~BUSTER_WF_COPY_NEW;
+    return out;
+}
+
+// Whether there is something to do for the integer division OP of type TY by the constant BY.
+static bool wf_divide_helps(uint8_t op, uint8_t ty, uint64_t by)
+{
+    const uint64_t mask = wf_divide_mask(wf_ir_type_bits(ty));
+    const bool sign = op == WF_IR_OP_SDIV || op == WF_IR_OP_SREM;
+    return (ty == WF_IR_TY_I32 || ty == WF_IR_TY_I64) && (by & mask) > 1 && !(sign && (by & mask) == mask);
+}
+
+// The value of a division that B1 is about to write a row for, or WF_VAL_NONE if it's to write it: OP of type TY with FLAGS on X and the value V.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_divide(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint16_t flags, uint32_t x, uint32_t v)
+{
+    uint64_t by = 0;
+    uint32_t out = BUSTER_WF_IR_VAL_NONE;
+    if (!fc->mc->whole_divisions && wf_b1_ok(fc) && wf_b1_const_int(fc->ssa, v, &by) && wf_divide_helps(op, ty, by))
+    {
+        WfDivide w = { .fc = fc };
+        out = wf_divide_all(&w, (WfOptInst){ .op = op, .ty = ty, .flags = flags, .op0 = x, .op1 = v }, by);
+        // A test of it against zero needs less, if it's by a power of two (wf_b1_remainder_bits).
+        const uint64_t part = by & wf_divide_mask(wf_ir_type_bits(ty));
+        const uint64_t lowest = part & (0 - part);
+        const bool two = op == WF_IR_OP_SREM && (part == lowest || ((0 - part) & wf_divide_mask(wf_ir_type_bits(ty))) == lowest);
+        fc->remainder = two ? out + 1 : fc->remainder;
+        fc->remainder_of = two ? x : fc->remainder_of;
+        fc->remainder_bits = two ? lowest - 1 : fc->remainder_bits;
+    }
+    return out;
+}
+
+// What is zero if and only if REM is, which is the last signed remainder by a power of two that B1 made of other operations: the low bits
+// of the dividend, whose sign doesn't matter. Or REM itself.
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_remainder_bits(WfB1FnCtx* fc, uint32_t rem)
+{
+    const WfOptSsaBuilder* const ssa = fc->ssa;
+    uint32_t out = rem;
+    if (rem + 1 == fc->remainder && rem < ssa->draft_count && ssa->cur_bb_contig && rem >= ssa->cur_bb_head)
+    {
+        const uint8_t ty = ssa->draft_inst[rem].ty;
+        out = wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, fc->remainder_of, wf_b1_emit_imm(fc, WF_IR_OP_ICONST, ty, fc->remainder_bits));
+    }
+    return out;
+}
+
+// Makes row I of the source, a division by a constant, out of others.
+static void wf_divide_row(WfDivide* w, uint32_t i)
+{
+    const WfOptFunc* const fn = w->copy.src;
+    const WfOptInst in = fn->insts[i];
+    w->copy.map[i] = wf_divide_all(w, in, fn->aux[in.op1].imm_u64) & ~BUSTER_WF_COPY_NEW;
 }
 
 // Row I asks whether a remainder by a power of two is zero, whose sign doesn't matter.
@@ -297,19 +355,11 @@ static void wf_divide_test(WfDivide* w, uint32_t i)
     w->copy.map[i] = wf_rewrite_emit(&w->copy.out, in, fn->aux[i]);
 }
 
-// Whether row I divides an integer of 32 or 64 bits by a constant that there is something to do for.
+// Whether row I is a division that there is something to do for.
 static bool wf_divide_takes(const WfOptFunc* fn, uint32_t i)
 {
     const WfOptInst in = fn->insts[i];
-    bool takes = false;
-    if (wf_divide_const(fn, in.op1) && (in.ty == WF_IR_TY_I32 || in.ty == WF_IR_TY_I64))
-    {
-        const uint64_t mask = wf_divide_mask(wf_ir_type_bits(in.ty));
-        const uint64_t c = fn->aux[in.op1].imm_u64 & mask;
-        const bool sign = in.op == WF_IR_OP_SDIV || in.op == WF_IR_OP_SREM;
-        takes = c > 1 && !(sign && c == mask);
-    }
-    return takes;
+    return wf_divide_const(fn, in.op1) && wf_divide_helps(in.op, in.ty, fn->aux[in.op1].imm_u64);
 }
 
 // The divisions among the 16 rows from I on, a bit for each.

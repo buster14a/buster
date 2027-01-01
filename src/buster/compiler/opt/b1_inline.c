@@ -488,20 +488,6 @@ static const uint8_t wf_inl_ops[128] __attribute__((aligned(64))) = {
 _Static_assert(WF_IR_OP_COUNT <= 128u, "wf_inl_ops has a place for each operation");
 
 // The answers for the 16 rows of G from I on, a byte for each row, 0 for those behind the last. *HEADS is their operations, types and flags.
-static inline __m512i wf_ir_heads16(const WfOptFunc* g, uint32_t i)
-{
-    const uint32_t left = g->inst_count - i;
-    const uint64_t dwords = left < 16u ? _bzhi_u64(UINT64_MAX, 4u * left) : UINT64_MAX;
-    const __m512i firsts = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 0, 4, 8, 12, 16, 20, 24, 28);
-    const WfOptInst* const in = g->insts + i;
-    const __m512i low = _mm512_permutex2var_epi32(_mm512_maskz_loadu_epi32((__mmask16)dwords, (const void*)in), firsts,
-                                                  _mm512_maskz_loadu_epi32((__mmask16)(dwords >> 16), (const void*)(in + 4u)));
-    const __m512i high = _mm512_permutex2var_epi32(_mm512_maskz_loadu_epi32((__mmask16)(dwords >> 32), (const void*)(in + 8u)), firsts,
-                                                   _mm512_maskz_loadu_epi32((__mmask16)(dwords >> 48), (const void*)(in + 12u)));
-    const __m512i all = _mm512_mask_mov_epi64(low, 0xF0u, high);
-    return all;
-}
-
 static inline __m128i wf_inl_ask(const WfOptFunc* g, uint32_t i, __m512i* heads)
 {
     *heads = wf_ir_heads16(g, i);

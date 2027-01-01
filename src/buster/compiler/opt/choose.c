@@ -15,6 +15,8 @@
 #include <buster/compiler/opt/rewrite.c>
 
 #define BUSTER_WF_CHOOSE_PRICE 2   // operations that the arms may have together
+#define BUSTER_WF_CHOOSE_ODD 6     // the same where the test is whether a number is odd, which no processor can foresee for most numbers
+#define BUSTER_WF_CHOOSE_NEVER 64  // what is more than any price
 #define BUSTER_WF_CHOOSE_SELECTS 2 // values that differ
 #define BUSTER_WF_CHOOSE_ROWS 16   // of an arm, with those that nobody reads
 #define BUSTER_WF_CHOOSE_WRITES 16 // homes that the blocks write together
@@ -52,7 +54,7 @@ struct WfChooseWrites
 // What an operation costs to do for nothing, or more than any arm may cost if it can't be.
 static uint32_t wf_choose_price(const WfOptFunc* fn, WfOptInst in)
 {
-    uint32_t price = BUSTER_WF_CHOOSE_PRICE + 1;
+    uint32_t price = BUSTER_WF_CHOOSE_NEVER;
     const bool fixed = in.op1 < fn->inst_count && fn->insts[in.op1].op == WF_IR_OP_ICONST;
     switch (in.op)
     {
@@ -86,13 +88,16 @@ static uint32_t wf_choose_price(const WfOptFunc* fn, WfOptInst in)
         case WF_IR_OP_ASHR:
             price = fixed ? 1 : price;
             break;
+        case WF_IR_OP_MUL:
+            price = fixed && (fn->aux[in.op1].imm_u64 == 3 || fn->aux[in.op1].imm_u64 == 5 || fn->aux[in.op1].imm_u64 == 9) ? 1 : price; // a lea
+            break;
         case WF_IR_OP_ICMP:
             price = (BUSTER_WF_CHOOSE_TYPES >> wf_rewrite_ty(fn, in.op0) & 1) != 0 ? 1 : price;
             break;
         default:
             break;
     }
-    return (BUSTER_WF_CHOOSE_TYPES >> in.ty & 1) != 0 || in.op == WF_IR_OP_NOP ? price : BUSTER_WF_CHOOSE_PRICE + 1;
+    return (BUSTER_WF_CHOOSE_TYPES >> in.ty & 1) != 0 || in.op == WF_IR_OP_NOP ? price : BUSTER_WF_CHOOSE_NEVER;
 }
 
 // Whether block B may be an arm: nothing else leads to it, and it goes on to one place.
@@ -126,7 +131,7 @@ static void wf_choose_live(const WfOptFunc* fn, WfChooseArm* a, uint32_t j, uint
         const WfOptInst in = fn->insts[first + k];
         // A row that nobody reads is left out, if it's only there for its value.
         const bool value = (wf_ir_op_traits[in.op] & WF_IR_TR_PURE) != 0 || (in.op == WF_IR_OP_LOAD && (in.flags & BUSTER_WF_IR_F_VOLATILE) == 0);
-        a->price += value ? 0 : BUSTER_WF_CHOOSE_PRICE + 1;
+        a->price += value ? 0 : BUSTER_WF_CHOOSE_NEVER;
         if ((a->live >> k & 1) != 0)
         {
             const uint8_t reads = wf_copy_operands[in.op];
@@ -178,6 +183,14 @@ static WfOptInst wf_choose_reads(const WfOptFunc* fn, const WfChooseWrites* w, W
 static bool wf_choose_const(const WfOptFunc* fn, uint32_t v, uint64_t n)
 {
     return v < fn->inst_count && fn->insts[v].op == WF_IR_OP_ICONST && fn->aux[v].imm_u64 == n;
+}
+
+// Whether V says whether some value is odd, or even.
+static bool wf_choose_is_odd(const WfOptFunc* fn, uint32_t v)
+{
+    const WfOptInst in = v < fn->inst_count ? fn->insts[v] : (WfOptInst){ .op = WF_IR_OP_NOP };
+    const uint32_t bits = in.op == WF_IR_OP_ICMP && wf_ir_aux_lo(fn->aux[v].imm_u64) <= WF_IR_ICMP_NE && wf_choose_const(fn, in.op1, 0) ? in.op0 : fn->inst_count;
+    return bits < fn->inst_count && fn->insts[bits].op == WF_IR_OP_AND && (wf_choose_const(fn, fn->insts[bits].op1, 1) || wf_choose_const(fn, fn->insts[bits].op0, 1));
 }
 
 // The row that is YES if TEST holds and else NO, which differ. A truth value beside a constant is a bit of logic.
@@ -498,7 +511,7 @@ static void wf_choose_block(WfChoose* w, uint32_t b)
             }
         }
         // The home's selections need rows of their own, and a jump to J one more.
-        good = good && price <= BUSTER_WF_CHOOSE_PRICE && selects + written <= BUSTER_WF_CHOOSE_SELECTS && live + written + (whole ? 0 : 1) <= rows;
+        good = good && price <= (wf_choose_is_odd(fn, in.op0) ? BUSTER_WF_CHOOSE_ODD : BUSTER_WF_CHOOSE_PRICE) && selects + written <= BUSTER_WF_CHOOSE_SELECTS && live + written + (whole ? 0 : 1) <= rows;
         if (good)
         {
             w->fn = wf_private(w->arena, w->fn, &w->saved, &w->shared, &w->full);

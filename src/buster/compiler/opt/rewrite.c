@@ -101,6 +101,21 @@ static void wf_rewrite_branch(WfRewrite* w, uint32_t test, uint32_t yes, uint32_
     bb->hw_count = fn->home_write_count - bb->hw_off;
 }
 
+// The operations, types and flags of the 16 rows of G from I on, 0 for those behind the last.
+static inline __m512i wf_ir_heads16(const WfOptFunc* g, uint32_t i)
+{
+    const uint32_t left = g->inst_count - i;
+    const uint64_t dwords = left < 16u ? _bzhi_u64(UINT64_MAX, 4u * left) : UINT64_MAX;
+    const __m512i firsts = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 0, 4, 8, 12, 16, 20, 24, 28);
+    const WfOptInst* const in = g->insts + i;
+    const __m512i low = _mm512_permutex2var_epi32(_mm512_maskz_loadu_epi32((__mmask16)dwords, (const void*)in), firsts,
+                                                  _mm512_maskz_loadu_epi32((__mmask16)(dwords >> 16), (const void*)(in + 4u)));
+    const __m512i high = _mm512_permutex2var_epi32(_mm512_maskz_loadu_epi32((__mmask16)(dwords >> 32), (const void*)(in + 8u)), firsts,
+                                                   _mm512_maskz_loadu_epi32((__mmask16)(dwords >> 48), (const void*)(in + 12u)));
+    const __m512i all = _mm512_mask_mov_epi64(low, 0xF0u, high);
+    return all;
+}
+
 static uint8_t wf_rewrite_ty(const WfOptFunc* fn, uint32_t v)
 {
     return v < fn->inst_count ? fn->insts[v].ty : v - fn->inst_count < fn->home_count ? fn->home_tys[v - fn->inst_count] : WF_IR_TY_VOID;

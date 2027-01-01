@@ -36,7 +36,8 @@ static const _Alignas(64) uint8_t wf_values_ops[128] = {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits)                                                                                 \
     [WF_IR_OP_##name] = ((traits) & (WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER)) != 0                          ? BUSTER_WF_VALUES_WRITES  \
                         : WF_IR_OP_##name == WF_IR_OP_LOAD                                                         ? BUSTER_WF_VALUES_LOADS   \
-                        : BUSTER_WF_VALUES_INT(WF_IR_OP_##name) || BUSTER_WF_VALUES_EXT(WF_IR_OP_##name) ? BUSTER_WF_VALUES_ASKS    \
+                        : BUSTER_WF_VALUES_INT(WF_IR_OP_##name) || BUSTER_WF_VALUES_EXT(WF_IR_OP_##name) ||                          \
+                                  WF_IR_OP_##name == WF_IR_OP_SMULH || WF_IR_OP_##name == WF_IR_OP_UMULH                       ? BUSTER_WF_VALUES_ASKS    \
                                                                                                          : 0,
     BUSTER_WF_IR_OP_LIST
 #undef BUSTER_WF_IR_OP

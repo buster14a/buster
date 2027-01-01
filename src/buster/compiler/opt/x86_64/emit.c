@@ -56,6 +56,7 @@ struct WfEmit
     uint32_t* block_label;  // where a block's address leads: the block, or the stub of the computed goto's edge to it
     WfEmitStub* stubs;
     uint32_t op_count;
+    uint32_t placed_at; // where the last label is
     uint32_t op_cap;
     uint32_t label_count;
     uint32_t label_cap;
@@ -486,6 +487,7 @@ static uint32_t wf_ke_new_label(WfEmit* e)
 static void wf_ke_place(WfEmit* e, uint32_t label)
 {
     e->out->label_op[label] = e->op_count;
+    e->placed_at = e->op_count;
 }
 
 __attribute__((noinline, cold))
@@ -1360,6 +1362,33 @@ static void wf_ke_prologue(WfEmit* e)
 static void wf_ke_copy(WfEmit* e, WfOptPhysMop m);
 static void wf_ke_memory_call(WfEmit* e, WfOptPhysMop m);
 
+// Lets the operation just emitted make VALUE, which a return takes, in rax at once, if it's one that can, and nothing jumps in behind it. VALUE's register
+// is free after that.
+static bool wf_ke_returns_it(WfEmit* e, uint8_t value)
+{
+    bool done = false;
+    if (e->op_count > e->placed_at && value != BUSTER_WF_EMIT_RAX)
+    {
+        WfOptPhysMop* const last = &e->ops[e->op_count - 1];
+        const bool whole = last->width == 4 || last->width == 8;
+        const bool mine = last->dst_reg == value;
+        const bool extends = last->op == WF_MOP2_ZEXT_RR || last->op == WF_MOP2_ZEXT_RM || last->op == WF_MOP2_SEXT_RR || last->op == WF_MOP2_SEXT_RM;
+        const bool plain = last->op == WF_MOP2_MOV_RR || last->op == WF_MOP2_MOV_RI32 || last->op == WF_MOP2_LEA_SIB || last->op == WF_MOP2_LOAD || last->op == WF_MOP2_RELOAD_LOAD;
+        const bool sum = (last->op == WF_MOP2_ADD_RR || last->op == WF_MOP2_ADD_RI) && last->src0_reg == value;
+        if (mine && whole && sum)
+        {
+            last->src1_reg = last->op == WF_MOP2_ADD_RR ? last->src1_reg : BUSTER_WF_EMIT_NONE;
+            last->disp = last->op == WF_MOP2_ADD_RR ? 0 : last->disp;
+            last->op = WF_MOP2_LEA_SIB;
+            last->flags = 0;
+            last->cc_scale = wf_b2_pack_cc_scale(0u, 0u, wf_b2_fits_i8(last->disp));
+        }
+        done = mine && ((whole && (sum || plain)) || extends);
+        last->dst_reg = done ? BUSTER_WF_EMIT_RAX : last->dst_reg;
+    }
+    return done;
+}
+
 static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
 {
     const uint8_t value = m.src0_reg;
@@ -1453,7 +1482,7 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
     {
         wf_ke_extend(e, BUSTER_WF_EMIT_RAX, value, m.width, (m.cc_scale & BUSTER_WF_B2_ARG_SIGNED) != 0u);
     }
-    else if (value != BUSTER_WF_EMIT_NONE)
+    else if (value != BUSTER_WF_EMIT_NONE && !(value < BUSTER_WF_B2_XMM_BASE && wf_ke_returns_it(e, value)))
     {
         wf_ke_move(e, value < BUSTER_WF_B2_XMM_BASE ? BUSTER_WF_EMIT_RAX : (uint8_t)BUSTER_WF_B2_XMM_BASE, value, m.width > 16u ? m.width : 8u);
     }
@@ -4007,23 +4036,27 @@ static bool wf_ke_leaves(const WfOptFunc* fn, const WfOptB2FuncOut* b2, const ui
     return leaves;
 }
 
-// The order of FN's blocks in the code (#6076). Each loop's blocks stand together, and it is turned so that the block that decides whether
-// there is another turn is the last one: a turn then takes one jump, backward, and the loop is left by falling out of it. Control enters by
-// a jump to its first block, which the header alone at the top would have saved, and makes one less in each turn.
+// The order of FN's blocks in the code (#6076). A loop is turned so that the block that decides whether there is another turn is the last one: a turn then
+// takes one jump, backward, and the loop is left by falling out of it. Control enters by a jump, which the test at the top would have saved. The blocks of a turned
+// loop stand together where its header was. All others stay in the order that K-LiveDCE found, which has the way out of a loop behind its header: a loop that
+// can't be turned is often a rare way back in code that runs once.
 static BUSTER_B2_OUTLINE const uint32_t* wf_ke_turned(WfOptIrArena* arena, const WfOptFunc* fn, const WfOptB2FuncOut* b2)
 {
     const uint32_t n = b2->rpo_count;
-    uint32_t* const order = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)n * 2 * sizeof(*order), 64);
+    uint32_t* const order = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)n * 4 * sizeof(*order), 64);
+    uint32_t turned = 0;
     if (order != NULL)
     {
         uint32_t* const spare = order + n;
+        uint32_t* const last_of = spare + n; // for the place of a turned loop's header in the order of B2, its last block's. 0 for the others
         memcpy(order, b2->rpo_order, (size_t)n * sizeof(*order));
+        memset(last_of, 0, (size_t)n * sizeof(*last_of));
         // Inner loops first, so that an outer one is turned around finished ones. The entry has no predecessors.
         for (uint32_t start = n - 1; start != 0 && start < n; start -= 1)
         {
             const uint32_t h = order[start];
             uint32_t latches = 0;
-            const uint32_t end = b2->loop_depth[h] != 0 ? wf_ke_loop_end(fn, b2, h, start, &latches) : start;
+            const uint32_t end = b2->loop_depth[h] != 0 && fn->blocks[h].pred_count > 1 ? wf_ke_loop_end(fn, b2, h, start, &latches) : start;
             if (end > start)
             {
                 const WfOptBlock* const last = &fn->blocks[order[end]];
@@ -4045,11 +4078,30 @@ static BUSTER_B2_OUTLINE const uint32_t* wf_ke_turned(WfOptIrArena* arena, const
                     memcpy(spare, order + start, (size_t)front * sizeof(*order));
                     memmove(order + start, order + at + 1, (size_t)(end - at) * sizeof(*order));
                     memcpy(order + end + 1 - front, spare, (size_t)front * sizeof(*order));
+                    last_of[start] = end;
+                    turned += 1;
                 }
             }
         }
+        uint32_t* const code = last_of + n;
+        uint32_t at = 0;
+        uint8_t* const done = (uint8_t*)spare;
+        memset(done, 0, turned != 0 ? n : 0);
+        for (uint32_t k = 0; k < n && turned != 0; k += 1)
+        {
+            const uint32_t place = b2->rpo_num[b2->layout[k]];
+            for (uint32_t i = place; i <= (last_of[place] != 0 ? last_of[place] : place) && done[place] == 0; i += 1)
+            {
+                code[at] = order[i];
+                at += 1;
+            }
+            for (uint32_t i = place; i <= last_of[place]; i += 1)
+            {
+                done[i] = 1;
+            }
+        }
     }
-    return order != NULL ? order : b2->layout;
+    return turned != 0 ? order + 3 * (size_t)n : b2->layout;
 }
 
 // Emits FN, which B2 allocated as B2 (without certificates or with them). OUT's buffers come from ARENA. HAS_THREAD_LOCALS

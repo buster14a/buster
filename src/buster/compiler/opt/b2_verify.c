@@ -1246,6 +1246,17 @@ static WfB2vSum wf_b2v_sum(const WfB2vCtx* c, uint32_t v, bool whole, uint32_t b
             todo_shift[top] = sh + (uint32_t)by;
             top += 1u;
         }
+        else if (ins->op == WF_IR_OP_MUL && wide && (wf_b2v_const_i32(c, ins->op1, &by) || wf_b2v_const_i32(c, ins->op0, &by)) && (by == 3 || by == 5 || by == 9) &&
+                 top + 2 <= BUSTER_WF_B2V_TERMS)
+        {
+            // Three, five or nine times a value is the value and two, four or eight times it.
+            const uint32_t of = ins->op1 < fn->inst_count && fn->insts[ins->op1].op == WF_IR_OP_ICONST ? ins->op0 : ins->op1;
+            todo[top] = of;
+            todo_shift[top] = sh + (by == 3 ? 1 : by == 5 ? 2 : 3);
+            todo[top + 1] = of;
+            todo_shift[top + 1] = sh;
+            top += 2;
+        }
         else if (ins->op == WF_IR_OP_SYMADDR && sh == 0u && s.symaddr == BUSTER_WF_IR_VAL_NONE)
         {
             s.symaddr = x;
@@ -1718,7 +1729,7 @@ static bool wf_b2v_arith_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const Wf
         }
         else
         {
-            ok = ins->op == WF_IR_OP_ADD && m->op == WF_MOP2_LEA_SIB && (w == 4u || w == 8u) && wf_b2v_is_lea(c, i, m, w);
+            ok = (ins->op == WF_IR_OP_ADD || ins->op == WF_IR_OP_MUL) && m->op == WF_MOP2_LEA_SIB && (w == 4u || w == 8u) && wf_b2v_is_lea(c, i, m, w);
         }
     }
     return ok;
