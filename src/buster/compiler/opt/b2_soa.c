@@ -10621,8 +10621,9 @@ static BUSTER_B2_AGG_WARM_PMOST void wf_b2_soa_fixup_result_moves_cold(const WfO
 //   - Moves into arguments and variables and an indirect callee read whichever of the two has it. The moves into variables are parallel, so
 //     they read what V was in front of all their writes.
 //   - What is alive behind the block and not in its register at the end is loaded in front of the terminator. A compare stays beside its branch.
+// No operation from NAMED_TO on names V, so a block with many values that die early isn't read to its end for each.
 // LIST gets the moves, unless it is NULL. What they cost is what wf_b2_soa_ra_over_calls works out for all values at once.
-static inline __attribute__((always_inline)) WfB2SoaCrossing wf_b2_soa_crossing(const WfOptMop* restrict vmops, const uint32_t* restrict psum, uint32_t first, uint32_t arrives, uint32_t to, uint32_t v, bool on,
+static inline __attribute__((always_inline)) WfB2SoaCrossing wf_b2_soa_crossing(const WfOptMop* restrict vmops, const uint32_t* restrict psum, uint32_t first, uint32_t arrives, uint32_t to, uint32_t named_to, uint32_t v, bool on,
                                                             uint32_t store_at, WfB2SoaMoves* list)
 {
     WfB2SoaCrossing c = { 0u, 0u, 0u };
@@ -10635,7 +10636,7 @@ static inline __attribute__((always_inline)) WfB2SoaCrossing wf_b2_soa_crossing(
     uint32_t before = 0u;                    // and how many moves LIST had then
     bool folds = false;
     bool changed = arrives < first && vmops[first - 1u].v_dst == v; // a home that takes the first call's result
-    for (uint32_t k = from; k < to && !changed; k += 2u)
+    for (uint32_t k = from; k < named_to && !changed; k += 2u)
     {
         const __mmask16 fields = (__mmask16)(to - k == 1u ? 0x003Cu : 0x3C3Cu);
         uint32_t hit = _mm512_mask_cmpeq_epi32_mask(fields, _mm512_maskz_loadu_epi32(fields, (const void*)(vmops + k)), v_want);
@@ -10906,6 +10907,8 @@ static inline __attribute__((always_inline)) bool wf_b2_soa_ra_cross(WfOptIrAren
             const uint32_t weight = (uint32_t)wf_b2_loop_weight(out->loop_depth[b]);
             const bool has_phis = ((over->before_phis[b >> 6] & (over->rows == NULL ? ~UINT64_C(0) : alone_in[b >> 6])) >> (b & 63u) & 1u) != 0u;
             const uint32_t taken_count = has_phis ? wf_b2_soa_phis_behind(sf, out, over, b, phis, taken) : 0u;
+            // The values without a bit come in the order in which the block makes them, but for an irreducible function's.
+            uint32_t made_from = m0;
             // A value has at most a store, a load in each stretch behind a call, and all of the operations read its slot.
             const uint32_t most = ((psum[m1] & 0xFFFFu) - base) + 1u + (m1 - first);
             for (uint32_t q = 0u; q <= stride && ok; q += 1u)
@@ -10927,8 +10930,11 @@ static inline __attribute__((always_inline)) bool wf_b2_soa_ra_cross(WfOptIrAren
                     // A home that is only written here isn't alive over a call: that happens behind the last one.
                     if (ok && !(made && mine >= sf->inst_count))
                     {
-                        const uint32_t arrives = made ? wf_b2_soa_made_behind(out->vmops, m0, m1, mine) : m0;
-                        const WfB2SoaCrossing c = wf_b2_soa_crossing(out->vmops, psum, first, arrives, m1, mine, stays, store_at, list);
+                        const uint32_t arrives = made ? wf_b2_soa_made_behind(out->vmops, made_from, m1, mine) : m0;
+                        made_from = made && q == stride && rs->is_reducible && arrives < m1 ? arrives : m0;
+                        // The operations that name a value are in front of its interval's end.
+                        const uint32_t named_to = rs->val_end[mine] >> 1 < m1 ? rs->val_end[mine] >> 1 : m1;
+                        const WfB2SoaCrossing c = wf_b2_soa_crossing(out->vmops, psum, first, arrives, m1, named_to, mine, stays, store_at, list);
                         if (prices != NULL)
                         {
                             prices[mine].stores += c.stores * weight;
