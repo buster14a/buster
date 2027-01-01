@@ -4262,6 +4262,23 @@ static void wf_interp_call(WfInterpState* stp, uint32_t esym, const WfInterpVal*
                 }
                 break;
             }
+            case WF_IR_OP_SMULH:
+            case WF_IR_OP_UMULH:
+            {
+                const WfInterpVal* const a = &vals[inst->op0];
+                const WfInterpVal* const b = &vals[inst->op1];
+                const __uint128_t product = op == WF_IR_OP_SMULH ? (__uint128_t)((__int128_t)(int64_t)a->v.u64 * (int64_t)b->v.u64)
+                                                                 : (__uint128_t)a->v.u64 * b->v.u64;
+                const bool undef = wf_interp_val_undef(&st, a) || wf_interp_val_undef(&st, b);
+                memset(dst, 0, sizeof(*dst));
+                dst->ty = ty;
+                dst->v.u64 = (uint64_t)(product >> 64);
+                if (undef)
+                {
+                    wf_interp_shadow_binop(dst, op, ty, a, b);
+                }
+                break;
+            }
             case WF_IR_OP_NEG:
             case WF_IR_OP_NOT:
             {

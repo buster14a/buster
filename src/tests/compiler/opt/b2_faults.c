@@ -103,6 +103,8 @@ enum B2FaultClass
     B2_FAULT_MATCH_SUB_SWAP,
     B2_FAULT_MATCH_OPERAND,
     B2_FAULT_MATCH_DISP,
+    B2_FAULT_MATCH_LEA_SCALE,
+    B2_FAULT_MATCH_LEA_DISP,
     B2_FAULT_MATCH_IMMEDIATE,
     B2_FAULT_MATCH_SYMBOL,
     B2_FAULT_MATCH_ARG_REG,
@@ -230,6 +232,8 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_MATCH_SUB_SWAP] = { "K-Match: SUB_RR operands swapped", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_OPERAND] = { "K-Match: an earlier operation's value as src0", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_DISP] = { "K-Match: load or store displacement off by 8", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_LEA_SCALE] = { "K-Match: a lea with another scale", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_LEA_DISP] = { "K-Match: a lea 1 further on", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_IMMEDIATE] = { "K-Match: immediate off by 1", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_SYMBOL] = { "K-Match: load or store of another symbol", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_ARG_REG] = { "K-Match: ARG_MOV to the wrong ABI register", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
@@ -1477,6 +1481,18 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
     {
         m->op = WF_MOP2_SUB_RR;
         b2_fault_try(f, B2_FAULT_MATCH_ADD_SUB, b, k, false);
+        *m = m0;
+    }
+    if (op == WF_MOP2_LEA_SIB && m0.v_src1 < ni && b2_fault_take(f, B2_FAULT_MATCH_LEA_SCALE))
+    {
+        m->cc_scale = wf_b2_pack_cc_scale(0, (uint8_t)(wf_b2_unpack_scale(m0.cc_scale) ^ 1), wf_b2_fits_i8(m0.disp));
+        b2_fault_try(f, B2_FAULT_MATCH_LEA_SCALE, b, k, false);
+        *m = m0;
+    }
+    if (op == WF_MOP2_LEA_SIB && b2_fault_take(f, B2_FAULT_MATCH_LEA_DISP))
+    {
+        m->disp += 1;
+        b2_fault_try(f, B2_FAULT_MATCH_LEA_DISP, b, k, false);
         *m = m0;
     }
     if ((op == WF_MOP2_SHLX || op == WF_MOP2_SHRX) && (m0.cc_scale & 0x3Fu) != 0u &&

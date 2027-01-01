@@ -2033,6 +2033,22 @@ static void wf_b2i_bmi_op(WfB2iMachine* m, const WfOptPhysMop* pm)
     wf_b2i_lose_flags(m);
 }
 
+// The upper half of rax's product with the other operand in rdx, and the lower half in rax.
+static void wf_b2i_product_op(WfB2iMachine* m, const WfOptPhysMop* pm)
+{
+    const WfB2iVal a = wf_b2i_reg(m, BUSTER_WF_B2_GPR_RAX, 8);
+    const WfB2iVal b = wf_b2i_reg(m, pm->src1_reg, 8);
+    const __uint128_t product = pm->op == WF_MOP2_IREM ? (__uint128_t)((__int128_t)(int64_t)(uint64_t)a.v * (int64_t)(uint64_t)b.v) : a.v * b.v;
+    const __uint128_t undef = a.undef != 0 || b.undef != 0 ? wf_b2i_mask(8) : 0;
+    if (pm->width != 8)
+    {
+        wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "the upper half of a product of a width other than 8 bytes");
+    }
+    wf_b2i_set(m, BUSTER_WF_B2_GPR_RAX, (WfB2iVal){ .v = product & wf_b2i_mask(8), .undef = undef });
+    wf_b2i_set(m, BUSTER_WF_B2_GPR_RDX, (WfB2iVal){ .v = product >> 64, .undef = undef });
+    wf_b2i_lose_flags(m);
+}
+
 // CDQ or CQO (or a cleared edx), then IDIV or DIV: the dividend in rax, the quotient there, the remainder in rdx. The
 // divisor is read after rdx is written.
 static void wf_b2i_div_op(WfB2iMachine* m, const WfOptPhysMop* pm)
@@ -3402,7 +3418,16 @@ static void wf_b2i_step(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
         case WF_MOP2_IDIV:
         case WF_MOP2_UDIV:
         case WF_MOP2_IREM:
-        case WF_MOP2_UREM: wf_b2i_div_op(m, pm); break;
+        case WF_MOP2_UREM:
+            if (pm->cc_scale == BUSTER_WF_B2_HIGH_PRODUCT)
+            {
+                wf_b2i_product_op(m, pm);
+            }
+            else
+            {
+                wf_b2i_div_op(m, pm);
+            }
+            break;
         case WF_MOP2_RMW_ADD:
         case WF_MOP2_RMW_SUB:
         case WF_MOP2_RMW_AND:

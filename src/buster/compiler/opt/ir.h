@@ -260,9 +260,11 @@ enum WfOptIrOpTrait
     BUSTER_WF_IR_OP(X86_NUL, "x86.nul", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_PURE | WF_IR_TR_B2_VROOT) \
     BUSTER_WF_IR_OP(AGG_GET, "agg.get", 1u, WF_IR_RT_LOAD, BUSTER_WF_IR_OT1(WF_IR_OT_AGG), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
     BUSTER_WF_IR_OP(AGG_MAKE, "agg.make", 1u, WF_IR_RT_AGG, BUSTER_WF_IR_OT1(WF_IR_OT_STORED_VALUE), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
-    BUSTER_WF_IR_OP(AGG_MAKE2, "agg.make2", 2u, WF_IR_RT_AGG, BUSTER_WF_IR_OT2(WF_IR_OT_STORED_VALUE, WF_IR_OT_STORED_VALUE), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE)
+    BUSTER_WF_IR_OP(AGG_MAKE2, "agg.make2", 2, WF_IR_RT_AGG, BUSTER_WF_IR_OT2(WF_IR_OT_STORED_VALUE, WF_IR_OT_STORED_VALUE), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE) \
+    BUSTER_WF_IR_OP(SMULH, "smulh", 2, WF_IR_RT_I64, BUSTER_WF_IR_OT2(WF_IR_OT_I64, WF_IR_OT_I64), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) /* the upper half of the product, signed */ \
+    BUSTER_WF_IR_OP(UMULH, "umulh", 2, WF_IR_RT_I64, BUSTER_WF_IR_OT2(WF_IR_OT_I64, WF_IR_OT_I64), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_PURE | WF_IR_TR_COMMUTATIVE | WF_IR_TR_PLAIN_TEXT) /* and unsigned */
 
-// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..97 (#5679, #6315).
+// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..99 (#5679, #6315, #7019).
 enum WfOptIrOp
 {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) WF_IR_OP_##name,
@@ -272,7 +274,7 @@ enum WfOptIrOp
 };
 _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_VEC_BIN == 86 &&
                    WF_IR_OP_VEC_TER == 88 && WF_IR_OP_VEC_SCATTER == 93 && WF_IR_OP_X86_NUL == 94 &&
-                   WF_IR_OP_AGG_GET == 95 && WF_IR_OP_AGG_MAKE == 96 && WF_IR_OP_AGG_MAKE2 == 97 && WF_IR_OP_COUNT == 98,
+                   WF_IR_OP_AGG_GET == 95 && WF_IR_OP_AGG_MAKE == 96 && WF_IR_OP_AGG_MAKE2 == 97 && WF_IR_OP_SMULH == 98 && WF_IR_OP_UMULH == 99 && WF_IR_OP_COUNT == 100,
                "the binary IR's opcode numbering is append-only; keep the prior row values (#5679)");
 
 // The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of

@@ -801,7 +801,8 @@ static bool b1_tested_joins(const WfOptModule* mod)
     return ok && seen == sizeof(want) / sizeof(want[0]);
 }
 
-// No remainder by one is left in main, not after its calls are inlined either, and the two by other numbers are.
+// No remainder by one is left in main, not after its calls are inlined either. The two by other numbers aren't 0: B1 writes each as the value less its quotient times
+// the number (#7019), so each number is the factor of a product, and no row is a remainder.
 static bool b1_remainder_one(const WfOptModule* mod)
 {
     uint32_t main_fi = 0u;
@@ -818,17 +819,45 @@ static bool b1_remainder_one(const WfOptModule* mod)
         {
             const WfOptInst* const in = &fn->insts[i];
             const bool rem = in->op == WF_IR_OP_SREM || in->op == WF_IR_OP_UREM;
-            const uint64_t by = rem && in->op1 < fn->inst_count && fn->insts[in->op1].op == WF_IR_OP_ICONST ? fn->aux[in->op1].imm_u64 : 0u;
-            others += (uint32_t)(by == 257u || by == UINT64_C(4294967297));
-            if (by == 1u)
+            const uint64_t by = (rem || in->op == WF_IR_OP_MUL) && in->op1 < fn->inst_count && fn->insts[in->op1].op == WF_IR_OP_ICONST ? fn->aux[in->op1].imm_u64 : 0u;
+            others += !rem && (by == 257 || by == UINT64_C(4294967297)) ? 1 : 0;
+            if (rem && by != 0)
             {
-                fprintf(stderr, "FAIL [op_families/remainder_one]: row %u is a remainder by one (%s)\n", i, in->op == WF_IR_OP_SREM ? "signed" : "unsigned");
+                fprintf(stderr, "FAIL [op_families/remainder_one]: row %u is a remainder by %llu (%s)\n", i, (unsigned long long)by, in->op == WF_IR_OP_SREM ? "signed" : "unsigned");
                 ok = false;
             }
         }
         if (others != 2u)
         {
-            fprintf(stderr, "FAIL [op_families/remainder_one]: %u remainders by 257 and 2^32 + 1, expected 2\n", others);
+            fprintf(stderr, "FAIL [op_families/remainder_one]: %u products with 257 and 2^32 + 1, expected 2\n", others);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// Each of the three functions of byte_swaps that swap has one bswap, and no other has one.
+static bool b1_byte_swaps(const WfOptModule* mod)
+{
+    static const char* const names[] = { "swap", "masked", "wide" };
+    bool ok = true;
+    for (uint32_t f = 0; f < mod->func_count; f += 1)
+    {
+        const WfOptFunc* const fn = &mod->funcs[f];
+        const char* const name = mod->str_pool + mod->syms[fn->sym_id].name_off;
+        uint32_t want = 0;
+        uint32_t found = 0;
+        for (uint32_t k = 0; k < sizeof(names) / sizeof(names[0]); k += 1)
+        {
+            want += strcmp(name, names[k]) == 0 ? 1 : 0;
+        }
+        for (uint32_t i = 0; i < fn->inst_count; i += 1)
+        {
+            found += fn->insts[i].op == WF_IR_OP_X86_UN && wf_ir_aux_lo(fn->aux[i].imm_u64) == WF_X86_BSWAP ? 1 : 0;
+        }
+        if (found != want)
+        {
+            fprintf(stderr, "FAIL [op_families/byte_swaps]: %s has %u bswap, expected %u\n", name, found, want);
             ok = false;
         }
     }
@@ -1038,6 +1067,44 @@ static bool b1_run_op_families(bool dump_ir)
             "    failed |= (low % 257 != -128) << 2;\n"
             "    failed |= (trim(high, 1) != 18446744073709551615ull) << 3;\n"
             "    failed |= (trim(high - 1, 4294967297ull) != 18446744069414584318ull) << 4;\n"
+            "    return failed;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // #7032. Three byte swaps that are written out, which b1_byte_swaps looks for, and what isn't one: two bytes in one place, whose numbers together are the
+            // right one's, and a part that shifts have emptied long ago, in both directions. The sanitizers watch the match there.
+            "byte_swaps",
+            "typedef unsigned U;\n"
+            "typedef unsigned long L;\n"
+            "__attribute__((noinline)) U swap(U x) { return (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 24); }\n"
+            "__attribute__((noinline)) U masked(U x) { return ((x & 0xff) << 24) | ((x & 0xff00) << 8) | ((x >> 8) & 0xff00) | (x >> 24); }\n"
+            "__attribute__((noinline)) L wide(L x)\n"
+            "{\n"
+            "    return (x >> 56) | ((x >> 40) & 0xff00) | ((x >> 24) & 0xff0000) | ((x >> 8) & 0xff000000) | ((x << 8) & 0xff00000000) |\n"
+            "           ((x << 24) & 0xff0000000000) | ((x << 40) & 0xff000000000000) | (x << 56);\n"
+            "}\n"
+            "__attribute__((noinline)) U apart(U x) { return (x >> 24) | ((x << 8) & 0xffff00) | (x << 24) | (x & 0xff00); }\n"
+            "__attribute__((noinline)) L apart_wide(L x)\n"
+            "{\n"
+            "    return ((x >> 56) | ((x >> 40) & 0xff00) | ((x >> 24) & 0xff0000) | ((x >> 8) & 0xff000000) | ((x << 40) & 0xff0000000000)) |\n"
+            "           (((x << 8) & 0xff00000000) | ((x << 32) & 0xff0000000000) | ((x << 40) & 0xff000000000000) | (x << 56));\n"
+            "}\n"
+            "__attribute__((noinline)) L down(L x, L y) { return (x | y) | (x >> 56 >> 56 >> 56 >> 56 >> 56 >> 56); }\n"
+            "__attribute__((noinline)) L up(L x, L y) { return (x | y) | (x << 56 << 56 << 56 << 56 << 56 << 56); }\n"
+            "__attribute__((noinline)) U down_half(U x, U y) { return (x | y) | (x >> 24 >> 24 >> 24 >> 24 >> 24 >> 24 >> 24 >> 24 >> 24 >> 24 >> 24 >> 24); }\n"
+            "__attribute__((noinline)) U up_half(U x, U y) { return (x << 24 << 24 << 24 << 24 << 24 << 24 << 24 << 24 << 24 << 24 << 24 << 24) | (x | y); }\n"
+            "int main(void)\n"
+            "{\n"
+            "    int failed = swap(0x12345678) != 0x78563412;\n"
+            "    failed |= (masked(0x12345678) != 0x78563412) << 1;\n"
+            "    failed |= (wide(0x0123456789abcdef) != 0xefcdab8967452301) << 2;\n"
+            "    failed |= (apart(1) != 0x01000100) << 3;\n"
+            "    failed |= (apart_wide(1) != 0x0100010000000000) << 4;\n"
+            "    failed |= (down(0x8000000000000001, 2) != 0x8000000000000003) << 5;\n"
+            "    failed |= (up(0x8000000000000001, 2) != 0x8000000000000003) << 6;\n"
+            "    failed |= (down_half(0x80000001, 2) != 0x80000003 || up_half(0x80000001, 2) != 0x80000003) << 7;\n"
             "    return failed;\n"
             "}\n",
             0,
@@ -2249,6 +2316,11 @@ static bool b1_run_op_families(bool dump_ir)
                 continue;
             }
             if (strcmp(tc->name, "remainder_one") == 0 && !b1_remainder_one(&mod))
+            {
+                ok = false;
+                continue;
+            }
+            if (strcmp(tc->name, "byte_swaps") == 0 && !b1_byte_swaps(&mod))
             {
                 ok = false;
                 continue;

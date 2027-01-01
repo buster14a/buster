@@ -48,10 +48,14 @@ sqlite/sqlite3	opt	jsonUnescapeOneChar	differs	the loop adds nSkip to an unsigne
 sqlite/sqlite3	opt	sqlite3ExprAffinity	differs	the loop follows the selected expression instead of calling itself
 sqlite/sqlite3	opt	sqlite3ExprImpliesExpr	differs	the IIF case loops on its first argument, so the next OR call can have a different third argument
 sqlite/sqlite3	opt	exprImpliesNotNull	differs	the loop follows pLeft after any required test of pRight
-sqlite/sqlite3	opt	findConstInWhere	order	after the right call the loop reads pLeft and can reach exprNodeIsConstant there, where clang calls findConstInWhere on pLeft
-sqlite/sqlite3	opt	sqlite3WhereSplit	differs	the left call stays and the right subtree becomes the next iteration, changing the next left call's argument
+sqlite/sqlite3	opt	findConstInWhere	differs	after the right call the loop reads pLeft and can reach exprNodeIsConstant there, where clang calls findConstInWhere on pLeft
+sqlite/sqlite3	opt	sqlite3WhereSplit	order	the left call stays and the right subtree becomes the next iteration, changing the next left call's argument
+sqlite/sqlite3	opt	sqlite3EndTable	order	pCol->zCnName is an argument beside the call sqlite3ColumnType(pCol, ""), which reads it too, and C leaves open which comes first; the budget ends before the proof
+ctest/00168	opt	factorial	differs	the call of itself at its end is a loop in ours, which multiplies as it goes
+ctest/00176	opt	quicksort	differs	the call of itself at its end, for the upper part, is a loop in ours
 ctest/00181	opt	Hanoi	differs	after Move the loop continues with n-1 and exchanges source and spare, so the next call is one level deeper
 lua/ldebug	opt	basicgetobjname	differs	OP_MOVE loops on register b and calls luaF_getlocalname there instead of calling basicgetobjname
+lua/lparser	opt	undefgoto	order	eqstr(gt->name, luaS_newliteral(...)): C lets gt->name be read after the call, and then that read serves getstr(gt->name) as well, with no call between
 lua/lcode	cc	luaK_exp2const	differs	reads (void)fs->ls->L, whose value isn't used
 lua/lcode	cc	stringK	differs	reads (void)fs->ls->L, whose value isn't used
 musl/aio	both	io_thread_func	order	undefined: ret has no value where op is none of the switch's cases
@@ -76,6 +80,8 @@ values/always_inline	cc	ai_borrowed	order	vsame(v) + ai_change(&v): v is read be
 values/always_inline_needed	cc	fact	differs	clang writes out one more level of a recursion
 values/always_inline_needed	cc	odd	differs	clang writes out one more level of a recursion
 values/always_inline_needed	cc	ai_borrowed	order	vsame(v) + ai_change(&v): v is read before or after the call
+values/always_inline	opt	fact	differs	the call of itself at its end is a loop in ours, which multiplies as it goes
+values/always_inline_needed	opt	fact	differs	the call of itself at its end is a loop in ours, which multiplies as it goes
 values/asm_atomics	opt	plain_ctz	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open

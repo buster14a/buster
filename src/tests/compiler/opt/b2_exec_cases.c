@@ -237,6 +237,22 @@ static void b2x_gen_arith(B2xGen* g)
             }
             b2x_def(g, B2X_MEMORY, "$a_$b_mr", "ptr, $b", "$b", "  %3:$b = load %0 align 1 alias 0\n  %4:$b = $a %3, %1\n  ret %4\n", BUSTER_B2X_ARGS(ops[o], ty));
         }
+        // The upper half of a product (#7019), from either side, with an operand that lives on and a constant.
+        static const char* const highs[2] = { "smulh", "umulh" };
+        for (uint32_t o = 0; o < 2 && t == 3; o += 1)
+        {
+            b2x_def(g, B2X_ANY, "$a", "i64, i64", "i64", "  %2:i64 = $a %0, %1\n  ret %2\n", BUSTER_B2X_ARGS(highs[o]));
+            b2x_def(g, B2X_ANY, "$a_right", "i64, i64", "i64", "  %2:i64 = $a %1, %0\n  ret %2\n", BUSTER_B2X_ARGS(highs[o]));
+            b2x_def(g, B2X_ANY, "$a_same", "i64, i64", "i64", "  %2:i64 = $a %0, %0\n  %3:i64 = xor %2, %1\n  ret %3\n", BUSTER_B2X_ARGS(highs[o]));
+            b2x_def(g, B2X_ANY, "$a_live", "i64, i64", "i64", "  %2:i64 = $a %0, %1\n  %3:i64 = sub %2, %0\n  %4:i64 = xor %3, %1\n  ret %4\n", BUSTER_B2X_ARGS(highs[o]));
+            // Two of them with three values that live on.
+            b2x_def(g, B2X_ANY, "$a_crowd", "i64, i64, i64", "i64", "  %3:i64 = $a %2, %1\n  %4:i64 = $a %0, %2\n  %5:i64 = sub %3, %4\n  %6:i64 = add %5, %2\n  %7:i64 = xor %6, %0\n  ret %7\n",
+                    BUSTER_B2X_ARGS(highs[o]));
+            for (uint32_t c = 0; c < BUSTER_B2X_COUNT(big); c += 1)
+            {
+                b2x_def(g, B2X_ANY, "$a_imm_$b", "i64", "i64", "  %1:i64 = iconst $b\n  %2:i64 = $a %1, %0\n  ret %2\n", BUSTER_B2X_ARGS(highs[o], big[c]));
+            }
+        }
         // LEA: an addition whose operands live on, and one with a shifted operand.
         b2x_def(g, B2X_ANY, "lea_$a_imm", "$a", "$a", "  %1:$a = iconst 100\n  %2:$a = add %0, %1\n  %3:$a = mul %2, %0\n  ret %3\n", BUSTER_B2X_ARGS(ty));
         b2x_def(g, B2X_ANY, "lea_$a_two", "$a, $a", "$a", "  %2:$a = add %0, %1\n  %3:$a = mul %2, %0\n  %4:$a = sub %3, %1\n  ret %4\n", BUSTER_B2X_ARGS(ty));
@@ -1613,7 +1629,7 @@ static void b2x_keep(B2xPool* p, uint32_t id)
 // One random row or a few, from the pools and into them.
 static void b2x_random_row(B2xGen* g, B2xPool* words, B2xPool* halves, B2xPool* reals, B2xPool* shorts, uint32_t* next)
 {
-    static const char* const ops[6] = { "add", "sub", "mul", "and", "or", "xor" };
+    static const char* const ops[8] = { "add", "sub", "mul", "and", "or", "xor", "smulh", "umulh" };
     static const char* const shifts[3] = { "shl", "lshr", "ashr" };
     static const char* const fops[4] = { "fadd", "fsub", "fmul", "fdiv" };
     static const char* const divs[4] = { "sdiv", "udiv", "srem", "urem" };
@@ -1631,7 +1647,7 @@ static void b2x_random_row(B2xGen* g, B2xPool* words, B2xPool* halves, B2xPool* 
         case 1:
         case 2:
         case 3:
-            b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", id, ops[b2x_pick(g, 6u)], a, b);
+            b2x_put(g, "  %%%u:i64 = %s %%%u, %%%u\n", id, ops[b2x_pick(g, 8)], a, b);
             b2x_keep(words, id);
             break;
         case 4:

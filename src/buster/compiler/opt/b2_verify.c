@@ -882,6 +882,8 @@ static const WfB2vForm wf_b2v_direct[WF_IR_OP_COUNT] = {
     [WF_IR_OP_UDIV] = { WF_MOP2_UDIV, 2u, 0u, 0u },
     [WF_IR_OP_SREM] = { WF_MOP2_IREM, 2u, 0u, 0u },
     [WF_IR_OP_UREM] = { WF_MOP2_UREM, 2u, 0u, 0u },
+    [WF_IR_OP_SMULH] = { WF_MOP2_IREM, 2, 0, 0 },
+    [WF_IR_OP_UMULH] = { WF_MOP2_UREM, 2, 0, 0 },
     [WF_IR_OP_SHL] = { WF_MOP2_SHLX, 2u, 0u, 0u },
     [WF_IR_OP_LSHR] = { WF_MOP2_SHRX, 2u, 0u, 0u },
     [WF_IR_OP_ASHR] = { WF_MOP2_SARX, 2u, 0u, 0u },
@@ -1238,11 +1240,29 @@ static WfB2vSum wf_b2v_sum(const WfB2vCtx* c, uint32_t v, bool whole, uint32_t b
             todo_shift[top + 1u] = sh;
             top += 2u;
         }
+        else if (ins->op == WF_IR_OP_SUB && wide && wf_b2v_const_i32(c, ins->op1, &by))
+        {
+            s.constant -= (uint64_t)(int64_t)by << sh;
+            todo[top] = ins->op0;
+            todo_shift[top] = sh;
+            top += 1;
+        }
         else if (ins->op == WF_IR_OP_SHL && wide && wf_b2v_const_i32(c, ins->op1, &by) && by >= 0 && sh + (uint32_t)by <= 3u)
         {
             todo[top] = ins->op0;
             todo_shift[top] = sh + (uint32_t)by;
             top += 1u;
+        }
+        else if (ins->op == WF_IR_OP_MUL && wide && (wf_b2v_const_i32(c, ins->op1, &by) || wf_b2v_const_i32(c, ins->op0, &by)) && (by == 3 || by == 5 || by == 9) &&
+                 top + 2 <= BUSTER_WF_B2V_TERMS)
+        {
+            // Three, five or nine times a value is the value and two, four or eight times it.
+            const uint32_t of = ins->op1 < fn->inst_count && fn->insts[ins->op1].op == WF_IR_OP_ICONST ? ins->op0 : ins->op1;
+            todo[top] = of;
+            todo_shift[top] = sh + (by == 3 ? 1 : by == 5 ? 2 : 3);
+            todo[top + 1] = of;
+            todo_shift[top + 1] = sh;
+            top += 2;
         }
         else if (ins->op == WF_IR_OP_SYMADDR && sh == 0u && s.symaddr == BUSTER_WF_IR_VAL_NONE)
         {
@@ -1716,7 +1736,7 @@ static bool wf_b2v_arith_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const Wf
         }
         else
         {
-            ok = ins->op == WF_IR_OP_ADD && m->op == WF_MOP2_LEA_SIB && (w == 4u || w == 8u) && wf_b2v_is_lea(c, i, m, w);
+            ok = (ins->op == WF_IR_OP_ADD || ins->op == WF_IR_OP_SUB || ins->op == WF_IR_OP_MUL) && m->op == WF_MOP2_LEA_SIB && (w == 4u || w == 8u) && wf_b2v_is_lea(c, i, m, w);
         }
     }
     return ok;
@@ -2851,7 +2871,9 @@ static bool wf_b2v_direct_row(const WfB2vCtx* c, uint32_t i, const WfOptMop* m)
     const uint8_t from = f.operands > 0u ? wf_b2v_val_ty(c, ins->op0) : (uint8_t)WF_IR_TY_VOID;
     const uint32_t vec = ins->op >= WF_IR_OP_VEC_UN && ins->op <= WF_IR_OP_VEC_TER ? wf_ir_vec_what(want.aux) : (uint32_t)WF_VEC_COUNT;
     const bool by_mask = ins->op == WF_IR_OP_VEC_BIN && wf_ir_type_is_mask(wf_b2v_val_ty(c, ins->op1)); // mask logic, compress and expand
-    want.cc_scale = f.takes_from != 0u || by_mask || vec == WF_VEC_JOIN ? wf_b2_type_width(from) : 0u;
+    want.cc_scale = f.takes_from != 0 || by_mask || vec == WF_VEC_JOIN            ? wf_b2_type_width(from)
+                    : ins->op == WF_IR_OP_SMULH || ins->op == WF_IR_OP_UMULH ? BUSTER_WF_B2_HIGH_PRODUCT
+                                                                                 : 0;
     // A result that is written over an operand: vfmadd213 over a, or b in its place, 231 over c; vpermt2 over the first table, vpermi2 over the index.
     const uint32_t first = wf_ir_vec_imm(m->aux);
     const bool fused = vec >= WF_VEC_MADDF32 && vec <= WF_VEC_NMSUBF64;

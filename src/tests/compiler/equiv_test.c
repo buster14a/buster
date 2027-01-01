@@ -543,7 +543,35 @@ static const char eq_pair_head[] = "typedef unsigned long ul; struct S { char a;
                                    "#define EQ_OWN(n) static int n; n += x;\n";
 
 static const EqPair eq_pairs[] = {
+    // A quotient by a constant as a product: with the right factor and shift, one too small, one too far, without what a negative number needs, and for more
+    // numbers than the factor is good for.
+    { "product", '=', "unsigned product(unsigned x) { return x / 10; }", "unsigned product(unsigned x) { return (unsigned)((ul)x * 0xcccccccdul >> 35); }" },
+    { "product_factor", '!', "unsigned product_factor(unsigned x) { return x / 10; }", "unsigned product_factor(unsigned x) { return (unsigned)((ul)x * 0xccccccccul >> 35); }" },
+    { "product_shift", '!', "unsigned product_shift(unsigned x) { return x / 10; }", "unsigned product_shift(unsigned x) { return (unsigned)((ul)x * 0xcccccccdul >> 36); }" },
+    { "product_near", '?', "unsigned product_near(unsigned x) { return x / 7; }", "unsigned product_near(unsigned x) { return (unsigned)((ul)x * 0x92492493ul >> 34); }" },
+    { "product_signed", '=', "int product_signed(int x) { return x / 7; }", "int product_signed(int x) { return (int)(((long)x * 0x92492493l >> 34) + (long)((unsigned)x >> 31)); }" },
+    { "product_down", '!', "int product_down(int x) { return x / 7; }", "int product_down(int x) { return (int)((long)x * 0x92492493l >> 34); }" },
+    { "product_wide", '=', "ul product_wide(ul x) { return x / 10; }", "ul product_wide(ul x) { return (ul)((unsigned __int128)x * 0xcccccccccccccccdul >> 64) >> 3; }" },
+    { "product_wide_near", '?', "ul product_wide_near(ul x) { return x / 10; }", "ul product_wide_near(ul x) { return (ul)((unsigned __int128)x * 0xccccccccccccccccul >> 64) >> 3; }" },
+    { "product_carry", '=', "ul product_carry(ul x) { return x / 7; }", "ul product_carry(ul x) { return (((x - (ul)((unsigned __int128)x * 0x2492492492492493ul >> 64)) >> 1) + (ul)((unsigned __int128)x * 0x2492492492492493ul >> 64)) >> 2; }" },
+    { "product_no_carry", '!', "ul product_no_carry(ul x) { return x / 7; }", "ul product_no_carry(ul x) { return (ul)((unsigned __int128)x * 0x2492492492492493ul >> 64) >> 2; }" },
+    { "product_three", '=', "long product_three(long x) { return x / 3; }", "long product_three(long x) { return (long)((__int128)x * 0x5555555555555556l >> 64) + (long)((ul)x >> 63); }" },
+    { "product_minus", '=', "long product_minus(long x) { return x / -3; }", "long product_minus(long x) { return -((long)((__int128)x * 0x5555555555555556l >> 64) + (long)((ul)x >> 63)); }" },
+    // 4 times this number less 2^66 is 1 (#7223), but it is more than a signed number can be, and as one it is negative.
+    { "product_large", '!', "long product_large(long x) { return x / -3689348814741910323l; }",
+      BUSTER_EQ_ASM("product_large", "movl $5, %eax\\n imulq %rdi\\n sarq $2, %rdx\\n shrq $63, %rdi\\n leaq (%rdx,%rdi), %rax\\n retq") },
+    { "product_byte", '=', "unsigned product_byte(unsigned x) { return (x & 255) / 10u; }", "unsigned product_byte(unsigned x) { return (unsigned)((ul)(x & 255) * 205ul >> 11); }" },
+    { "product_short", '!', "unsigned product_short(unsigned x) { return (x & 65535) / 10u; }", "unsigned product_short(unsigned x) { return (unsigned)((ul)(x & 65535) * 205ul >> 11); }" },
+    { "product_rest", '=', "unsigned product_rest(unsigned x) { return x % 1000; }", "unsigned product_rest(unsigned x) { return x - (unsigned)((ul)x * 0x10624dd3ul >> 38) * 1000; }" },
+    { "product_rest_bad", '!', "unsigned product_rest_bad(unsigned x) { return x % 1000; }", "unsigned product_rest_bad(unsigned x) { return x - (unsigned)((ul)x * 0x10624dd3ul >> 38) * 1001; }" },
+    { "product_even", '=', "ul product_even(ul x) { return x / 28; }", "ul product_even(ul x) { return (ul)((unsigned __int128)(x >> 2) * 0x4924924924924925ul >> 64) >> 1; }" },
+    { "product_twice", '!', "ul product_twice(ul x) { return x / 28; }", "ul product_twice(ul x) { return (ul)((unsigned __int128)(x >> 2) * 0x4924924924924925ul >> 64); }" },
     { "code_missing", '!', "int code_missing(int x) { return x; }", BUSTER_EQ_ASM("code_missing", "") },
+    // A conditional move between two places of one array is the branch that clang's code has, and leaves the array in the frame (#7020).
+    { "place_moved", '=', "int place_moved(int c) { int a[2]; int* p = c >= 0 ? a + 1 : a; return (int)((char*)p - (char*)a); }",
+      BUSTER_EQ_ASM("place_moved", "leaq -16(%rsp), %rax\\n leaq -12(%rsp), %rcx\\n testl %edi, %edi\\n cmovnsq %rcx, %rax\\n leaq -16(%rsp), %rdx\\n subq %rdx, %rax\\n retq") },
+    { "place_moved_back", '!', "int place_moved_back(int c) { int a[2]; int* p = c >= 0 ? a + 1 : a; return (int)((char*)p - (char*)a); }",
+      BUSTER_EQ_ASM("place_moved_back", "leaq -16(%rsp), %rax\\n leaq -12(%rsp), %rcx\\n testl %edi, %edi\\n cmovsq %rcx, %rax\\n leaq -16(%rsp), %rdx\\n subq %rdx, %rax\\n retq") },
     // Memory: which stores and loads may change places, and which bytes are touched.
     { "stores", '=', "void stores(int* p) { p[0] = 1; p[1] = 2; }", "void stores(int* p) { p[1] = 2; p[0] = 1; }" },
     { "stores_alias", '!', "void stores_alias(int* p, int* q) { *p = 1; *q = 2; }", "void stores_alias(int* p, int* q) { *q = 2; *p = 1; }" },
