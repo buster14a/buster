@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -37,6 +38,7 @@ typedef struct PolicyPlan PolicyPlan;
 struct PolicyPlan
 {
     char version_hash[80];
+    char modes_hash[80];
     char queue_state[32];
     uint64_t queue_count;
     uint32_t guaranteed;
@@ -60,6 +62,7 @@ struct PlanCase
     const char* binary;
     const char* modes;
     const char* known;
+    const char* version_root;
     const char* queue_count;
     const char* seed;
     const char* revision;
@@ -84,6 +87,10 @@ struct CohortExpected
     uint64_t unjudged;
     double median_lag;
     double median_cpu;
+    double within_1h;
+    double within_6h;
+    double within_24h;
+    double within_72h;
 };
 
 static bool expect(bool condition, const char* name)
@@ -329,6 +336,27 @@ static bool run_command(char* const argv[], char* output, size_t cap, size_t* ou
     return ok;
 }
 
+static bool mkdir_p(const char* path)
+{
+    char copy[POLICY_MAX_PATH];
+    const int n = snprintf(copy, sizeof(copy), "%s", path);
+    bool ok = n > 0 && (size_t)n < sizeof(copy);
+    for (char* p = ok ? copy + 1 : NULL; ok && p != NULL && *p != '\0'; p += 1)
+    {
+        if (*p == '/')
+        {
+            *p = '\0';
+            ok = mkdir(copy, 0755) == 0 || errno == EEXIST;
+            *p = '/';
+        }
+    }
+    if (ok)
+    {
+        ok = mkdir(copy, 0755) == 0 || errno == EEXIST;
+    }
+    return ok;
+}
+
 static void remove_tree(const char* directory)
 {
     DIR* const dir = opendir(directory);
@@ -342,7 +370,15 @@ static void remove_tree(const char* directory)
                 char path[POLICY_MAX_PATH];
                 if (join_path(path, sizeof(path), directory, entry->d_name))
                 {
-                    (void)unlink(path);
+                    struct stat st;
+                    if (lstat(path, &st) == 0 && S_ISDIR(st.st_mode))
+                    {
+                        remove_tree(path);
+                    }
+                    else
+                    {
+                        (void)unlink(path);
+                    }
                 }
             }
             entry = readdir(dir);
@@ -426,6 +462,11 @@ static bool parse_plan_tsv(const char* text, PolicyPlan* plan)
             {
                 const int written = snprintf(plan->version_hash, sizeof(plan->version_hash), "%s", line + 13);
                 ok = written > 0 && (size_t)written < sizeof(plan->version_hash);
+            }
+            else if (strncmp(line, "modes_hash\t", 11) == 0)
+            {
+                const int written = snprintf(plan->modes_hash, sizeof(plan->modes_hash), "%s", line + 11);
+                ok = written > 0 && (size_t)written < sizeof(plan->modes_hash);
             }
             else if (strncmp(line, "queue_state\t", 12) == 0)
             {
@@ -625,6 +666,7 @@ static bool run_plan(const PlanCase* spec, int* status)
     arg_push_option(&args, "--queue-count", spec->queue_count);
     arg_push_option(&args, "--modes", spec->modes);
     arg_push_option(&args, "--known", spec->known);
+    arg_push_option(&args, "--version-root", spec->version_root);
     arg_push_option(&args, "--seed", spec->seed);
     arg_push_option(&args, "--revision", spec->revision);
     arg_push_option(&args, "--run-id", spec->run_id);
@@ -705,9 +747,18 @@ static bool test_known_policy(const char* binary, const char* modes, const char*
         ok = expect_known_status(binary, modes, path, "wf_gen\tcrash\t*\t*foo*\tknown_gap\t#1\tnote\n", false, "known_gap on crash is rejected") && ok;
         ok = expect_known_status(binary, modes, path, "wf_gen\tmalformed\t*\t*foo*\tknown_gap\t#1\tnote\n", false, "known_gap on malformed is rejected") && ok;
         ok = expect_known_status(binary, modes, path, "wf_gen\ttimeout\t*\t*foo*\tknown_gap\t#1\tnote\n", false, "known_gap on timeout is rejected") && ok;
+        ok = expect_known_status(binary, modes, path, "wf_gen\tbad-outcome\t*\t*foo*\tknown_gap\t#1\tnote\n", false, "known_gap on bad-outcome is rejected") && ok;
         ok = expect_known_status(binary, modes, path, "wf_gen\twrong\t*\t*foo*\tknown_fallback\t#1\tnote\n", false, "known_fallback on wrong is rejected") && ok;
+        ok = expect_known_status(binary, modes, path, "wf_tokfuzz\tsplit\t*\t*foo*\toracle_split\t-\tnote\n", false, "oracle_split on split is rejected") && ok;
+        ok = expect_known_status(binary, modes, path, "wf_tokfuzz\tsplit\t*\t*foo*\tknown_defect\t#9999\tnote\n", true, "known_defect on split with #NNNN and literal pattern is accepted") && ok;
         ok = expect_known_status(binary, modes, path, "wf_gen\twrong\t*\t*foo*\tknown_defect\t-\tnote\n", false, "known_defect without #NNNN is rejected") && ok;
+        ok = expect_known_status(binary, modes, path, "wf_gen\trefused\t*\t*foo*\tknown_defect\t-\tnote\n", false, "known_defect without #NNNN on refused is rejected") && ok;
         ok = expect_known_status(binary, modes, path, "wf_gen\twrong\t*\t*\tknown_defect\t#9999\tnote\n", false, "known_defect with wildcard message is rejected") && ok;
+        ok = expect_known_status(binary, modes, path, "wf_gen\twrong\t*\t**\tknown_defect\t#9999\tnote\n", false, "known_defect with ** wildcard message is rejected") && ok;
+        ok = expect_known_status(binary, modes, path, "wf_gen\twrong\t*\t?*\tknown_defect\t#9999\tnote\n", false, "known_defect with ?* wildcard message is rejected") && ok;
+        ok = expect_known_status(binary, modes, path, "wf_gen\trefused\t*\t*\tknown_defect\t#9999\tnote\n", false, "known_defect with wildcard message on refused is rejected") && ok;
+        ok = expect_known_status(binary, modes, path, "bogus_tool\trefused\t*\t*foo*\tknown_gap\t#1\tnote\n", false, "unknown TOOL is rejected") && ok;
+        ok = expect_known_status(binary, modes, path, "wf_gen\tbogus_kind\t*\t*foo*\tknown_gap\t#1\tnote\n", false, "unknown KIND is rejected") && ok;
         ok = expect_known_status(binary, modes, path, "wf_gen\twrong\t*\t*bytes from*\tknown_defect\t#9999\tnote\n", true, "known_defect with issue ref and specific message is accepted") && ok;
         ok = expect_known_status(binary, modes, path, "wf_gen\twrong\t*\t*bytes from*\tknown_defect\t#9999\tnote\r\n", false, "CRLF line endings are rejected") && ok;
         ok = expect_known_status(binary, modes, path, "wf_gen\twrong\t*\t*bytes from*\tknown_defect\t#9999\n", false, "six-column known row is rejected") && ok;
@@ -914,14 +965,18 @@ static bool test_plan_version_hash(const char* binary, const char* modes, const 
     bool ok = true;
     char modes_copy[POLICY_MAX_PATH];
     char known_copy[POLICY_MAX_PATH];
+    char vroot_dir[POLICY_MAX_PATH];
     char tsv_base[POLICY_MAX_PATH];
     char tsv_modes[POLICY_MAX_PATH];
     char tsv_known[POLICY_MAX_PATH];
+    char tsv_src[POLICY_MAX_PATH];
     bool joined = join_path(modes_copy, sizeof(modes_copy), directory, "hash-modes-copy.tsv");
     joined = join_path(known_copy, sizeof(known_copy), directory, "hash-known-copy.tsv") && joined;
+    joined = join_path(vroot_dir, sizeof(vroot_dir), directory, "hash-vroot") && joined;
     joined = join_path(tsv_base, sizeof(tsv_base), directory, "hash-base-out.tsv") && joined;
     joined = join_path(tsv_modes, sizeof(tsv_modes), directory, "hash-modes-out.tsv") && joined;
     joined = join_path(tsv_known, sizeof(tsv_known), directory, "hash-known-out.tsv") && joined;
+    joined = join_path(tsv_src, sizeof(tsv_src), directory, "hash-src-out.tsv") && joined;
     ok = expect(joined, "version hash scratch paths") && ok;
     if (joined)
     {
@@ -933,14 +988,15 @@ static bool test_plan_version_hash(const char* binary, const char* modes, const 
         PolicyPlan base_plan = { 0 };
         const bool loaded_base = ran && status == 0 && load_plan(tsv_base, &base_plan);
         ok = expect(loaded_base, "baseline plan for version hash succeeds") && ok;
-        ok = expect(loaded_base && is_sha256_hex(base_plan.version_hash), "version_hash is 64 hex digits") && ok;
-        const bool modes_appended = append_file(modes_copy, "# fixture version hash change\n");
+        ok = expect(loaded_base && is_sha256_hex(base_plan.version_hash) && is_sha256_hex(base_plan.modes_hash), "version_hash and modes_hash are 64 hex digits") && ok;
+        const bool modes_appended = append_file(modes_copy, "# fixture modes hash change\n");
         spec.tsv_path = tsv_modes;
         status = -1;
         ran = modes_appended && run_plan(&spec, &status);
         PolicyPlan modes_plan = { 0 };
         const bool loaded_modes = ran && status == 0 && load_plan(tsv_modes, &modes_plan);
-        ok = expect(loaded_modes && strcmp(modes_plan.version_hash, base_plan.version_hash) != 0, "modifying modes.tsv changes version_hash") && ok;
+        ok = expect(loaded_modes && strcmp(modes_plan.version_hash, base_plan.version_hash) == 0, "modifying modes.tsv leaves version_hash unchanged (#7187)") && ok;
+        ok = expect(loaded_modes && strcmp(modes_plan.modes_hash, base_plan.modes_hash) != 0, "modifying modes.tsv changes modes_hash") && ok;
         const bool restored = copy_file(modes, modes_copy) && append_file(known_copy, "# fixture version hash change\n");
         spec.tsv_path = tsv_known;
         status = -1;
@@ -948,6 +1004,48 @@ static bool test_plan_version_hash(const char* binary, const char* modes, const 
         PolicyPlan known_plan = { 0 };
         const bool loaded_known = ran && status == 0 && load_plan(tsv_known, &known_plan);
         ok = expect(loaded_known && strcmp(known_plan.version_hash, base_plan.version_hash) != 0, "modifying known.tsv changes version_hash") && ok;
+        ok = expect(loaded_known && strcmp(known_plan.modes_hash, base_plan.modes_hash) == 0, "modifying known.tsv leaves modes_hash unchanged") && ok;
+
+        // Modifying a frozen generator source under --version-root changes version_hash.
+        static const char* const vfiles[7] = {
+            "src/buster/tools/ci/search.c",
+            "src/tests/compiler/search.h",
+            "src/tests/compiler/gen.c",
+            "src/tests/compiler/calls.c",
+            "src/tests/compiler/tokfuzz.c",
+            "src/tests/compiler/opt/diff.c",
+            "src/tests/compiler/fuzz.c",
+        };
+        bool copied_vroot = copy_file(known, known_copy);
+        for (uint32_t i = 0; copied_vroot && i < 7; i += 1)
+        {
+            char src_real[POLICY_MAX_PATH];
+            char dst_file[POLICY_MAX_PATH];
+            char dst_dir[POLICY_MAX_PATH];
+            copied_vroot = resolve_repo_file(src_real, sizeof(src_real), vfiles[i]) &&
+                           join_path(dst_file, sizeof(dst_file), vroot_dir, vfiles[i]);
+            if (copied_vroot)
+            {
+                snprintf(dst_dir, sizeof(dst_dir), "%s", dst_file);
+                char* const slash = strrchr(dst_dir, '/');
+                if (slash != NULL)
+                {
+                    *slash = '\0';
+                    copied_vroot = mkdir_p(dst_dir);
+                }
+                copied_vroot = copied_vroot && copy_file(src_real, dst_file);
+            }
+        }
+        char gen_copy[POLICY_MAX_PATH];
+        copied_vroot = copied_vroot && join_path(gen_copy, sizeof(gen_copy), vroot_dir, "src/tests/compiler/gen.c") &&
+                       append_file(gen_copy, "\n// fixture version bump\n");
+        spec.version_root = vroot_dir;
+        spec.tsv_path = tsv_src;
+        status = -1;
+        ran = copied_vroot && run_plan(&spec, &status);
+        PolicyPlan src_plan = { 0 };
+        const bool loaded_src = ran && status == 0 && load_plan(tsv_src, &src_plan);
+        ok = expect(loaded_src && strcmp(src_plan.version_hash, base_plan.version_hash) != 0, "modifying generator source changes version_hash") && ok;
     }
     return ok;
 }
@@ -980,10 +1078,10 @@ static bool test_plan_github_output(const char* binary, const char* modes, const
             const bool parsed = load_plan(tsv_path, &plan);
             char expected[POLICY_MAX_OUTPUT];
             const int written = github_text != NULL && matrix_text != NULL && parsed ? snprintf(expected, sizeof(expected),
-                "matrix=%s\nversion_hash=%s\nqueue_state=empty\nqueue_count=0\ntotal_slots=8\n",
-                matrix_text, plan.version_hash) : -1;
+                "matrix=%s\nversion_hash=%s\nmodes_hash=%s\nqueue_state=empty\nqueue_count=0\ntotal_slots=8\n",
+                matrix_text, plan.version_hash, plan.modes_hash) : -1;
             const bool exact = written > 0 && (size_t)written < sizeof(expected) && github_text != NULL && strcmp(github_text, expected) == 0;
-            ok = expect(exact, "--github-output writes matrix, version_hash, queue_state, queue_count and total_slots") && ok;
+            ok = expect(exact, "--github-output writes matrix, version_hash, modes_hash, queue_state, queue_count and total_slots") && ok;
             free(github_text);
             free(matrix_text);
         }
@@ -1010,13 +1108,13 @@ static bool check_cohort_row(const char* row_text, const CohortExpected* expecte
     if (ok)
     {
         char* rest = copy;
-        const char* cols[11];
+        const char* cols[15];
         uint32_t count = 0;
-        while (count < 11 && rest != NULL)
+        while (count < 15 && rest != NULL)
         {
             cols[count++] = strsep(&rest, "\t");
         }
-        ok = count == 11 && rest == NULL;
+        ok = count == 15 && rest == NULL;
         if (ok)
         {
             uint64_t exposed_judged = 0;
@@ -1029,6 +1127,10 @@ static bool check_cohort_row(const char* row_text, const CohortExpected* expecte
             uint64_t unjudged = 0;
             double median_lag = 0.0;
             double median_cpu = 0.0;
+            double w1 = 0.0;
+            double w6 = 0.0;
+            double w24 = 0.0;
+            double w72 = 0.0;
             ok = strcmp(cols[0], expected->population) == 0 &&
                  parse_u64_text(cols[1], &exposed_judged) && exposed_judged == expected->exposed_judged &&
                  parse_u64_text(cols[2], &detected) && detected == expected->detected &&
@@ -1039,7 +1141,11 @@ static bool check_cohort_row(const char* row_text, const CohortExpected* expecte
                  parse_u64_text(cols[7], &unexposed) && unexposed == expected->unexposed &&
                  parse_u64_text(cols[8], &unjudged) && unjudged == expected->unjudged &&
                  parse_double_text(cols[9], &median_lag) && absolute_difference(median_lag, expected->median_lag) < 0.000001 &&
-                 parse_double_text(cols[10], &median_cpu) && absolute_difference(median_cpu, expected->median_cpu) < 0.000001;
+                 parse_double_text(cols[10], &median_cpu) && absolute_difference(median_cpu, expected->median_cpu) < 0.000001 &&
+                 parse_double_text(cols[11], &w1) && absolute_difference(w1, expected->within_1h) < 0.0001 &&
+                 parse_double_text(cols[12], &w6) && absolute_difference(w6, expected->within_6h) < 0.0001 &&
+                 parse_double_text(cols[13], &w24) && absolute_difference(w24, expected->within_24h) < 0.0001 &&
+                 parse_double_text(cols[14], &w72) && absolute_difference(w72, expected->within_72h) < 0.0001;
         }
     }
     return ok;
@@ -1088,7 +1194,7 @@ static bool test_cohort(const char* binary, const char* directory)
         if (ran && status == 0)
         {
             char* const text = read_file(output_path, NULL);
-            const char header[] = "population\texposed_judged\tdetected\tmissed\trate\twilson95_lo\twilson95_hi\tunexposed\tunjudged\tmedian_lag_h\tmedian_cpu_h\n";
+            const char header[] = "population\texposed_judged\tdetected\tmissed\trate\twilson95_lo\twilson95_hi\tunexposed\tunjudged\tmedian_lag_h\tmedian_cpu_h\twithin_1h\twithin_6h\twithin_24h\twithin_72h\n";
             const bool header_ok = text != NULL && strncmp(text, header, sizeof(header) - 1) == 0;
             ok = expect(header_ok, "cohort output header") && ok;
             CohortExpected expected[3];
@@ -1104,6 +1210,10 @@ static bool test_cohort(const char* binary, const char* directory)
             expected[0].unjudged = 1;
             expected[0].median_lag = 4.0;
             expected[0].median_cpu = 3.0;
+            expected[0].within_1h = 0.0;
+            expected[0].within_6h = 0.5;
+            expected[0].within_24h = 0.5;
+            expected[0].within_72h = 0.5;
             expected[1].population = "introduced";
             expected[1].exposed_judged = 5;
             expected[1].detected = 3;
@@ -1115,6 +1225,10 @@ static bool test_cohort(const char* binary, const char* directory)
             expected[1].unjudged = 0;
             expected[1].median_lag = 3.0;
             expected[1].median_cpu = 1.5;
+            expected[1].within_1h = 0.2;
+            expected[1].within_6h = 0.6;
+            expected[1].within_24h = 0.6;
+            expected[1].within_72h = 0.6;
             expected[2].population = "older";
             expected[2].exposed_judged = 5;
             expected[2].detected = 2;
@@ -1126,6 +1240,10 @@ static bool test_cohort(const char* binary, const char* directory)
             expected[2].unjudged = 0;
             expected[2].median_lag = 7.0;
             expected[2].median_cpu = 3.25;
+            expected[2].within_1h = 0.0;
+            expected[2].within_6h = 0.2;
+            expected[2].within_24h = 0.4;
+            expected[2].within_72h = 0.4;
             if (header_ok)
             {
                 const char* p = text + sizeof(header) - 1;
@@ -1143,7 +1261,7 @@ static bool test_cohort(const char* binary, const char* directory)
                         row_ok = check_cohort_row(row, &expected[i]);
                         p = nl + 1;
                     }
-                    ok = expect(row_ok, "cohort row keeps population separate with exact counts, Wilson bounds and medians") && ok;
+                    ok = expect(row_ok, "cohort row keeps population separate with exact counts, Wilson bounds, medians and detection windows") && ok;
                 }
                 ok = expect(*p == '\0', "cohort output has exactly three population rows") && ok;
             }
@@ -1158,8 +1276,13 @@ static bool test_cohort(const char* binary, const char* directory)
     if (malformed_joined)
     {
         ok = expect_cohort_rejected(binary, malformed_path, malformed_out, "bad1\tbogus\t1\t1\t0\t3600\t1.0\t1\tnote\n", "cohort rejects invalid population name") && ok;
-        ok = expect_cohort_rejected(binary, malformed_path, malformed_out, "bad2\tstopped\t1\t1\t0\t3600\t1.0\t1\n", "cohort rejects wrong column count") && ok;
+        ok = expect_cohort_rejected(binary, malformed_path, malformed_out, "bad2\tstopped\t1\t1\t0\t3600\t1.0\t1\n", "cohort rejects 8-column row") && ok;
+        ok = expect_cohort_rejected(binary, malformed_path, malformed_out, "bad2b\tstopped\t1\t1\t0\t3600\t1.0\t1\tnote\textra\n", "cohort rejects 10-column row") && ok;
         ok = expect_cohort_rejected(binary, malformed_path, malformed_out, "bad3\tstopped\t2\t1\t0\t3600\t1.0\t1\tnote\n", "cohort rejects exposed=2") && ok;
+        ok = expect_cohort_rejected(binary, malformed_path, malformed_out, "bad4\tstopped\t1\t1\t0\t3600\tnotanumber\t1\tnote\n", "cohort rejects non-numeric cpu_h") && ok;
+        ok = expect_cohort_rejected(binary, malformed_path, malformed_out, "bad5\tstopped\t1\t1\t0\t3600\t-1.0\t1\tnote\n", "cohort rejects negative cpu_h") && ok;
+        ok = expect_cohort_rejected(binary, malformed_path, malformed_out, "bad6\tstopped\t0\t1\t0\t3600\t1.0\t1\tnote\n", "cohort rejects exposed=0 with detected=1") && ok;
+        ok = expect_cohort_rejected(binary, malformed_path, malformed_out, "bad7\tstopped\t1\t1\t5000\t3600\t1.0\t1\tnote\n", "cohort rejects t_det < t_intro") && ok;
     }
     return ok;
 }

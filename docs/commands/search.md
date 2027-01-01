@@ -25,11 +25,16 @@ and per-mode command lines.
 clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/search.c -lm -o build/search
 build/search --self-test
 build/search host
-build/search plan --revision HEAD --run-id 1 --attempt 1 --queue-count 0
-build/search run --slot 0 --seed 571501 --budget 1800 --out-dir /tmp/slot0 --corpus /tmp/corpus
-build/search report --in-root /tmp/slots --out-dir /tmp/report --dry-run
+build/search plan --revision HEAD --run-id 1 --attempt 1 --queue-count 0 --out-tsv /tmp/plan.tsv
+build/search run --slot 0 --attempt 1 --seed 571501 --budget 1800 --out-dir /tmp/slot0 --corpus /tmp/corpus
+build/search report --plan /tmp/plan.tsv --in-root /tmp/slots --out-dir /tmp/report --dry-run
 build/search cohort --defects defects.tsv
 ```
+
+`version_hash` hashes the search policy, `known.tsv` and the frozen generator/search sources without `modes.tsv` so
+`#7187` mode-table updates do not fork the version cohort; `modes_hash` tracks `modes.tsv` separately. `search report`
+checks every slot against `--plan` (picking the highest rerun attempt per slot) and records `complete`, `partial` or
+`incomplete` run status alongside `report.tsv` and `summary.md`.
 
 ## Tool mode flags
 
@@ -37,24 +42,29 @@ Every standalone search tool accepts `--modes FILE --profile HOST/TARGET/RELOCAT
 altering its existing fixed-seed gate behavior:
 
 - `wf_gen`: adds `--modes`, `--profile`, `--level O0..O3`, `--seed N` (non-zero 24-bit), `--events FILE`, and
-  `replay TOKEN --shrink`. Reference compiler crashes are isolated per case (`kind=reference`).
+  `replay TOKEN --shrink`. Reference compiler crashes are isolated per case (`kind=reference`). Batch-only `beside`
+  failures preserve the batch seed, mode and case range for standalone replay.
 - `wf_calls`: adds `--modes`, `--profile`, `--seed N`, `--events FILE`, and `replay TOKEN --shrink`. Emits each
   refusal, crash, fallback, reference failure and wrong pairing as its own observation row.
-- `wf_tokfuzz`: adds `--modes`, `--profile`, `--events FILE`. Driver `split` rows are confirmed against `clang` and
-  `gcc` (`-fsyntax-only`), isolating reference crashes per case.
+- `wf_tokfuzz`: adds `--modes`, `--profile`, `--clang BIN`, `--gcc BIN`, `--events FILE`. Driver `split` rows are
+  confirmed in-process on the full untruncated mutant with the unit's flags and `-iquote` directory against `clang`
+  and `gcc` (`-fsyntax-only`), separating reference crashes (`reference`) and setup errors (`setup-error`) from true
+  splits.
 - `wf_opt_diff`: adds `--modes`, `--profile`, `--events FILE` for `csmith`, `yarpgen` and `units`.
-- `wf_fuzz`: opt-in `-DBUSTER_WF_FUZZ_OPT=1` runs both direct `-O0` and optimizing `-O2 --opt-verify` engines in
-  process with `BUSTER_WF_FUZZ_OPT_PROBE=1` verifying optimized emission and byte-identical warm resets.
+- `wf_fuzz`: opt-in `-DBUSTER_WF_FUZZ_OPT=1` (built with `-fno-sanitize-recover=all`) runs both direct `-O0` and
+  optimizing `-O2 --opt-verify` engines in process with `BUSTER_WF_FUZZ_OPT_PROBE=1` verifying optimized emission and
+  byte-identical warm resets.
 
 ## Fixtures and planted-fault proof
 
 ```sh
 clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/tools/ci/search-modes.c -o build/search-modes && build/search-modes
 clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/tools/ci/search-policy.c -o build/search-policy && build/search-policy build/search
-clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/tools/ci/search.c -o build/test-search && build/test-search --search build/search --wf-gen build/wf_gen
+clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/tools/ci/search.c -o build/test-search && build/test-search --search build/search --wf-gen build/wf_gen --wf-tokfuzz build/wf_tokfuzz
 ```
 
-`src/tests/tools/ci/search.c` starts a loopback POSIX HTTP mock of GitHub's GraphQL and REST APIs and proves that a
-planted wrong result — alongside a co-occurring known refusal in the same case and a reference compiler crash, behind a
-`#7187` multi-word `buster cc` command — shrinks and opens exactly one issue across multiple hits, slots, seeds and
-consecutive runs, while a second distinct wrong result opens a second issue.
+`src/tests/tools/ci/search.c` starts a loopback POSIX HTTP mock of GitHub's GraphQL and REST APIs and proves that
+distinct same-mode planted wrong results — alongside co-occurring known refusals, reference compiler crashes, batch-only
+`beside` failures, quoted-header `wf_tokfuzz` controls, binary `wf_fuzz` artifacts, missing/truncated slots and
+multi-page REST pagination behind a `#7187` multi-word `buster cc` command — stay distinct while each reports once
+across multiple hits, slots, seeds and consecutive runs.

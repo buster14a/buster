@@ -1323,6 +1323,7 @@ speed/generated-programs
 - search.yml search: Install official Clang 23.1.4 and test tools
 - search.yml search: Build the search tools and detected host drivers
 - search.yml report: Publish the hosted search summary
+- search.yml report: Merge the retained fuzzer corpus
 
 # vector-claim-race.yml
 - vector-claim-race.yml start: Set the race's instant

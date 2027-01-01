@@ -79,10 +79,11 @@ jobs:
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/search-policy.c -o "$RUNNER_TEMP/search-policy"
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/tests/tools/ci/search.c -o "$RUNNER_TEMP/test-search"
           clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/gen.c -lm -o "$RUNNER_TEMP/wf_gen"
+          clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/tokfuzz.c -o "$RUNNER_TEMP/wf_tokfuzz"
           "$RUNNER_TEMP/search" --self-test
           "$RUNNER_TEMP/search-modes"
           "$RUNNER_TEMP/search-policy" "$RUNNER_TEMP/search"
-          "$RUNNER_TEMP/test-search" --search "$RUNNER_TEMP/search" --wf-gen "$RUNNER_TEMP/wf_gen"
+          "$RUNNER_TEMP/test-search" --search "$RUNNER_TEMP/search" --wf-gen "$RUNNER_TEMP/wf_gen" --wf-tokfuzz "$RUNNER_TEMP/wf_tokfuzz"
 
   plan:
     name: Plan scheduled search slots and seeds
@@ -93,6 +94,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       version_hash: ${{ steps.plan.outputs.version_hash }}
+      modes_hash: ${{ steps.plan.outputs.modes_hash }}
       queue_state: ${{ steps.plan.outputs.queue_state }}
       queue_count: ${{ steps.plan.outputs.queue_count }}
       total_slots: ${{ steps.plan.outputs.total_slots }}
@@ -138,6 +140,13 @@ jobs:
           "$RUNNER_TEMP/search" "${args[@]}"
           cat "$RUNNER_TEMP/plan.tsv"
 
+      - name: Upload the search slot plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: search-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plan.tsv
+          retention-days: 90
+
   prepare:
     needs: plan
     if: github.event_name != 'pull_request' && github.repository_id == '1421805693' && github.ref == 'refs/heads/main'
@@ -182,37 +191,41 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -e /usr/lib/clang/23 ]; then sudo mkdir -p /usr/lib/clang && sudo ln -s "$BUSTER_CLANG_RESOURCE_DIR" /usr/lib/clang/23; fi
+          mkdir -p build
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/search.c -lm -o build/search
           host="$(build/search host)"
           printf 'host=%s\n' "$host" >> "$GITHUB_OUTPUT"
           printf 'Detected hosted runner tier: %s\n' "$host"
           mkdir -p "build/$host"
           mapfile -d '' -t host_flags < <(BUSTER_HOST_ARCH="$host" ./build.sh print-host-flags)
-          read -r -a cc_cflags <<< "$(awk '$1=="buster-cc" && $2=="compile" { $1=""; $2=""; sub(/^  */, ""); print }' src/buster/app/drivers.flags)"
-          read -r -a cc_lflags <<< "$(awk '$1=="buster-cc" && $2=="link" { $1=""; $2=""; sub(/^  */, ""); print }' src/buster/app/drivers.flags)"
-          read -r -a opt_cflags <<< "$(awk '$1=="buster-opt" && $2=="compile" { $1=""; $2=""; sub(/^  */, ""); print }' src/buster/app/drivers.flags)"
-          read -r -a opt_lflags <<< "$(awk '$1=="buster-opt" && $2=="link" { $1=""; $2=""; sub(/^  */, ""); print }' src/buster/app/drivers.flags)"
-          clang -std=c17 -Isrc "${host_flags[@]}" "${cc_cflags[@]}" -c src/buster/app/cc.c -o "build/$host/buster-cc.o"
-          clang "build/$host/buster-cc.o" "${cc_lflags[@]}" -o "build/$host/buster-cc"
-          clang -std=c17 -Isrc "${host_flags[@]}" "${opt_cflags[@]}" -c src/buster/app/opt.c -o "build/$host/buster-opt.o"
-          clang "build/$host/buster-opt.o" "${opt_lflags[@]}" -o "build/$host/buster-opt"
+          test "${#host_flags[@]}" -gt 0
+          read -r -a cc_cflags < <(sed -n 's/^buster-cc compile //p' src/buster/app/drivers.flags)
+          read -r -a cc_lflags < <(sed -n 's/^buster-cc link //p' src/buster/app/drivers.flags)
+          read -r -a opt_cflags < <(sed -n 's/^buster-opt compile //p' src/buster/app/drivers.flags)
+          read -r -a opt_lflags < <(sed -n 's/^buster-opt link //p' src/buster/app/drivers.flags)
+          test "${#cc_cflags[@]}" -gt 0 && test "${#cc_lflags[@]}" -gt 0
+          test "${#opt_cflags[@]}" -gt 0 && test "${#opt_lflags[@]}" -gt 0
+          clang -fno-stack-protector "${host_flags[@]}" "${cc_cflags[@]}" -Isrc -c src/buster/app/cc.c -o "build/$host/buster-cc.o"
+          clang "build/$host/buster-cc.o" -o "build/$host/buster-cc" "${cc_lflags[@]}"
+          clang -fno-stack-protector "${host_flags[@]}" "${opt_cflags[@]}" -Isrc -c src/buster/app/opt.c -o "build/$host/buster-opt.o"
+          clang "build/$host/buster-opt.o" -o "build/$host/buster-opt" "${opt_lflags[@]}"
           clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/gen.c -lm -o build/wf_gen
           clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/calls.c -o build/wf_calls
           clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/tokfuzz.c -o build/wf_tokfuzz
           clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/opt/diff.c -o build/wf_opt_diff
-          clang -std=c17 -O1 -g "${host_flags[@]}" -fno-strict-aliasing -fsanitize=fuzzer,address,undefined \
-            -fno-omit-frame-pointer -DBUSTER_WF_CHECK_LABELS=1 -DBUSTER_WF_FUZZ_OPT=1 -Wall -Wextra -Werror -Isrc \
-            src/tests/compiler/fuzz.c -o "build/wf_fuzz_opt_$host" -lm
-          BUSTER_WF_FUZZ_OPT_PROBE=1 "build/wf_fuzz_opt_$host" -runs=0
+          clang -O1 -g "${host_flags[@]}" -fno-strict-aliasing -fsanitize=fuzzer,address,undefined \
+            -fno-sanitize-recover=all -fno-omit-frame-pointer -DBUSTER_WF_CHECK_LABELS=1 -DBUSTER_WF_FUZZ_OPT=1 \
+            -Wall -Wextra -Werror -Isrc src/tests/compiler/fuzz.c -o "build/wf_fuzz_opt_$host" -lm
+          UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 BUSTER_WF_FUZZ_OPT_PROBE=1 "build/wf_fuzz_opt_$host" -runs=0
 
       - name: Restore the retained fuzzer corpus
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/search-corpus
-          key: search-fuzz-corpus-v0-${{ steps.build.outputs.host }}-${{ github.run_id }}-slot-${{ matrix.slot }}
+          key: search-fuzz-corpus-v0-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            search-fuzz-corpus-v0-${{ steps.build.outputs.host }}-
+            search-fuzz-corpus-v0-
 
       - name: Run the hosted compiler search slot
         shell: bash
@@ -220,14 +233,17 @@ jobs:
           SEARCH_SLOT: ${{ matrix.slot }}
           SEARCH_SEED: ${{ matrix.seed }}
           SEARCH_BUDGET: ${{ matrix.budget }}
+          SEARCH_ATTEMPT: ${{ github.run_attempt }}
           SEARCH_HOST: ${{ steps.build.outputs.host }}
           SEARCH_SHA: ${{ github.sha }}
           SEARCH_VERSION_HASH: ${{ needs.plan.outputs.version_hash }}
+          SEARCH_MODES_HASH: ${{ needs.plan.outputs.modes_hash }}
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -euo pipefail
           corpus="$RUNNER_TEMP/search-corpus"
           slot_dir="$RUNNER_TEMP/search-slot-$SEARCH_SLOT"
-          mkdir -p "$corpus" "$slot_dir"
+          mkdir -p "$corpus" "$slot_dir" "$slot_dir/new-corpus"
           if [ -z "$(ls -A "$corpus")" ]; then
             n=0
             while IFS= read -r -d '' fixture; do
@@ -235,13 +251,16 @@ jobs:
               n=$((n + 1))
             done < <(find src/samples/compiler -type f \( -name '*.c' -o -name '*.h' \) -print0 | sort -z)
           fi
+          find "$corpus" -maxdepth 1 -type f -printf '%f\n' | sort > "$RUNNER_TEMP/corpus-before.txt"
           build/search run \
             --slot "$SEARCH_SLOT" \
+            --attempt "$SEARCH_ATTEMPT" \
             --seed "$SEARCH_SEED" \
             --budget "$SEARCH_BUDGET" \
             --host "$SEARCH_HOST" \
             --revision "$SEARCH_SHA" \
             --version-hash "$SEARCH_VERSION_HASH" \
+            --modes-hash "$SEARCH_MODES_HASH" \
             --out-dir "$slot_dir" \
             --corpus "$corpus" \
             --wf-gen build/wf_gen \
@@ -249,26 +268,28 @@ jobs:
             --wf-tokfuzz build/wf_tokfuzz \
             --wf-opt-diff build/wf_opt_diff \
             --wf-fuzz "build/wf_fuzz_opt_$SEARCH_HOST"
+          added=0
+          while IFS= read -r fname; do
+            fpath="$corpus/$fname"
+            if [ -f "$fpath" ] && [ "$(wc -c < "$fpath")" -le 8192 ] && [ "$added" -lt 256 ]; then
+              digest="$(sha256sum "$fpath" | awk '{print $1}')"
+              cp -- "$fpath" "$slot_dir/new-corpus/$digest"
+              added=$((added + 1))
+            fi
+          done < <(comm -13 "$RUNNER_TEMP/corpus-before.txt" <(find "$corpus" -maxdepth 1 -type f -printf '%f\n' | sort))
           cat "$slot_dir/summary.md"
-
-      - name: Keep the retained fuzzer corpus
-        if: always() && steps.build.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        with:
-          path: ${{ runner.temp }}/search-corpus
-          key: search-fuzz-corpus-v0-${{ steps.build.outputs.host }}-${{ github.run_id }}-slot-${{ matrix.slot }}
 
       - name: Upload the search slot observations and candidates
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: search-slot-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slot }}
+          name: search-slot-${{ github.run_id }}-${{ matrix.slot }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/search-slot-${{ matrix.slot }}/run.tsv
             ${{ runner.temp }}/search-slot-${{ matrix.slot }}/events.tsv
             ${{ runner.temp }}/search-slot-${{ matrix.slot }}/candidates.tsv
             ${{ runner.temp }}/search-slot-${{ matrix.slot }}/summary.md
+            ${{ runner.temp }}/search-slot-${{ matrix.slot }}/new-corpus
           retention-days: 90
           if-no-files-found: ignore
 
@@ -291,10 +312,16 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Download the search plan artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: search-plan-${{ github.run_id }}-*
+          path: ${{ runner.temp }}/search-plans
+
       - name: Download the search slot artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: search-slot-${{ github.run_id }}-${{ github.run_attempt }}-*
+          pattern: search-slot-${{ github.run_id }}-*
           path: ${{ runner.temp }}/search-slots
 
       - name: Verify and report deduplicated search candidates
@@ -306,7 +333,9 @@ jobs:
           SEARCH_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/search-slots" "$RUNNER_TEMP/search-plans"
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/search.c -lm -o "$RUNNER_TEMP/search"
+          plan_file="$(find "$RUNNER_TEMP/search-plans" -name plan.tsv -type f | sort -V | tail -n 1 || true)"
           args=(
             report
             --in-root "$RUNNER_TEMP/search-slots"
@@ -314,6 +343,9 @@ jobs:
             --revision "$SEARCH_SHA"
             --out-dir "$RUNNER_TEMP/search-report"
           )
+          if [ -n "$plan_file" ]; then
+            args+=(--plan "$plan_file")
+          fi
           if [ "$SEARCH_DRY_RUN" = '1' ]; then
             args+=(--dry-run)
           fi
@@ -339,3 +371,49 @@ jobs:
             ${{ runner.temp }}/search-report/summary.md
           retention-days: 90
           if-no-files-found: ignore
+
+      - name: Restore the retained fuzzer corpus
+        if: always()
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/search-corpus
+          key: search-fuzz-corpus-v0-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            search-fuzz-corpus-v0-
+
+      - name: Merge the retained fuzzer corpus
+        id: merge-corpus
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          corpus="$RUNNER_TEMP/search-corpus"
+          mkdir -p "$corpus"
+          added=0
+          while IFS= read -r -d '' f; do
+            base="$(basename "$f")"
+            if [ ! -e "$corpus/$base" ] && [ "$(wc -c < "$f")" -le 8192 ]; then
+              cp -- "$f" "$corpus/$base"
+              added=$((added + 1))
+            fi
+          done < <(find "$RUNNER_TEMP/search-slots" -path '*/new-corpus/*' -type f -print0 2>/dev/null || true)
+          total="$(find "$corpus" -maxdepth 1 -type f | wc -l)"
+          if [ "$total" -gt 4096 ]; then
+            excess=$((total - 4096))
+            find "$corpus" -maxdepth 1 -type f -printf '%T@ %p\n' | sort -n | head -n "$excess" | cut -d' ' -f2- | xargs -r rm -f --
+          fi
+          if [ "$added" -gt 0 ]; then
+            printf 'changed=1\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'changed=0\n' >> "$GITHUB_OUTPUT"
+          fi
+          printf 'Merged %d new fuzzer corpus inputs (retained total: %d).\n' "$added" "$(find "$corpus" -maxdepth 1 -type f | wc -l)"
+
+      - name: Keep the retained fuzzer corpus
+        if: always() && steps.merge-corpus.outputs.changed == '1'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/search-corpus
+          key: search-fuzz-corpus-v0-${{ github.run_id }}-${{ github.run_attempt }}
