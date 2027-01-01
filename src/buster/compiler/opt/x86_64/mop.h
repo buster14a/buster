@@ -246,6 +246,7 @@ enum WfOptMopOp
     // With no destination, two RESULTs collect both outputs of the divide in parallel.
     WF_MOP2_IDIV = 45, // fixed rax/rdx: quo in rax
     WF_MOP2_UDIV = 46, // fixed rax/rdx: quo in rax
+    // With BUSTER_WF_B2_HIGH_PRODUCT in cc_scale the last two are the upper half of a 64-bit product, which is in rdx as well.
     WF_MOP2_IREM = 47, // fixed rax/rdx: rem in rdx
     WF_MOP2_UREM = 48, // fixed rax/rdx: rem in rdx
     WF_MOP2_RMW_ADD = 49,
@@ -392,6 +393,7 @@ enum WfOptMopOp
 #define BUSTER_WF_B2_CALL_KERNEL UINT8_C(0x20) // cc_scale of CALL_REL: its ARG_MOVs go to the kernel's registers, and it clobbers what a call does
 #define BUSTER_WF_B2_RESULT_X87 UINT8_C(0x40)  // cc_scale of a call and RET: long double
 #define BUSTER_WF_B2_RESULT_PAIR UINT8_C(0x80) // __int128
+#define BUSTER_WF_B2_HIGH_PRODUCT UINT8_C(1)   // cc_scale of IREM and UREM: rdx = the upper half of rax * src1
 #define BUSTER_WF_B2_ROT_TW UINT8_C(1)         // cc_scale of SHLX/SHRX: two-address rol/ror (imm with HAS_IMM, else reg)
 #define BUSTER_WF_B2_ROT_RORX UINT8_C(2)       // cc_scale of SHRX with HAS_IMM (width 4 or 8): BMI2 non-destructive rorx
 

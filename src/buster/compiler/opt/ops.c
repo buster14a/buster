@@ -311,5 +311,6 @@ static uint32_t wf_op_distance(WfB1FnCtx* fc, uint32_t p, uint32_t q, uint32_t s
     const uint32_t qi = wf_b1_const_ptr(fc->ssa, q, &qv) ? wf_b1_emit_iconst(fc, WF_IR_TY_I64, qv)
                                                          : wf_b1_emit_op1(fc, WF_IR_OP_PTRTOINT, WF_IR_TY_I64, q);
     const uint32_t bytes = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I64, pi, qi);
-    return size == 1u ? bytes : wf_b1_emit_op2(fc, WF_IR_OP_SDIV, WF_IR_TY_I64, bytes, wf_b1_emit_iconst(fc, WF_IR_TY_I64, size));
+    // Nothing is left over between two elements of one array, and C says nothing about other pointers.
+    return size == 1u ? bytes : wf_b1_emit_int(fc, WF_IR_OP_SDIV, WF_IR_TY_I64, BUSTER_WF_IR_F_EXACT, bytes, wf_b1_emit_iconst(fc, WF_IR_TY_I64, size));
 }

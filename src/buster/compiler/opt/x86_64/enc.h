@@ -86,7 +86,8 @@ enum WfOptMachOp
     WF_MACH_TZCNT = 150,      // dst = tzcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_BMI
     WF_MACH_LZCNT = 151,      // dst = lzcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_LZCNT
     WF_MACH_POPCNT = 152,     // dst = popcnt(src0 | mem); width 4 or 8; needs BUSTER_WF_ISA_POPCNT
-    WF_MACH_OP_LIMIT = 153,
+    WF_MACH_IMUL1 = 153,      // rdx:rax = rax * src1 | mem, signed
+    WF_MACH_OP_LIMIT = 154,
 };
 _Static_assert((uint32_t)WF_MOP2_OP_COUNT <= (uint32_t)WF_MACH_XOR_ZERO && WF_MACH_OP_LIMIT <= 192, "the opcode tables hold 128 + 64 ops");
 

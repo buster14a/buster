@@ -762,6 +762,9 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 break;
             case WF_MOP2_IDIV:
             case WF_MOP2_IREM:
+                if (pm->cc_scale == BUSTER_WF_B2_HIGH_PRODUCT)
+                {
+                }
                 (void)wf_fin_put(f, w32 == 8u ? WF_ENC_CQO : WF_ENC_CDQ, 0u, BUSTER_WF_CORPUS_REG_NONE, BUSTER_WF_CORPUS_REG_NONE);
                 (void)wf_fin_put(f, WF_ENC_IDIV, w32, BUSTER_WF_CORPUS_REG_NONE, s1);
                 break;
