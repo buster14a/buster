@@ -1448,15 +1448,23 @@ static EqTerm eq_float_to_float(Eq* q, EqTerm x, uint32_t width)
     return named != 0u ? named : eq_const(q, width == 32u ? eq_from_float((float)eq_as_double(v)) : eq_from_double((double)eq_as_float(v)), width);
 }
 
-// X / BY where BY divides X.
+// X / BY where BY divides X. Of a constant, which the distance of two symbols is, that need not be so, and the product with BY's inverse is
+// as right as anything.
 static EqTerm eq_exact_quotient(Eq* q, EqTerm x, uint64_t by)
 {
     const uint32_t width = eq_at(q, x)->width;
     const uint32_t zeros = (uint32_t)__builtin_ctzll(by);
     const EqTerm shifted = zeros != 0u ? eq_sext(q, eq_ext(q, x, zeros, width - zeros), width) : x;
     const uint64_t odd = by >> zeros;
-    return odd == 1u ? shifted : eq_named(q, width, EQ_N_EXACT_DIV, shifted, eq_const(q, odd, width));
+    uint64_t inverse = odd;
+    for (uint32_t i = 0; i < 6; i += 1)
+    {
+        inverse *= 2 - odd * inverse;
+    }
+    return odd == 1 ? shifted : eq_is_const(q, shifted) ? eq_const(q, eq_at(q, shifted)->imm * inverse, width) : eq_named(q, width, EQ_N_EXACT_DIV, shifted, eq_const(q, odd, width));
 }
+
+#include "equiv_divide.c"
 
 typedef struct EqDivision EqDivision;
 struct EqDivision
@@ -1474,8 +1482,11 @@ static EqDivision eq_divide(EqRun* run, EqState* s, const EqInsn* in, EqTerm lo,
     const uint64_t v = eq_at(q, by)->imm;
     const bool known = eq_is_const(q, by) && v != 0u;
     const bool power = known && (v & (v - 1u)) == 0u && !(is_signed && (v >> (width - 1u)) != 0u);
+    const bool exact = plain && known && is_signed && eq_is_exact(run, s, in, lo, v);
+    const uint64_t size = (is_signed && known && eq_signed(v, width) < 0 ? 0 - v : v) & eq_mask(width);
+    const bool minus_power = known && is_signed && eq_signed(v, width) < 0 && size != 1 && (size & (size - 1)) == 0;
     EqDivision d;
-    if (plain && known && eq_is_const(q, lo))
+    if (plain && known && eq_is_const(q, lo) && !exact)
     {
         const int64_t x = eq_signed(eq_at(q, lo)->imm, width);
         const int64_t y = eq_signed(v, width);
@@ -1484,7 +1495,7 @@ static EqDivision eq_divide(EqRun* run, EqState* s, const EqInsn* in, EqTerm lo,
         const uint64_t rest = minus ? 0u : is_signed ? (uint64_t)(x % y) : eq_at(q, lo)->imm % v;
         d = (EqDivision){ .quotient = eq_const(q, quotient, width), .rest = eq_const(q, rest, width) };
     }
-    else if (plain && known && is_signed && eq_is_exact(run, s, in, lo, v))
+    else if (exact)
     {
         d = (EqDivision){ .quotient = eq_exact_quotient(q, lo, v), .rest = eq_const(q, 0u, width) };
     }
@@ -1496,6 +1507,19 @@ static EqDivision eq_divide(EqRun* run, EqState* s, const EqInsn* in, EqTerm lo,
         const EqTerm x = is_signed && v != 1u ? eq_add(q, lo, eq_logic(q, EQ_AND, sign, eq_const(q, v - 1u, width))) : lo;
         d.quotient = eq_shift(q, is_signed ? EQ_SAR : EQ_SHR, x, by_bits);
         d.rest = is_signed ? eq_sub(q, lo, eq_shift(q, EQ_SHL, d.quotient, by_bits)) : eq_logic(q, EQ_AND, lo, eq_const(q, v - 1u, width));
+    }
+    else if (plain && minus_power)
+    {
+        const EqTerm sign = eq_sext(q, eq_ext(q, lo, width - 1, 1), width);
+        const EqTerm x = eq_add(q, lo, eq_logic(q, EQ_AND, sign, eq_const(q, size - 1, width)));
+        const EqTerm quotient = eq_shift(q, EQ_SAR, x, eq_const(q, (uint64_t)__builtin_ctzll(size), 8));
+        d.quotient = eq_sub(q, eq_const(q, 0, width), quotient);
+        d.rest = eq_lin(q, lo, 1, quotient, 0 - size, 0);
+    }
+    else if (plain && known && width >= 32 && size != 1)
+    {
+        d.quotient = eq_constant_quotient(q, lo, v, is_signed);
+        d.rest = eq_lin(q, lo, 1, d.quotient, 0 - v, 0);
     }
     else if (plain && !is_signed && eq_at(q, lo)->op == EQ_ZEXT && (eq_at(q, by)->op == EQ_ZEXT || known) && width == 64u && eq_at(q, eq_at(q, lo)->a)->width <= 32u &&
              (known ? v >> 32 == 0u : eq_at(q, eq_at(q, by)->a)->width <= 32u))
@@ -1550,7 +1574,9 @@ static EqTerm eq_high_product_of(Eq* q, EqTerm a, EqTerm b, bool is_signed)
     }
     else
     {
-        result = eq_named(q, width, is_signed ? EQ_N_SMULH : EQ_N_UMULH, a < b ? a : b, a < b ? b : a);
+        const EqTerm named = eq_named(q, width, is_signed ? EQ_N_SMULH : EQ_N_UMULH, a < b ? a : b, a < b ? b : a);
+        const EqTerm quotient = n.op == EQ_CONST ? eq_shifted_quotient(q, named, 0, is_signed) : 0;
+        result = quotient != 0 ? quotient : named;
     }
     return result;
 }
@@ -1647,7 +1673,7 @@ static void eq_step_shift(EqRun* run, EqState* s, const EqInsn* in)
     }
     else
     {
-        const EqTerm r = eq_shift(q, op, x, count);
+        const EqTerm r = eq_shift_or_divide(q, op, x, count);
         eq_put(run, s, in, to, r);
         if (eq_is_const(q, count))
         {

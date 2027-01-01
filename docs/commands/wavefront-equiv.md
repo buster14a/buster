@@ -68,6 +68,9 @@ clang -std=c17 -O2 -march=x86-64-v3 -maes -Isrc -fno-strict-aliasing -Wall -Wext
   written out counts as one thing, which comes before or after the read as a whole. What a write leaves counts by its value: a
   wrong one that is only there for a while is a write that C doesn't have. Where there is a doubt, or C orders only wholes, as
   the elements of an initializer, two things count as ordered. That gives an `order` at worst, never a wrong proof.
+- **Divisions by constants.** A product with a constant, shifted right, is taken for the quotient that it is
+  (`src/tests/compiler/equiv_divide.c`, #7019). The divisor comes from the constant and the shift, and the error has to stay small enough for
+  every number that the other factor can be. So a multiplier that is wrong for one input isn't one.
 - **Undefined behaviour** ends a path where clang's sanitizers trap: signed overflow, shift counts, division by zero, `bool`,
   array bounds, conversions of floating point, `__builtin_unreachable`. Alignment, null pointers and pointer overflow aren't
   among them, since programs rely on them. No sanitizer checks that an `_Atomic _Bool` is 0 or 1. clang's IR shows where one is

@@ -543,6 +543,26 @@ static const char eq_pair_head[] = "typedef unsigned long ul; struct S { char a;
                                    "#define EQ_OWN(n) static int n; n += x;\n";
 
 static const EqPair eq_pairs[] = {
+    // A quotient by a constant as a product: with the right factor and shift, one too small, one too far, without what a negative number needs, and for more
+    // numbers than the factor is good for.
+    { "product", '=', "unsigned product(unsigned x) { return x / 10; }", "unsigned product(unsigned x) { return (unsigned)((ul)x * 0xcccccccdul >> 35); }" },
+    { "product_factor", '!', "unsigned product_factor(unsigned x) { return x / 10; }", "unsigned product_factor(unsigned x) { return (unsigned)((ul)x * 0xccccccccul >> 35); }" },
+    { "product_shift", '!', "unsigned product_shift(unsigned x) { return x / 10; }", "unsigned product_shift(unsigned x) { return (unsigned)((ul)x * 0xcccccccdul >> 36); }" },
+    { "product_near", '?', "unsigned product_near(unsigned x) { return x / 7; }", "unsigned product_near(unsigned x) { return (unsigned)((ul)x * 0x92492493ul >> 34); }" },
+    { "product_signed", '=', "int product_signed(int x) { return x / 7; }", "int product_signed(int x) { return (int)(((long)x * 0x92492493l >> 34) + (long)((unsigned)x >> 31)); }" },
+    { "product_down", '!', "int product_down(int x) { return x / 7; }", "int product_down(int x) { return (int)((long)x * 0x92492493l >> 34); }" },
+    { "product_wide", '=', "ul product_wide(ul x) { return x / 10; }", "ul product_wide(ul x) { return (ul)((unsigned __int128)x * 0xcccccccccccccccdul >> 64) >> 3; }" },
+    { "product_wide_near", '?', "ul product_wide_near(ul x) { return x / 10; }", "ul product_wide_near(ul x) { return (ul)((unsigned __int128)x * 0xccccccccccccccccul >> 64) >> 3; }" },
+    { "product_carry", '=', "ul product_carry(ul x) { return x / 7; }", "ul product_carry(ul x) { return (((x - (ul)((unsigned __int128)x * 0x2492492492492493ul >> 64)) >> 1) + (ul)((unsigned __int128)x * 0x2492492492492493ul >> 64)) >> 2; }" },
+    { "product_no_carry", '!', "ul product_no_carry(ul x) { return x / 7; }", "ul product_no_carry(ul x) { return (ul)((unsigned __int128)x * 0x2492492492492493ul >> 64) >> 2; }" },
+    { "product_three", '=', "long product_three(long x) { return x / 3; }", "long product_three(long x) { return (long)((__int128)x * 0x5555555555555556l >> 64) + (long)((ul)x >> 63); }" },
+    { "product_minus", '=', "long product_minus(long x) { return x / -3; }", "long product_minus(long x) { return -((long)((__int128)x * 0x5555555555555556l >> 64) + (long)((ul)x >> 63)); }" },
+    { "product_byte", '=', "unsigned product_byte(unsigned x) { return (x & 255) / 10u; }", "unsigned product_byte(unsigned x) { return (unsigned)((ul)(x & 255) * 205ul >> 11); }" },
+    { "product_short", '!', "unsigned product_short(unsigned x) { return (x & 65535) / 10u; }", "unsigned product_short(unsigned x) { return (unsigned)((ul)(x & 65535) * 205ul >> 11); }" },
+    { "product_rest", '=', "unsigned product_rest(unsigned x) { return x % 1000; }", "unsigned product_rest(unsigned x) { return x - (unsigned)((ul)x * 0x10624dd3ul >> 38) * 1000; }" },
+    { "product_rest_bad", '!', "unsigned product_rest_bad(unsigned x) { return x % 1000; }", "unsigned product_rest_bad(unsigned x) { return x - (unsigned)((ul)x * 0x10624dd3ul >> 38) * 1001; }" },
+    { "product_even", '=', "ul product_even(ul x) { return x / 28; }", "ul product_even(ul x) { return (ul)((unsigned __int128)(x >> 2) * 0x4924924924924925ul >> 64) >> 1; }" },
+    { "product_twice", '!', "ul product_twice(ul x) { return x / 28; }", "ul product_twice(ul x) { return (ul)((unsigned __int128)(x >> 2) * 0x4924924924924925ul >> 64); }" },
     { "code_missing", '!', "int code_missing(int x) { return x; }", BUSTER_EQ_ASM("code_missing", "") },
     // Memory: which stores and loads may change places, and which bytes are touched.
     { "stores", '=', "void stores(int* p) { p[0] = 1; p[1] = 2; }", "void stores(int* p) { p[1] = 2; p[0] = 1; }" },
