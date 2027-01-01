@@ -215,16 +215,29 @@ long F(unreached)(int* p, int* q, long n, long k)
     return s;
 }
 
+// Values of floating point aren't chosen, but they may choose, also if one is no number.
+// CODE floats cmov==1
 long F(floats)(int* p, int* q, long n, long k)
 {
-    const double a = p[0];
-    const double b = p[1];
-    return (long)((a < b ? a : b) * 4) + (a == b ? 1 : 2);
+    const double zero = p[0] & 1;
+    const double a = p[0] / zero;
+    const double b = p[1] / zero;
+    return (long)((a < b ? 2.5 : 1.0) * 4) + (a <= b ? n : k);
+}
+
+// Equal takes two flags, and a jump in any case.
+// CODE equal cmov==0
+long F(equal)(int* p, int* q, long n, long k)
+{
+    const double zero = p[0] & 1;
+    const double a = p[0] / zero;
+    const double b = p[1] / zero;
+    return (a == b ? n : k) * 3 + (a != a ? 1 : 2);
 }
 
 #define ALL(X) \
     X(larger, 0) X(absolute, 0) X(clamp, 0) X(nested, 0) X(both, 0) X(either, 0) X(exchange, 0) X(pointer, 0) X(most, 0) X(odd, 0) X(next, 0) X(shared, 0) X(before, 0) X(loads, 2) X(divides, 0) \
-        X(stores, 0) X(seen, 0) X(effects, 0) X(unreached, 0) X(floats, 0)
+        X(stores, 0) X(seen, 0) X(effects, 0) X(unreached, 0) X(floats, 0) X(equal, 0)
 
 #define EACH1(name, null) EACH(name)
 ALL(EACH1)

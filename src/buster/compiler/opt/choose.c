@@ -194,6 +194,13 @@ static bool wf_choose_is_odd(const WfOptFunc* fn, uint32_t v)
     return bits < fn->inst_count && fn->insts[bits].op == WF_IR_OP_AND && (wf_choose_const(fn, fn->insts[bits].op1, 1) || wf_choose_const(fn, fn->insts[bits].op0, 1));
 }
 
+// Whether V says that two floating point values are equal, or that they aren't. That takes two flags, and so a jump even for a truth value.
+static bool wf_choose_two_flags(const WfOptFunc* fn, uint32_t v)
+{
+    const uint32_t kind = v < fn->inst_count && fn->insts[v].op == WF_IR_OP_FCMP ? wf_ir_aux_lo(fn->aux[v].imm_u64) & BUSTER_WF_IR_FCMP_PRED_MASK : WF_IR_FCMP_COUNT;
+    return kind == WF_IR_FCMP_OEQ || kind == WF_IR_FCMP_UNE;
+}
+
 // The row that is YES if TEST holds and else NO, which differ. A truth value beside a constant is a bit of logic.
 static WfOptInst wf_choose_select(const WfOptFunc* fn, uint8_t ty, uint32_t test, uint32_t yes, uint32_t no)
 {
@@ -487,7 +494,7 @@ static void wf_choose_block(WfChoose* w, uint32_t b)
         {
             next += 1;
         }
-        good = good && (next == fn->block_count || next == j || fn->blocks[next].pred_count != 0);
+        good = good && (next == fn->block_count || next == j || fn->blocks[next].pred_count != 0) && !wf_choose_two_flags(fn, in.op0);
         const bool whole = join->pred_count == 2 && join->inst_off == end && (join->flags & BUSTER_WF_BB_ADDR_TAKEN) == 0 && (join->hw_count == 0 || homes == 0 || join->hw_off == writes);
         homes += whole ? join->hw_count : 0;
         good = good && homes <= BUSTER_WF_CHOOSE_WRITES && (whole || join->phi_count == 0) && join->phi_count <= BUSTER_WF_CHOOSE_SELECTS;

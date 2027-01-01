@@ -402,7 +402,7 @@ static uint32_t wf_values_find(WfValues* w)
         {
             // Byte K of each group of four is the operation of a row.
             const __m512i heads = _mm512_and_si512(wf_ir_heads16(fn, at + 16 * k), _mm512_set1_epi32(0xFF));
-            ops = _mm512_or_si512(ops, _mm512_sll_epi32(heads, _mm_cvtsi32_si128((int)(8 * k))));
+            ops = _mm512_or_si512(ops, _mm512_sllv_epi32(heads, _mm512_set1_epi32((int)(8 * k))));
         }
         const __m512i kinds = _mm512_permutex2var_epi8(low, ops, high);
         // To the order of the rows: byte K of group G is row 16 K + G.

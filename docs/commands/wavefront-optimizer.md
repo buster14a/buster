@@ -117,7 +117,7 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   semantics. The checker's file header lists moves left to codegen. The checker independently derives System V argument,
   parameter and result locations, NaN comparison direction and register clobbers.
   `--faults` (`tests/compiler/opt/b2_faults.c`)
-  changes one thing at a time in B2's finished output, 47 classes sampled across the module, and fails if the checker
+  changes one thing at a time in B2's finished output, 49 classes sampled across the module, and fails if the checker
   accepts one, unless the change did nothing: the location already held the right value, or a borrowed register's value
   was not read again, by the test's own walk over the unchanged stream. `wf_gates` runs it on `sqlite3.wfir`, `lvm.wfir`
   and `samples/compiler/opt/b2/faults.c`, the last also under ASan+UBSan. Thirteen more classes need values of 32 or
@@ -430,7 +430,7 @@ never in a second one here.
 **B1 folds constants** as it emits (`wf_b1_fold`): integer operations and conversions of up to 64 bits on constants, and
 operations that a constant leaves without effect. A multiplication by a power of two is a shift, which an address can hold. A
 division by zero, one that overflows, and a shift past the width stay as they are, since they may never run.
-Other divisions by constants go just before B2 ([how](../../src/buster/compiler/opt/divide.c)).
+B1 expands other divisions by constants as well ([the passes](wavefront-passes.md)).
 
 **K-Emit** (`compiler/opt/x86_64/emit.c`) turns B2's allocated operations into the encoder's, one instruction each:
 
