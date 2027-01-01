@@ -1240,6 +1240,13 @@ static WfB2vSum wf_b2v_sum(const WfB2vCtx* c, uint32_t v, bool whole, uint32_t b
             todo_shift[top + 1u] = sh;
             top += 2u;
         }
+        else if (ins->op == WF_IR_OP_SUB && wide && wf_b2v_const_i32(c, ins->op1, &by))
+        {
+            s.constant -= (uint64_t)(int64_t)by << sh;
+            todo[top] = ins->op0;
+            todo_shift[top] = sh;
+            top += 1;
+        }
         else if (ins->op == WF_IR_OP_SHL && wide && wf_b2v_const_i32(c, ins->op1, &by) && by >= 0 && sh + (uint32_t)by <= 3u)
         {
             todo[top] = ins->op0;
@@ -1729,7 +1736,7 @@ static bool wf_b2v_arith_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const Wf
         }
         else
         {
-            ok = (ins->op == WF_IR_OP_ADD || ins->op == WF_IR_OP_MUL) && m->op == WF_MOP2_LEA_SIB && (w == 4u || w == 8u) && wf_b2v_is_lea(c, i, m, w);
+            ok = (ins->op == WF_IR_OP_ADD || ins->op == WF_IR_OP_SUB || ins->op == WF_IR_OP_MUL) && m->op == WF_MOP2_LEA_SIB && (w == 4u || w == 8u) && wf_b2v_is_lea(c, i, m, w);
         }
     }
     return ok;

@@ -3,19 +3,19 @@
 // Sums and products that are one lea, and bytes in the other order as one bswap (#7032).
 #include "pairs.h"
 
-// CODE add lea==1 moves==0
+// CODE add lea==1 moves==2
 long F(add)(int* p, int* q, long n, long k)
 {
     return n + k;
 }
 
-// CODE three lea==1 imul==0 moves==0
+// CODE three lea==1 imul==0 moves==1
 long F(three)(int* p, int* q, long n, long k)
 {
     return k * 3;
 }
 
-// CODE five lea==1 imul==0 moves==0
+// CODE five lea==1 imul==0 moves==1
 long F(five)(int* p, int* q, long n, long k)
 {
     return 5 * k;
@@ -27,13 +27,13 @@ long F(nine)(int* p, int* q, long n, long k)
     return (int)((unsigned)k * 9);
 }
 
-// CODE odd lea==1 imul==0 moves==0
+// CODE odd lea==1 imul==0 moves==1
 long F(odd)(int* p, int* q, long n, long k)
 {
     return k * 3 + 1;
 }
 
-// CODE sum lea==1 moves==0
+// CODE sum lea==1 moves==2
 long F(sum)(int* p, int* q, long n, long k)
 {
     return n + k - 100;
@@ -120,8 +120,34 @@ long F(not_unsigned)(int* p, int* q, long n, long k)
     return (x >> 24) | ((x >> 8) & 0xff00) | (int)(((unsigned)x << 8) & 0xff0000) | (int)((unsigned)x << 24);
 }
 
+// More values than registers that a call leaves alone: one that the last sum adds stands in the frame, and a lea can't read it there.
+long F(pressed)(int* p, int* q, long n, long k)
+{
+    const long a = outside(n);
+    const long b = outside(k);
+    const long c = outside(a);
+    const long d = outside(b);
+    const long e = outside(c);
+    const long f = outside(d);
+    const long g = outside(e ^ 1);
+    return a * 2 + b * 7 + c * 11 + d * 13 + e * 17 + f * 19 + g * 1000 + n + k + a;
+}
+
+// The same with a sum that ends in one addition.
+long F(pressed_sum)(int* p, int* q, long n, long k)
+{
+    const long a = outside(n);
+    const long b = outside(k);
+    const long c = outside(a);
+    const long d = outside(b);
+    const long e = outside(c);
+    const long f = outside(d);
+    const long g = outside(e);
+    return (b ^ c ^ d ^ e ^ f ^ g ^ n ^ k) + a;
+}
+
 #define ALL(X) \
-    X(add) X(three) X(five) X(nine) X(odd) X(sum) X(forty) X(seven) X(element) X(wraps) X(swap) X(swap_masked) X(swap_long) X(not_shift) X(not_mask) X(not_one) X(not_unsigned)
+    X(add) X(three) X(five) X(nine) X(odd) X(sum) X(forty) X(seven) X(element) X(wraps) X(swap) X(swap_masked) X(swap_long) X(not_shift) X(not_mask) X(not_one) X(not_unsigned) X(pressed) X(pressed_sum)
 
 ALL(EACH)
 

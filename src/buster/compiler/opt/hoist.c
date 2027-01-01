@@ -6,8 +6,8 @@
 // The rows go to the end of the block that leads into the loop, which has no other way out. Loops are looked at from the outside in, so a row goes as far out as it
 // can at once.
 //   - A row that could fault runs there only if it would have run anyway. That is so in the loop's first block. The block behind the first one's test runs only
-//     if there is a turn. So that test is copied in front of the loop, and the rows go behind the copy, to a block of their own. The
-//     loop then starts behind its test, and has it at the end of each turn.
+//     if there is a turn. So that test is copied in front of the loop, and the rows go behind the copy, to a block of their own, which leads to the loop.
+//     A row that couldn't fault goes there as well if it needs one that could.
 //   - Which rows are worth it: those that take an instruction. An address's distance and an index's scale go along with what needs them, and stay otherwise. A
 //     constant is made again where it's needed.
 //   - Each value holds a register for the whole loop. So a loop takes BUSTER_WF_HOIST_VALUES of them, and none if it calls a function, which leaves only
@@ -157,7 +157,7 @@ static bool wf_hoist_blocks(WfHoist* w, uint32_t h, uint32_t loop, uint32_t* fro
     return ok && *from != UINT32_MAX && (head->flags & BUSTER_WF_BB_ADDR_TAKEN) == 0;
 }
 
-// Whether the test of loop L, whose blocks were found, may be copied in front of it. What the test computes may not be read elsewhere, since the loop then starts behind it.
+// Whether the test of loop L, whose blocks were found, may be copied in front of it. What the test computes may not be read behind the loop, since the copy leads there as well.
 static bool wf_hoist_guards(WfHoist* w, WfHoistLoop* l, uint32_t loop)
 {
     const WfOptFunc* const fn = w->fn;
@@ -172,10 +172,8 @@ static bool wf_hoist_guards(WfHoist* w, WfHoistLoop* l, uint32_t loop)
         const bool in = w->seen[yes] == loop;
         l->inside = in ? yes : no;
         l->outside = in ? no : yes;
-        const WfOptBlock* const inside = &fn->blocks[l->inside];
         const WfOptBlock* const outside = &fn->blocks[l->outside];
-        ok = in != (w->seen[no] == loop) && inside->pred_count == 1 && inside->phi_count == 0 && l->inside != l->head && outside->phi_count == 0 &&
-             ((inside->flags | outside->flags) & BUSTER_WF_BB_ADDR_TAKEN) == 0;
+        ok = in != (w->seen[no] == loop) && outside->phi_count == 0 && (outside->flags & BUSTER_WF_BB_ADDR_TAKEN) == 0;
     }
     uint32_t rows = 0;
     for (uint32_t i = first; i < last && ok; i += 1)
@@ -186,7 +184,7 @@ static bool wf_hoist_guards(WfHoist* w, WfHoistLoop* l, uint32_t loop)
         ok = !stays || (wf_ir_op_traits[in.op] & WF_IR_TR_PURE) != 0 || (in.op == WF_IR_OP_LOAD && in.flags == 0);
     }
     ok = ok && rows <= BUSTER_WF_HOIST_TEST;
-    // The rows of the test that stay have no readers but the test itself. They stand in front of all that reads them, but for phis.
+    // Of the readers of the rows that stay, which stand behind them but for phis, each has to be in the loop.
     ok = ok && w->budget >= fn->inst_count;
     w->budget -= ok ? fn->inst_count : 0;
     const __m512i low = _mm512_load_si512((const void*)wf_copy_operands);
@@ -205,7 +203,8 @@ static bool wf_hoist_guards(WfHoist* w, WfHoistLoop* l, uint32_t loop)
             for (uint32_t some = reads; some != 0; some &= some - 1)
             {
                 const uint32_t* const words = (const uint32_t*)(const void*)(fn->insts + i);
-                ok = ok && w->to[words[__builtin_ctz(some)]] != 0;
+                const uint32_t word = (uint32_t)__builtin_ctz(some);
+                ok = ok && (w->to[words[word]] != 0 || w->seen[wf_values_block(w->values->starts, w->values->before, i + word / 4)] == loop);
             }
         }
     }
@@ -217,11 +216,21 @@ static bool wf_hoist_guards(WfHoist* w, WfHoistLoop* l, uint32_t loop)
     {
         ok = fn->call_args[i] - first >= last - first || w->to[fn->call_args[i]] != 0;
     }
+    // Writes to homes that read one: as many of all as of the loop's.
+    uint32_t written = 0;
     for (uint32_t i = 0; i < fn->home_write_count && ok; i += 1)
     {
-        ok = fn->home_writes[i].val - first >= last - first || w->to[fn->home_writes[i].val] != 0;
+        written += fn->home_writes[i].val - first < last - first ? 1 : 0;
     }
-    return ok;
+    for (uint32_t k = 0; k < w->count && written != 0; k += 1)
+    {
+        const WfOptBlock* const blk = &fn->blocks[w->body[k]];
+        for (uint32_t i = blk->hw_off; i < blk->hw_off + blk->hw_count; i += 1)
+        {
+            written -= fn->home_writes[i].val - first < last - first ? 1 : 0;
+        }
+    }
+    return ok && written == 0;
 }
 
 // Marks row I of a loop with the header H, and what it needs to go along with it. WHERE is what TO gets. What the header has goes in front of the copy of its test, which
@@ -482,7 +491,7 @@ static WfOptFunc* wf_hoist_copy(WfOptIrArena* arena, WfOptFunc* fn, const WfHois
     {
         guards += plan->loops[l].guarded ? 1 : 0;
         room += plan->loops[l].guarded ? fn->blocks[plan->loops[l].head].inst_count + 4 : 0;
-        edges += plan->loops[l].guarded ? 2 + fn->blocks[plan->loops[l].inside].pred_count + 1 + fn->blocks[plan->loops[l].outside].pred_count + 1 + 2 * guards : 0;
+        edges += plan->loops[l].guarded ? 1 + fn->blocks[plan->loops[l].outside].pred_count + 1 + guards : 0;
     }
     bool ok = wf_copy_room(arena, &w.copy, room, guards, 0);
     WfOptFunc* const out = &w.copy.out.fn;
@@ -581,39 +590,27 @@ static WfOptFunc* wf_hoist_copy(WfOptIrArena* arena, WfOptFunc* fn, const WfHois
                 const uint32_t jump = out->inst_count;
                 wf_rewrite_op(&w.copy.out, WF_IR_OP_BR, WF_IR_TY_VOID, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0);
                 front->inst_count = out->inst_count - front->inst_off;
-                // Edges: FROM no longer leads to the test but to the new block and out of the loop, and the new block to the one behind the test.
+                // Edges: FROM leads to the new block and out of the loop, and the new block to the loop's test, where it takes FROM's place.
                 WfOptBlock* const from = &out->blocks[l->from];
-                WfOptBlock* const head = &out->blocks[l->head];
+                const WfOptBlock* const head = &out->blocks[l->head];
                 const bool yes = out->insts[from->inst_off + from->inst_count - 1].op1 == l->front;
-                uint32_t gone = 0;
-                while (out->preds[head->pred_off + gone] != l->from)
+                uint32_t place = 0;
+                while (out->preds[head->pred_off + place] != l->from)
                 {
-                    gone += 1;
+                    place += 1;
                 }
-                const uint32_t old = head->pred_count - 1;
-                const uint32_t other = out->preds[head->pred_off + old];
-                out->preds[head->pred_off + gone] = other;
-                head->pred_count = old;
-                for (uint32_t s = 0; gone != old && s < out->blocks[other].succ_count; s += 1)
-                {
-                    uint32_t ord = 0;
-                    if (wf_opt_term_succ_at(out, other, s, &ord) == l->head && ord == old)
-                    {
-                        wf_opt_term_set_edge_ord(out, other, s, gone);
-                    }
-                }
+                out->preds[head->pred_off + place] = l->front;
+                out->aux[jump].imm_u64 = wf_ir_aux_pack(l->head, place);
                 from->succ_off = out->succ_count;
                 from->succ_count = 2;
                 out->succs[out->succ_count + (yes ? 0 : 1)] = l->front;
                 out->succs[out->succ_count + (yes ? 1 : 0)] = l->outside;
                 front->succ_off = out->succ_count + 2;
                 front->succ_count = 1;
-                out->succs[front->succ_off] = l->inside;
+                out->succs[front->succ_off] = l->head;
                 out->succ_count += 3;
-                const uint32_t in = wf_hoist_pred(out, l->front, l->from);
-                wf_opt_term_set_edge_ord(out, l->from, yes ? 0 : 1, in);
+                wf_opt_term_set_edge_ord(out, l->from, yes ? 0 : 1, wf_hoist_pred(out, l->front, l->from));
                 wf_opt_term_set_edge_ord(out, l->from, yes ? 1 : 0, wf_hoist_pred(out, l->outside, l->from));
-                out->aux[jump].imm_u64 = wf_ir_aux_pack(l->inside, wf_hoist_pred(out, l->inside, l->front));
             }
         }
         saved = ok ? wf_copy_take(arena, &w.copy, fn) : NULL;

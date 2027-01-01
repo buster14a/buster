@@ -37,7 +37,7 @@ long F(clamp)(int* p, int* q, long n, long k)
 // CODE nested branches==0 cmov>=2
 long F(nested)(int* p, int* q, long n, long k)
 {
-    return k > 9 ? 9 : k < 0 ? n : k;
+    return k > 9 ? 9l : k < 0 ? n : k;
 }
 
 // CODE both branches==0

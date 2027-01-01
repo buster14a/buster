@@ -5349,9 +5349,10 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_alu(const WfOptSoAFunc* sf, 
                 wf_b2_soa_fold(folded, match_bits, rhs);
             }
             const uint32_t shift = op == WF_IR_OP_MUL ? wf_b2_soa_lea_shift(imm) : 0;
-            WfOptMop* const sum = op == WF_IR_OP_ADD && (w == 4 || w == 8) && (sf_op[a] == WF_IR_OP_ADD || sf_op[a] == WF_IR_OP_MUL)
-                                      ? wf_b2_soa_match_sum(sf, ctx, folded, match_bits, cur_m, b, i, w, vd, a, imm)
-                                      : cur_m;
+            // What a lea adds for a constant that is subtracted, if there is such a number.
+            const bool adds = (op == WF_IR_OP_ADD || (op == WF_IR_OP_SUB && imm != INT32_MIN)) && (w == 4 || w == 8);
+            const int32_t disp = op == WF_IR_OP_SUB && adds ? -imm : imm;
+            WfOptMop* const sum = adds && (sf_op[a] == WF_IR_OP_ADD || sf_op[a] == WF_IR_OP_MUL) ? wf_b2_soa_match_sum(sf, ctx, folded, match_bits, cur_m, b, i, w, vd, a, disp) : cur_m;
             if (sum != cur_m)
             {
                 cur_m = sum;
@@ -5360,10 +5361,10 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_alu(const WfOptSoAFunc* sf, 
             {
                 cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_SIB, w, wf_b2_pack_cc_scale(0u, (uint8_t)shift, false), 0u, i, vd, a, a, ni, 0, 0u);
             }
-            else if (op == WF_IR_OP_ADD && (w == 4u || w == 8u) && use_cnt[a] > 1u)
+            else if (adds && use_cnt[a] > 1)
             {
-                cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_SIB, w, wf_b2_pack_cc_scale(0u, 0u, wf_b2_fits_i8(imm)), 0u,
-                                         i, vd, a, ni, ni, imm, 0u);
+                cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_SIB, w, wf_b2_pack_cc_scale(0u, 0u, wf_b2_fits_i8(disp)), 0u,
+                                         i, vd, a, ni, ni, disp, 0u);
             }
             else
             {

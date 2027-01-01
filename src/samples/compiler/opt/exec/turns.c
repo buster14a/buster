@@ -79,7 +79,7 @@ long F(bound)(int* p, int* q, long n, long k)
 }
 
 // The store may change what Q has.
-// CODE stored inside>=2
+// CODE stored inside==1
 long F(stored)(int* p, int* q, long n, long k)
 {
     long s = 0;

@@ -3,9 +3,9 @@
 // Values that are there already (#7029, #7063): an integer operation that an earlier row has done, and a load of what one has read, are read from
 // that row. Runs on B1's finished rows, before the other passes in front of B2. The rows that nobody reads any more go with K-LiveDCE.
 //
-// First a guess, 16 rows at a time (wf_values_hash): each row gets a hash of its operation, its constant and its operands. An operand that stands up to three rows
-// above counts by its own hash, since B1 writes each use of an address or a constant anew, and one further up by its number. Equal hashes on one path make a
-// pair. Then each pair is looked at closely (wf_values_match). A pair in twenty rows is what the scalar part has to do.
+// First a guess, 16 rows at a time (wf_values_hash): each row gets a hash of its operation, its constant and the hashes of its operands, since B1 writes each use of an
+// address or a constant anew. Equal hashes on one path make a pair. Then each pair is looked at closely (wf_values_match). A pair in twenty rows is what the scalar part has to
+// do.
 //   - The earlier row has to be in the same block, or in one that leads here by edges into blocks with no other way in, at most BUSTER_WF_VALUES_UP
 //     of them. All its rows have run then. Beyond that there is next to nothing to find (buster#5694's census). The first block of such a path is part of
 //     what is looked up, so that most pairs are good.
@@ -20,7 +20,8 @@
 
 #include <buster/compiler/opt/rewrite.c>
 
-#define BUSTER_WF_VALUES_SLOTS 512 // a power of two
+#define BUSTER_WF_VALUES_SLOTS 2048 // the most, a power of two
+#define BUSTER_WF_VALUES_ROUNDS 6   // operations behind each other in 16 rows that a hash knows
 #define BUSTER_WF_VALUES_UP 8      // blocks that a value is looked for in
 #define BUSTER_WF_VALUES_STORES 8  // stores between two loads
 #define BUSTER_WF_VALUES_FEW 16     // rows that are gone, for which a filter tells more than it costs
@@ -424,23 +425,20 @@ static inline __attribute__((always_inline)) __m512i wf_values_column(const __m5
     return _mm512_mask_mov_epi64(_mm512_permutex2var_epi32(in[0], picks, in[1]), 0xF0, _mm512_permutex2var_epi32(in[2], picks, in[3]));
 }
 
-// The hash of operand V of the 16 rows from AT on: that of the row it names if that is up to three rows above, and else its number. NOW has the hashes of these
-// rows as far as they are known, and OLD those of the 16 rows above.
-static inline __attribute__((always_inline)) __m512i wf_values_operand(__m512i v, const __mmask16* above, __m512i now, __m512i old)
+// The hashes of the rows that the operands V of 16 rows name, of which FAR stand above these 16, and for what isn't a row its number. HASH has those of all rows above.
+static inline __attribute__((always_inline)) __m512i wf_values_above(__m512i v, __mmask16 far, const uint32_t* hash)
 {
-    __m512i h = _mm512_mask_mov_epi32(v, above[0], _mm512_alignr_epi32(now, old, 15));
-    h = _mm512_mask_mov_epi32(h, above[1], _mm512_alignr_epi32(now, old, 14));
-    return _mm512_mask_mov_epi32(h, above[2], _mm512_alignr_epi32(now, old, 13));
+    return _mm512_mask_i32gather_epi32(v, far, v, (const void*)hash, 4);
 }
 
-// Gives each row of FN a hash of what it computes, or for one that isn't known by that, its number. Rows that compute the same by rows that stand alike get the same.
+// Gives each row of FN a hash of what it computes, by the hashes of its operands, or its number if it isn't known by that. So rows that compute the same by rows that do get the
+// same, wherever these stand.
 static BUSTER_B2_OUTLINE void wf_values_hash(const WfValues* w)
 {
     const WfOptFunc* const fn = w->fn;
     const __m512i low = _mm512_load_si512((const void*)wf_values_ops);
     const __m512i high = _mm512_load_si512((const void*)(wf_values_ops + 64));
     __m512i index = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-    __m512i old = _mm512_setzero_si512();
     for (uint32_t i = 0; i < fn->inst_count; i += 16)
     {
         const uint32_t left = 4 * (fn->inst_count - i);
@@ -457,27 +455,23 @@ static BUSTER_B2_OUTLINE void wf_values_hash(const WfValues* w)
         const __m512i y = wf_values_column(in, 2);
         const __m512i kinds = _mm512_permutex2var_epi8(low, head, high);
         const __mmask16 hashed = _mm512_test_epi32_mask(kinds, _mm512_set1_epi32(BUSTER_WF_VALUES_HASHED));
-        const __m512i dx = _mm512_sub_epi32(index, x);
-        const __m512i dy = _mm512_sub_epi32(index, y);
-        __mmask16 ax[3];
-        __mmask16 ay[3];
-        for (uint32_t k = 0; k < 3; k += 1)
-        {
-            // No operand is all ones, and the first rows aren't behind it.
-            ax[k] = _mm512_cmpeq_epi32_mask(dx, _mm512_set1_epi32((int)k + 1)) & _mm512_cmplt_epu32_mask(x, index);
-            ay[k] = _mm512_cmpeq_epi32_mask(dy, _mm512_set1_epi32((int)k + 1)) & _mm512_cmplt_epu32_mask(y, index);
-        }
+        const __m512i start = _mm512_set1_epi32((int)i);
+        const __m512i fx = wf_values_above(x, _mm512_mask_cmplt_epu32_mask(hashed, x, start), w->hash);
+        const __m512i fy = wf_values_above(y, _mm512_mask_cmplt_epu32_mask(hashed, y, start), w->hash);
+        // Which operands are of these 16 rows. Their places there are the low bits of their numbers.
+        const __mmask16 nx = _mm512_cmplt_epu32_mask(_mm512_sub_epi32(x, start), _mm512_set1_epi32(16));
+        const __mmask16 ny = _mm512_cmplt_epu32_mask(_mm512_sub_epi32(y, start), _mm512_set1_epi32(16));
         const __m512i own = _mm512_add_epi32(_mm512_mullo_epi32(head, _mm512_set1_epi32((int)0x85EBCA77)), _mm512_mullo_epi32(wf_values_column(aux, 0), _mm512_set1_epi32((int)0xC2B2AE3D)));
-        // A constant, the shift of an index by it, the sum with a pointer and the load behind that are four rounds. What is further up counts as an operation alone.
+        // A conversion, its extension to an index, the shift of that by a constant, the sum with a pointer and the load behind that are five rounds, and what is done with it the
+        // sixth. What is further up in these rows counts as an operation alone.
         __m512i now = _mm512_mask_mov_epi32(index, hashed, own);
-        for (uint32_t round = 0; round < 4; round += 1)
+        for (uint32_t round = 0; round < BUSTER_WF_VALUES_ROUNDS; round += 1)
         {
-            const __m512i hx = _mm512_mullo_epi32(wf_values_operand(x, ax, now, old), _mm512_set1_epi32((int)0x9E3779B1));
-            const __m512i hy = _mm512_mullo_epi32(wf_values_operand(y, ay, now, old), _mm512_set1_epi32((int)0x27D4EB2F));
+            const __m512i hx = _mm512_mullo_epi32(_mm512_mask_permutexvar_epi32(fx, nx, x, now), _mm512_set1_epi32((int)0x9E3779B1));
+            const __m512i hy = _mm512_mullo_epi32(_mm512_mask_permutexvar_epi32(fy, ny, y, now), _mm512_set1_epi32((int)0x27D4EB2F));
             now = _mm512_mask_mov_epi32(index, hashed, _mm512_xor_si512(_mm512_add_epi32(own, hx), _mm512_rol_epi32(hy, 13)));
         }
         _mm512_storeu_si512((void*)(w->hash + i), now);
-        old = now;
         index = _mm512_add_epi32(index, _mm512_set1_epi32(16));
     }
 }
@@ -571,7 +565,8 @@ static bool wf_values_run(WfOptIrArena* arena, WfValues* w, uint32_t asks, WfOpt
     bool full = false;
     if (asks > 1)
     {
-        const uint32_t bits = n < 64 ? 5 : n < 256 ? 7 : 9;
+        // A later row takes the slot of an earlier one, so there are some more than rows that ask.
+        const uint32_t bits = n < 64 ? 7 : n < 1024 ? 9 : 11;
         WfValuesSlot slots[BUSTER_WF_VALUES_SLOTS];
         memset(slots, 0, ((size_t)1 << bits) * sizeof(slots[0]));
         memset(w->gone, 0, sizeof(w->gone));
