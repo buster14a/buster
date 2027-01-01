@@ -66,7 +66,7 @@ inherit its portability layers, build system, or performance-acceptance machiner
   the destination or a cast of the result.
 - Keep an explicit type when the expression depends on it. For example,
   `~0u` and `~0` give different values when converted to `uint64_t` on
-  our hosts. Leave existing code alone; don't sweep it for suffixes.
+  our hosts.
 
 ## Base header and branch hints
 
