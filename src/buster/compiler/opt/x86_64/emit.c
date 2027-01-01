@@ -4046,12 +4046,14 @@ static bool wf_ke_leaves(const WfOptFunc* fn, const WfOptB2FuncOut* b2, const ui
 static BUSTER_B2_OUTLINE const uint32_t* wf_ke_turned(WfOptIrArena* arena, const WfOptFunc* fn, const WfOptB2FuncOut* b2)
 {
     const uint32_t n = b2->rpo_count;
-    uint32_t* const order = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)n * 4 + 1) * sizeof(*order), 64);
-    uint32_t turned = 0;
-    if (order != NULL)
+    // First, where it is aligned, since it has the headers' bits before anything else.
+    uint32_t* const spare = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)n * 4 + 1) * sizeof(*spare), 64);
+    const uint32_t* turned_order = b2->layout;
+    if (spare != NULL)
     {
-        uint32_t* const spare = order + n;
-        uint32_t* const last_of = spare + n; // for the place of a turned loop's header in the order of B2, its last block's. 0 for the others
+        uint32_t turned = 0;
+        uint32_t* const order = spare + n;
+        uint32_t* const last_of = order + n; // for the place of a turned loop's header in the order of B2, its last block's. 0 for the others
         // The headers are the places that a jump leads back to. Most blocks have one or two ways on.
         uint64_t* const heads = (uint64_t*)(void*)spare;
         uint32_t left = 0;
@@ -4137,8 +4139,9 @@ static BUSTER_B2_OUTLINE const uint32_t* wf_ke_turned(WfOptIrArena* arena, const
                 at += done[place] ^ 1;
             }
         }
+        turned_order = turned != 0 ? code : b2->layout;
     }
-    return turned != 0 ? order + 3 * (size_t)n : b2->layout;
+    return turned_order;
 }
 
 // Emits FN, which B2 allocated as B2 (without certificates or with them). OUT's buffers come from ARENA. HAS_THREAD_LOCALS

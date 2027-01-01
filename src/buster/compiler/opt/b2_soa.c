@@ -442,9 +442,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
             for (uint32_t b = 0u; b < nb; b += 1u)
             {
                 const WfOptBlock* const blk = &fn->blocks[b];
-                const uint64_t km =
-                    (blk->inst_count == 64u ? UINT64_MAX : ((UINT64_C(1) << blk->inst_count) - UINT64_C(1)))
-                    << blk->inst_off;
+                // A block that wf_choose_merge has emptied may stand behind the last row, which can be the 64th.
+                const uint64_t km = (blk->inst_count == 64 ? UINT64_MAX : ((uint64_t)1 << blk->inst_count) - 1) << (blk->inst_off & 63);
                 b_kill[b] = km;
                 b_gen[b] = 0u;
                 if (rpo_num[b] != UINT32_MAX)
