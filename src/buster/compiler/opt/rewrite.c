@@ -4,6 +4,11 @@
 // rows mostly stay as they are.
 #pragma once
 
+#include <buster/compiler/opt/ir.c>
+
+// For a part that stands alone in a profile, and away from the code that all functions need.
+#define BUSTER_WF_PASS_OUTLINE __attribute__((noinline, section(".text.unlikely.")))
+
 typedef struct WfRewrite WfRewrite;
 struct WfRewrite
 {

@@ -79,7 +79,7 @@ static uint32_t wf_divide_op(WfDivide* w, uint8_t op, uint8_t ty, uint32_t a, ui
     return w->fc == NULL                     ? wf_rewrite_op(&w->copy.out, op, ty, a, b, 0) | BUSTER_WF_COPY_NEW
            : b == BUSTER_WF_IR_VAL_NONE     ? wf_b1_emit_op1(w->fc, op, ty, a)
            : op == WF_IR_OP_SMULH || op == WF_IR_OP_UMULH ? wf_b1_emit_checked(w->fc, op, ty, 0, a, b, BUSTER_WF_IR_VAL_NONE, 0, 0, 0)
-                                                          : wf_b1_emit_op2(w->fc, op, ty, a, b);
+                                                          : wf_b1_emit_part(w->fc, op, ty, a, b);
 }
 
 static uint32_t wf_divide_literal(WfDivide* w, uint8_t ty, uint64_t n)
@@ -152,7 +152,7 @@ static uint32_t wf_divide_unsigned(WfDivide* w, uint8_t ty, uint32_t x, uint64_t
     {
         const uint32_t least = wf_divide_literal(w, WF_IR_TY_I64, d);
         const uint32_t reaches = w->fc == NULL ? wf_rewrite_op(&w->copy.out, WF_IR_OP_ICMP, WF_IR_TY_I1, x, least, WF_IR_ICMP_UGE) | BUSTER_WF_COPY_NEW
-                                               : wf_b1_emit_icmp(w->fc, WF_IR_ICMP_UGE, x, least);
+                                               : wf_b1_emit_checked(w->fc, WF_IR_OP_ICMP, WF_IR_TY_I1, 0, x, least, BUSTER_WF_IR_VAL_NONE, WF_IR_ICMP_UGE, 0, 0);
         q = wf_divide_op(w, WF_IR_OP_ZEXT, WF_IR_TY_I64, reaches, BUSTER_WF_IR_VAL_NONE);
     }
     else if (!low.carries && low.t < 64 && (most * low.m) >> 64 == 0)
@@ -331,7 +331,7 @@ static uint32_t wf_b1_remainder_bits(WfB1FnCtx* fc, uint32_t rem)
     if (rem + 1 == fc->remainder && rem < ssa->draft_count && ssa->cur_bb_contig && rem >= ssa->cur_bb_head)
     {
         const uint8_t ty = ssa->draft_inst[rem].ty;
-        out = wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, fc->remainder_of, wf_b1_emit_imm(fc, WF_IR_OP_ICONST, ty, fc->remainder_bits));
+        out = wf_b1_emit_part(fc, WF_IR_OP_AND, ty, fc->remainder_of, wf_b1_emit_imm(fc, WF_IR_OP_ICONST, ty, fc->remainder_bits));
     }
     return out;
 }

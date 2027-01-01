@@ -86,26 +86,41 @@ static uint32_t wf_hoist_kind(const WfOptFunc* fn, uint32_t i)
     return kind;
 }
 
+#define BUSTER_WF_HOIST_ALONGS 16 // values that one needs, at most
+
 // Whether value V is the same in each turn of loop number LOOP, whose first row is START. Rows that are worth moving were looked at before, in order, and what goes along is looked
-// at here, DEEP rows further on. A row that isn't of the loop has to stand before it: code that nothing leads to can jump into a loop, and read what never was there.
-static bool wf_hoist_same(const WfHoist* w, uint32_t v, uint32_t loop, uint32_t start, uint32_t deep)
+// at here. A row that isn't of the loop has to stand before it: code that nothing leads to can jump into a loop, and read what never was there.
+static bool wf_hoist_same(const WfHoist* w, uint32_t v, uint32_t loop, uint32_t start)
 {
     const WfOptFunc* const fn = w->fn;
     const uint32_t n = fn->inst_count;
-    bool same = v == BUSTER_WF_IR_VAL_NONE;
-    if (v < n)
+    uint32_t todo[BUSTER_WF_HOIST_ALONGS];
+    uint32_t count = 1;
+    bool same = true;
+    todo[0] = v;
+    for (uint32_t k = 0; k < count && same; k += 1)
     {
-        same = v < start || w->to[v] != 0 || w->state[v] == loop;
-        if (!same && deep != 0 && v <= w->end && wf_hoist_kind(fn, v) == BUSTER_WF_HOIST_ALONG)
+        const uint32_t x = todo[k];
+        if (x == BUSTER_WF_IR_VAL_NONE)
         {
-            const WfOptInst in = fn->insts[v];
-            const uint8_t reads = wf_copy_operands[in.op];
-            same = ((reads & 2) == 0 || wf_hoist_same(w, in.op0, loop, start, deep - 1)) && ((reads & 4) == 0 || wf_hoist_same(w, in.op1, loop, start, deep - 1));
+            // No operand.
         }
-    }
-    else if (!same)
-    {
-        same = w->written[v - n] != loop;
+        else if (x >= n)
+        {
+            same = w->written[x - n] != loop;
+        }
+        else if (x >= start && w->to[x] == 0 && w->state[x] != loop)
+        {
+            const WfOptInst in = fn->insts[x];
+            const uint8_t reads = wf_copy_operands[in.op];
+            same = x <= w->end && count + 2 <= BUSTER_WF_HOIST_ALONGS && wf_hoist_kind(fn, x) == BUSTER_WF_HOIST_ALONG;
+            if (same)
+            {
+                todo[count] = (reads & 2) != 0 ? in.op0 : BUSTER_WF_IR_VAL_NONE;
+                todo[count + 1] = (reads & 4) != 0 ? in.op1 : BUSTER_WF_IR_VAL_NONE;
+                count += 2;
+            }
+        }
     }
     return same;
 }
@@ -301,9 +316,12 @@ static bool wf_hoist_room(WfHoist* w)
     {
         const size_t n = w->fn->inst_count;
         w->state = wf_opt_ir_arena_zalloc(w->arena, (n * 2 + w->fn->home_count + 16) * sizeof(*w->state), 64);
-        w->to = w->state + n;
-        w->written = w->to + n;
-        wf_values_take(w->values);
+        if (w->state != NULL)
+        {
+            w->to = w->state + n;
+            w->written = w->to + n;
+            wf_values_take(w->values);
+        }
     }
     return w->state != NULL;
 }
@@ -367,7 +385,7 @@ static void wf_hoist_loop(WfHoist* w, uint32_t h)
                 {
                     const WfOptInst in = fn->insts[i];
                     const uint8_t reads = wf_copy_operands[in.op];
-                    bool same = ((reads & 2) == 0 || wf_hoist_same(w, in.op0, loop + 1, start, 4)) && ((reads & 4) == 0 || wf_hoist_same(w, in.op1, loop + 1, start, 4)) &&
+                    bool same = ((reads & 2) == 0 || wf_hoist_same(w, in.op0, loop + 1, start)) && ((reads & 4) == 0 || wf_hoist_same(w, in.op1, loop + 1, start)) &&
                                 ((kind & BUSTER_WF_HOIST_FAULTS) == 0 || b == h || b == inside) && count < BUSTER_WF_HOIST_FOUND;
                     if (same && in.op == WF_IR_OP_LOAD)
                     {
