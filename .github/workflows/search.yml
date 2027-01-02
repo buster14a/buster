@@ -38,6 +38,7 @@ on:
       - 'src/buster/tools/ci/search.c'
       - 'src/samples/compiler/search/**'
       - 'src/tests/compiler/search.h'
+      - 'src/tests/compiler/gen_model.h'
       - 'src/tests/compiler/gen.c'
       - 'src/tests/compiler/calls.c'
       - 'src/tests/compiler/tokfuzz.c'
