@@ -81,6 +81,11 @@ struct WfGateCfg
     char wf_cxx_bin[PATH_MAX];
     char wf_cxx_san_bin[PATH_MAX];
     char wf_cxx_check_bin[PATH_MAX];
+    // The persistent compilation daemon and thin client (#7276 Phase 1): Release and ASan+UBSan+LSan.
+    char wf_wfd_bin[PATH_MAX];
+    char wf_wfc_bin[PATH_MAX];
+    char wf_wfd_san_bin[PATH_MAX];
+    char wf_wfc_san_bin[PATH_MAX];
     // The MemorySanitizer and ThreadSanitizer drivers of the msan and tsan gates (#5467), which only --only builds.
     char wf_msan_bin[PATH_MAX];
     char wf_tsan_bin[PATH_MAX];
@@ -1554,12 +1559,14 @@ static bool wf_host_start_emulated(const WfGateCfg* cfg, const char* name, const
 // TSan drivers of the msan and tsan gates (#5467), the optimizing driver & unit test targets (#5522 Opt-1.1), the
 // C++ driver's three programs (#6135), the equiv gate's checker (#6249), the ASan+UBSan optimizing driver (#6142), the number
 // gate's two tests and two drivers (#6274), and the other host version's two drivers for the equiv gate (#6507).
-#define BUSTER_WF_BUILD_COUNT 29u
+#define BUSTER_WF_BUILD_COUNT 33u
 // The number gate's four (tests/compiler/gates_number.c): its test, also under UBSan, and the two drivers with a long double
 // of 64 bits.
 #define BUSTER_WF_BUILD_NUMBER 23u
 // The other host version's, which only a run with --other-arch builds.
 #define BUSTER_WF_BUILD_VERSION 27u
+// The persistent daemon and thin client (#7276 Phase 1): Release and ASan+UBSan+LSan.
+#define BUSTER_WF_BUILD_DAEMON 29
 static const char* const wf_build_names[BUSTER_WF_BUILD_COUNT] = {
     "buster-wf",
     "static buster-cc (no -lm)",
@@ -1590,6 +1597,10 @@ static const char* const wf_build_names[BUSTER_WF_BUILD_COUNT] = {
     "buster-opt, long double of 64 bits",
     "buster-cc, the other host version",
     "buster-opt, the other host version",
+    "buster-wfd",
+    "buster-wfc",
+    "ASan+UBSan buster-wfd-san",
+    "ASan+UBSan buster-wfc-san",
 };
 static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
     "build_wf.log",
@@ -1621,6 +1632,10 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
     "build_opt_cc_other.log",
     "build_cc_version.log",
     "build_opt_cc_version.log",
+    "build_wfd.log",
+    "build_wfc.log",
+    "build_wfd_san.log",
+    "build_wfc_san.log",
 };
 // The gates that use each build. A run compiles only what its selected gates use, and everything but the MSan and TSan
 // drivers when the build gate is selected alone (#5966).
@@ -1655,6 +1670,10 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "number",
     "equiv",
     "equiv",
+    "self",
+    "self",
+    "san",
+    "san",
 };
 static const char* const wf_gate_names[] = {
     "all", "build", "self", "tile", "ctest", "sqlite", "lua", "musl", "rad", "libraries", "skip", "tokfuzz", "objcheck", "opt", "san", "cxx", "calls", "msan", "tsan", "csmith", "equiv", "kernels", "versions", "number", "gen",
@@ -1678,7 +1697,8 @@ static bool wf_build_wanted(const WfGateCfg* cfg, uint32_t i, bool* alone)
     {
         *alone = !others;
     }
-    return (used || (!others && i != 4u && i != 5u)) && (i != 3u || cfg->ld_build) && (i < BUSTER_WF_BUILD_VERSION || cfg->other_flag_count != 0u);
+    return (used || (!others && i != 4u && i != 5u)) && (i != 3u || cfg->ld_build) &&
+           (i < BUSTER_WF_BUILD_VERSION || i >= BUSTER_WF_BUILD_DAEMON || cfg->other_flag_count != 0u);
 }
 
 static const char* wf_build_output(const WfGateCfg* cfg, uint32_t i)
@@ -1713,6 +1733,10 @@ static const char* wf_build_output(const WfGateCfg* cfg, uint32_t i)
         cfg->wf_other_obj[1],
         cfg->wf_version_obj[0],
         cfg->wf_version_obj[1],
+        cfg->wf_wfd_bin,
+        cfg->wf_wfc_bin,
+        cfg->wf_wfd_san_bin,
+        cfg->wf_wfc_san_bin,
     };
     return outputs[i];
 }
@@ -2544,6 +2568,84 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         row[k++] = (char*)cfg->wf_version_obj[which];
         row[k] = NULL;
     }
+
+    // Persistent compilation daemon (buster-wfd) and thin client (buster-wfc), Release and ASan+UBSan+LSan (#7276 Phase 1).
+    char wfd_c[PATH_MAX];
+    char wfc_c[PATH_MAX];
+    snprintf(wfd_c, sizeof(wfd_c), "%.3000s/src/buster/app/wfd.c", cfg->repo);
+    snprintf(wfc_c, sizeof(wfc_c), "%.3000s/src/buster/app/wfc.c", cfg->repo);
+    k = 0;
+    av[BUSTER_WF_BUILD_DAEMON][k++] = (char*)cfg->clang_bin;
+    k = wf_host_args(cfg, av[BUSTER_WF_BUILD_DAEMON], k);
+    av[BUSTER_WF_BUILD_DAEMON][k++] = "-O3";
+    av[BUSTER_WF_BUILD_DAEMON][k++] = "-fno-strict-aliasing";
+    av[BUSTER_WF_BUILD_DAEMON][k++] = "-fsigned-char";
+    av[BUSTER_WF_BUILD_DAEMON][k++] = "-ffp-contract=off";
+    av[BUSTER_WF_BUILD_DAEMON][k++] = "-Wall";
+    av[BUSTER_WF_BUILD_DAEMON][k++] = "-Wextra";
+    av[BUSTER_WF_BUILD_DAEMON][k++] = "-Werror";
+    av[BUSTER_WF_BUILD_DAEMON][k++] = "-fno-pie";
+    av[BUSTER_WF_BUILD_DAEMON][k++] = "-DBUSTER_WF_DAEMON=1";
+    av[BUSTER_WF_BUILD_DAEMON][k++] = src_inc;
+    av[BUSTER_WF_BUILD_DAEMON][k++] = wfd_c;
+    av[BUSTER_WF_BUILD_DAEMON][k++] = "-o";
+    av[BUSTER_WF_BUILD_DAEMON][k++] = (char*)cfg->wf_wfd_bin;
+    av[BUSTER_WF_BUILD_DAEMON][k++] = "-no-pie";
+    av[BUSTER_WF_BUILD_DAEMON][k] = NULL;
+
+    k = 0;
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = (char*)cfg->clang_bin;
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = "-Os";
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = "-ffreestanding";
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = "-fno-stack-protector";
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = "-fno-asynchronous-unwind-tables";
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = "-Wall";
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = "-Wextra";
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = "-Werror";
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = "-nostdlib";
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = "-static";
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = "-Wl,--build-id=none";
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = src_inc;
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = wfc_c;
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = "-o";
+    av[BUSTER_WF_BUILD_DAEMON + 1][k++] = (char*)cfg->wf_wfc_bin;
+    av[BUSTER_WF_BUILD_DAEMON + 1][k] = NULL;
+
+    k = 0;
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = (char*)cfg->clang_bin;
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-O0";
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-g";
+    k = wf_host_args(cfg, av[BUSTER_WF_BUILD_DAEMON + 2], k);
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-fno-strict-aliasing";
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-fsigned-char";
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-ffp-contract=off";
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-fsanitize=address,undefined";
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-fno-omit-frame-pointer";
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-Wall";
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-Wextra";
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-Werror";
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-DBUSTER_WF_DAEMON=1";
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = src_inc;
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = wfd_c;
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = "-o";
+    av[BUSTER_WF_BUILD_DAEMON + 2][k++] = (char*)cfg->wf_wfd_san_bin;
+    av[BUSTER_WF_BUILD_DAEMON + 2][k] = NULL;
+
+    k = 0;
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = (char*)cfg->clang_bin;
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = "-O0";
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = "-g";
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = "-DBUSTER_WF_CLIENT_LIBC=1";
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = "-fsanitize=address,undefined";
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = "-fno-omit-frame-pointer";
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = "-Wall";
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = "-Wextra";
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = "-Werror";
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = src_inc;
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = wfc_c;
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = "-o";
+    av[BUSTER_WF_BUILD_DAEMON + 3][k++] = (char*)cfg->wf_wfc_san_bin;
+    av[BUSTER_WF_BUILD_DAEMON + 3][k] = NULL;
 
     // Build what the selected gates use (#5966). calls and self share the two static C drivers on w3.
     // The comparison on w1 needs both of them too.
@@ -3800,6 +3902,23 @@ static bool wf_gate_self(const WfGateCfg* cfg)
     const bool opt_exec_ok = wf_gate_self_opt_exec(cfg);
     const bool spmd_ok = wf_gate_spmd(cfg);
     const bool tls_lbl_ok = wf_gate_self_tls_label_cap(cfg);
+    char daemon_log[PATH_MAX];
+    snprintf(daemon_log, sizeof(daemon_log), "%s/self-daemon.log", cfg->tmp_dir);
+    bool daemon_ok = wf_build_wait(cfg, BUSTER_WF_BUILD_DAEMON) && wf_build_wait(cfg, BUSTER_WF_BUILD_DAEMON + 1);
+    if (daemon_ok)
+    {
+        const int drc = wf_wait_proc(wf_fx_start(cfg, "daemon", cfg->wf_cc_bin, cfg->wf_wfd_bin, daemon_log, NULL, 0, 180));
+        daemon_ok = drc == 0;
+        if (!daemon_ok)
+        {
+            fprintf(stderr, "[self] FAIL: wf_gates --fixture daemon exited %d:\n", drc);
+            wf_print_file_tail(daemon_log, 4096);
+        }
+        else
+        {
+            printf("  [self] daemon fixtures (#7276 Phase 1: buster-wfd/buster-wfc blocking epoll/accept4, abstract+fs sockets, keepalive, batch given/reverse/shuffled, H12 inotify+statx-verify, H15 isolation, LRU+RSS cap, fallback) PASS\n");
+        }
+    }
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(steps); i += 1u)
     {
         const int rc = wf_wait_proc(pid[i]);
@@ -3858,7 +3977,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             printf("  [self] #5488 TLS raw-reloc dedicated label budget (15,800 ternary + 2,000 TLS runtime and --replay-mops PASS; 16,500 ternary overflow diagnosed) PASS\n");
         }
     }
-    return ok && limit_ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok && spmd_ok;
+    return ok && limit_ok && include_ok && opt_ok && opt_values_ok && opt_exec_ok && tls_lbl_ok && spmd_ok && daemon_ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -6694,6 +6813,19 @@ static bool wf_gate_batch_sanitized(const WfGateCfg* cfg, const char* tag, const
     return rc == 0;
 }
 
+static bool wf_gate_daemon_sanitized(const WfGateCfg* cfg, const char* tag, const char* what, const char* const* env, uint32_t env_count)
+{
+    char log[PATH_MAX + 32];
+    snprintf(log, sizeof(log), "%s/%s-daemon.log", cfg->tmp_dir, tag);
+    const int rc = wf_wait_proc(wf_fx_start(cfg, "daemon", cfg->wf_san_bin, cfg->wf_wfd_san_bin, log, env, env_count, 300));
+    if (rc != 0)
+    {
+        fprintf(stderr, "[%s] FAIL: wf_gates --fixture daemon under %s exited %d:\n", tag, what, rc);
+        wf_print_file_tail(log, 4096);
+    }
+    return rc == 0;
+}
+
 // B2 on lvm.c's IR and its seeded faults, with the sanitized test. The plain one of B1 writes the IR.
 static bool wf_san_b2(const WfGateCfg* cfg, const char* const* env, uint32_t env_count)
 {
@@ -6755,7 +6887,8 @@ static bool wf_gate_san(const WfGateCfg* cfg)
         { 16u, "san_opt_corpus_test.log", { "--self-test", "--clang", clang } },
     };
     // The drivers the build gate left compiling, when it did.
-    bool built = wf_build_wait(cfg, 2u) && wf_build_wait(cfg, 11u) && wf_build_wait(cfg, 22u);
+    bool built = wf_build_wait(cfg, 2u) && wf_build_wait(cfg, 11u) && wf_build_wait(cfg, 22u) &&
+                 wf_build_wait(cfg, BUSTER_WF_BUILD_DAEMON + 2) && wf_build_wait(cfg, BUSTER_WF_BUILD_DAEMON + 3);
     char log[8][PATH_MAX];
     pid_t pid[8];
     for (uint32_t i = 0u; i < 8u; i += 1u)
@@ -6771,6 +6904,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     }
     bool result = built && wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u) &&
                   wf_gate_batch_sanitized(cfg, "san", "ASan+UBSan+LSan", cfg->wf_san_bin, san_env, 2u) &&
+                  wf_gate_daemon_sanitized(cfg, "san", "ASan+UBSan+LSan", san_env, 2u) &&
                   wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false) && wf_opt_small_tables(cfg, san_env, 2u) &&
                   wf_opt_growth_refusals(cfg, san_env, 2u) && wf_opt_shared_memory(cfg, "san", cfg->wf_san_bin, cfg->wf_opt_san_bin, san_env, 2u) && wf_san_b2(cfg, san_env, 2u);
     for (uint32_t i = 0u; i < 8u; i += 1u)
@@ -7631,6 +7765,10 @@ static int wf_gates_main(int argc, char** argv)
         snprintf(cfg.wf_cxx_bin, sizeof(cfg.wf_cxx_bin), "%s/buster-cxx", cfg.tmp_dir);
         snprintf(cfg.wf_cxx_san_bin, sizeof(cfg.wf_cxx_san_bin), "%s/buster-cxx-san", cfg.tmp_dir);
         snprintf(cfg.wf_cxx_check_bin, sizeof(cfg.wf_cxx_check_bin), "%s/wf_cxx_check", cfg.tmp_dir);
+        snprintf(cfg.wf_wfd_bin, sizeof(cfg.wf_wfd_bin), "%s/buster-wfd", cfg.tmp_dir);
+        snprintf(cfg.wf_wfc_bin, sizeof(cfg.wf_wfc_bin), "%s/buster-wfc", cfg.tmp_dir);
+        snprintf(cfg.wf_wfd_san_bin, sizeof(cfg.wf_wfd_san_bin), "%s/buster-wfd-san", cfg.tmp_dir);
+        snprintf(cfg.wf_wfc_san_bin, sizeof(cfg.wf_wfc_san_bin), "%s/buster-wfc-san", cfg.tmp_dir);
         snprintf(cfg.wf_msan_bin, sizeof(cfg.wf_msan_bin), "%s/buster-wf-msan", cfg.tmp_dir);
         snprintf(cfg.wf_tsan_bin, sizeof(cfg.wf_tsan_bin), "%s/buster-wf-tsan", cfg.tmp_dir);
 
