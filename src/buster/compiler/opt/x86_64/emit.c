@@ -873,7 +873,12 @@ static uint32_t wf_ke_args(WfEmit* e, const WfOptPhysMop* m, uint32_t i, uint32_
         }
         else if ((a.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u)
         {
-            wf_ke_lea(e, reg, BUSTER_WF_EMIT_RBP, a.disp - e->bias);
+            const int32_t align = a.imm32 > 16 ? a.imm32 : 0;
+            wf_ke_lea(e, reg, BUSTER_WF_EMIT_RBP, a.disp - e->bias + (align != 0 ? align - 16 : 0));
+            if (align != 0)
+            {
+                wf_ke_ri(e, WF_MOP2_AND_RI, 8, reg, -align);
+            }
         }
         else if ((a.flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u && mem)
         {

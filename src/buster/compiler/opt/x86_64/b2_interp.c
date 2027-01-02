@@ -1165,7 +1165,8 @@ static void wf_b2i_enter(WfB2iMachine* m, uint32_t fi, const WfInterpVal* args, 
         memset(fr, 0, sizeof(*fr));
         fr->func_idx = fi;
         fr->alloca_base = caller != NULL ? caller->alloca_base + m->funcs[caller->func_idx].alloca_count : 0u;
-        fr->in_base = caller != NULL ? caller->spill_base + caller->spill_bytes + caller->wide_bytes : 0u;
+        // A simulated frame must start on the same 16-byte boundary that hidden result buffers rely on in native code.
+        fr->in_base = caller != NULL ? ((caller->spill_base + caller->spill_bytes + caller->wide_bytes + 15) & ~(uint32_t)15) : 0;
         fr->spill_base = fr->in_base + in_bytes;
         fr->spill_bytes = out->frame_bytes > f->spill_top ? out->frame_bytes - f->spill_top : 0u;
         fr->wide_bytes = (uint32_t)out->wide_slot_count * out->wide_bytes;
@@ -2956,6 +2957,18 @@ static WfB2iVal wf_b2i_argument(WfB2iMachine* m, const WfOptPhysMop* pm)
     else if ((pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u)
     {
         x = memory ? wf_b2i_load(m, wf_b2i_frame_place(m, pm->disp), pm->width) : wf_b2i_frame_address(m, pm->disp, BUSTER_WF_IR_VAL_NONE);
+        if (!memory && pm->imm32 > 16)
+        {
+            const uint64_t align = (uint64_t)(uint32_t)pm->imm32;
+            if ((align & (align - 1)) != 0)
+            {
+                wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "frame argument alignment is not a power of two");
+            }
+            else
+            {
+                x.v = (x.v + (align - 16)) & ~(align - 1);
+            }
+        }
     }
     else if ((pm->flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u)
     {

@@ -4379,11 +4379,19 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
     const uint32_t ret_size = returns_agg ? (uint32_t)next->lo : 0u;
     const uint8_t ret_cls = returns_agg ? (uint8_t)next->hi : (uint8_t)WF_IR_ABI_NONE;
     const bool hidden = wf_ir_abi_in_memory(ret_cls);
+    // A hidden result aligned to more than 16 bytes starts inside a 16-byte-aligned frame object (rbp + disp, with e->bias
+    // also a multiple of 16), so rounding up to ret_align advances by at most ret_align - 16 bytes and leaves ret_size bytes
+    // in bounds. Per SysV psABI 3.2.3, the callee returns the aligned rdi pointer in rax, so CALL defines vd directly
+    // instead of emitting a post-call LEA_FRAME.
+    const uint32_t ret_align = hidden ? wf_ir_abi_align(ret_cls) : 0;
+    const bool aligned_hidden = ret_align > 16;
+    const uint32_t ret_slack = aligned_hidden ? ret_align - 16 : 0;
+    const uint32_t ret_bytes = ret_size <= BUSTER_WF_B2_FRAME_MOST - ret_slack ? ret_size + ret_slack : BUSTER_WF_B2_FRAME_MOST;
     // In backward matching, every live AGG_GET immediately following CALL i already ran and cached last_unpack_*.
     const bool unpacked =
         BUSTER_UNLIKELY(ctx->last_unpack_call_p1 == i + 1u) && returns_agg && !hidden && ctx->last_unpack_ok;
     const bool lands = returns_agg && !unpacked && ctx->has_any_alloca && ctx->alloca_off[i] != 0u; // in the variable that takes it
-    const int32_t result = unpacked ? 0 : lands ? -(int32_t)ctx->alloca_off[i] : returns_agg ? wf_b2_soa_frame_object(frame_off, ret_size) : 0;
+    const int32_t result = unpacked ? 0 : lands ? -(int32_t)ctx->alloca_off[i] : returns_agg ? wf_b2_soa_frame_object(frame_off, ret_bytes) : 0;
     next += returns_agg ? 1 : 0;
     WfOptMop regs[24]; // six general and eight vector registers, each written from the entry behind it
     WfOptMop stack[BUSTER_WF_IR_MAX_ARGS + 8u];
@@ -4396,7 +4404,7 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
     if (hidden)
     {
         (void)wf_b2_soa_push_m(&regs[nregs + 1u], WF_MOP2_ARG_MOV, 8u, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_VMOP_F_MEM_FRAME, i, ni, ni,
-                               ni, ni, result, 0u);
+                               ni, ni, result, aligned_hidden ? ret_align : 0);
         nregs += 1u;
         gprs += 1u;
     }
@@ -4523,9 +4531,10 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
     }
     if (returns_agg && !unpacked)
     {
-        cur_m = lands ? cur_m
-                      : wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_FRAME, 8u, 0u, BUSTER_WF_VMOP_F_HAS_MEM | BUSTER_WF_VMOP_F_MEM_FRAME, i, vd, ni, ni, ni,
-                                         result, 0u);
+        cur_m = lands || aligned_hidden
+                    ? cur_m
+                    : wf_b2_soa_push_m(cur_m, WF_MOP2_LEA_FRAME, 8u, 0u, BUSTER_WF_VMOP_F_HAS_MEM | BUSTER_WF_VMOP_F_MEM_FRAME, i, vd, ni, ni, ni,
+                                       result, 0u);
         if (!hidden && ret_cls != WF_IR_ABI_EMPTY)
         {
             ctx->has_reg_result = ctx->has_reg_result || sf->has_agg_ops;
@@ -4535,8 +4544,10 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
     }
     const uint8_t al = (meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u ? (uint8_t)(1u + xmms) : 0u;
     const uint8_t how = sf->ty[i] == WF_IR_TY_F80 ? BUSTER_WF_B2_RESULT_X87 : sf->ty[i] == WF_IR_TY_I128 ? BUSTER_WF_B2_RESULT_PAIR : 0u;
-    cur_m = wf_b2_soa_push_m(cur_m, op == WF_IR_OP_CALL_IND ? WF_MOP2_CALL_IND : WF_MOP2_CALL_REL, returns_agg ? 0u : w,
-                             (uint8_t)(al | how), BUSTER_WF_VMOP_F_SIDE_EFFECT, i, returns_agg ? ni : vd,
+    cur_m = wf_b2_soa_push_m(cur_m, op == WF_IR_OP_CALL_IND ? WF_MOP2_CALL_IND : WF_MOP2_CALL_REL,
+                             returns_agg && !aligned_hidden ? 0 : w,
+                             (uint8_t)(al | how), BUSTER_WF_VMOP_F_SIDE_EFFECT, i,
+                             returns_agg && !aligned_hidden ? ni : vd,
                              op == WF_IR_OP_CALL_IND ? sf->op0[i] : ni, ni, ni, 0, sf->aux[i].alias_id);
     cur_m -= nregs;
     memcpy(cur_m, regs, (size_t)nregs * sizeof(WfOptMop));

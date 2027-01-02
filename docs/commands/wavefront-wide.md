@@ -273,8 +273,8 @@ With an AVX `-march` or `-mavx`, `buster-opt` passes and returns a 32-byte vecto
 
 - **The class** comes from every eightbyte of every member. The aggregate takes the register if a vector of its whole size is
   at its start and any other member is `float` or `double` in the first eightbyte or a vector at the start. An integer, a
-  pointer, a bit-field or a second element that reaches further puts it in memory. An empty member or an array of no elements
-  counts for nothing. A vector of `__int128` is in memory.
+  pointer, a bit-field or a second element that reaches further puts it in memory. Each nested member larger than 16 bytes
+  must independently meet the wide-register rule. A zero-size member or array counts for nothing. A vector of `__int128` is in memory.
 - **Arguments:** the first eight, together with the other floating-point ones. What is left over goes in memory at the type's
   alignment. A variadic function's unnamed argument is always in memory, and so `va_arg` reads it from there. A function
   without a prototype gets its arguments in registers.
@@ -300,7 +300,7 @@ and the other compiler's fails there, as one between clang's and gcc's does:
 | a 64-byte vector returned without AVX-512, or any wide one without AVX | memory | clang: two or more registers |
 | a variadic function's unnamed union of a vector and a shorter member | memory | gcc: a register, and its own `va_arg` crashes gcc |
 
-`opt/exec/wide_abi.c` passes 43 types, five of them in 40 more structures (#6956), between every two of clang, gcc and both of `buster-opt`'s paths, and what the first
+`opt/exec/wide_abi.c` passes 44 types, six of them in 40 more structures (#6956), between every two of clang, gcc and both of `buster-opt`'s paths, and what the first
 three rows name between gcc and `buster-opt` alone. Both sides take an explicit width selector (`-DWIDE=32` for `x86-64-v3`, `-DWIDE=64` for `x86-64-v4`) rather than
 testing `__AVX512F__`, so compilers with different predefined macros select the same interface and link cleanly (#7194; `-march` macros are tested independently by
 `wf_dr_march_macros` in `src/tests/compiler/gates_driver.c`). Without `-DWIDE_PROBE`, `opt/exec/abi_main.c` and `wide_abi.c` carry no probe code, globals or assembly
@@ -331,62 +331,59 @@ build/opt_a_cc_b --probe --side b --width 64 --compiler buster-cc --config "-mar
 build/opt_a_cc_b --probe --side a --width 64 --compiler "buster-opt -O2" --config "-march=x86-64-v4 -DWIDE=64" --mode psabi
 ```
 
-Every `buster-cc` observation reports `observed=memory` (all 50 observations per side, exit 0 in `--mode report`; exit 1 under `--mode psabi`), while `clang` (`--mode
-clang`) and `gcc` (`--mode psabi`) pass all 50 expectations (exit 0) and `buster-opt` currently fails only the pinned `OverAligned*` union rows below until
-`wf_opt_wide_class_cold` is fixed.
+The manual `buster-cc` run reports memory for all 50 observations on each side. It exits 0 in report mode and 1
+in psABI mode. Clang in `--mode clang`, GCC and both `buster-opt` levels in `--mode psabi` pass all 50 observations.
 
-### Over-aligned nested aggregates in wide unions (#7234-#7237, #7240-#7241)
+### Over-aligned nested aggregates in wide unions (#7234–#7237, #7240–#7241)
 
-All six failures share one ABI classification defect in `wf_opt_wide_class_cold` (`src/buster/compiler/opt/capture.c`), called from `wf_sysv_classify_struct_cold`
-(`src/buster/compiler/lower_c17.c`) and shared by both `-O0` lowering (`src/buster/compiler/lower.c`, `src/buster/compiler/lower_c17.c`) and `-O2`
-(`src/buster/compiler/opt/b1.c`, `src/buster/compiler/opt/b2_soa.c`, `src/buster/compiler/opt/x86_64/emit.c`). Because both paths read the same classifier, `-O0` and
-`-O2` agree with each other while both disagree with Clang 23, GCC 13 and the x86-64 psABI:
+The x86-64 psABI (§3.2.3, steps 4 and 5) applies the cleanup rules to each member **before** merging it into the
+enclosing aggregate. An aggregate larger than 16 bytes needs `SSE` in the first eightbyte and `SSEUP` throughout
+the rest to use a vector register. A member classified as `MEMORY` puts the entire union in memory, even when
+another member is a full-width vector.
 
-- **psABI §3.2.3 rule violated:** Step 4 classifies each aggregate field **recursively** (including post-merger cleanup on the nested aggregate) before merging into
-  the enclosing aggregate. Under Step 5(c), any aggregate larger than 16 bytes whose upper eightbytes are not `SSEUP` classifies as **`MEMORY`**, and under Step 5(a)
-  any `MEMORY` field forces the enclosing union to **`MEMORY`**:
-  - `#7234-#7237`: `struct { double m1; } __attribute__((aligned(32)))` has `sizeof == 32 > 16` with eightbytes `[SSE, NO_CLASS, NO_CLASS, NO_CLASS]` -> **`MEMORY`**
-    -> `union { struct ... m3[1]; signed char m4 __attribute__((vector_size(32))); }` -> **`MEMORY`**.
-  - `#7240-#7241`: `struct { unsigned char m4 __attribute__((vector_size(16))); } __attribute__((aligned(32)))` has `sizeof == 32 > 16` with eightbytes
-    `[SSE, SSEUP, NO_CLASS, NO_CLASS]` -> **`MEMORY`** -> `union { struct ... m6[1]; unsigned long m7 __attribute__((vector_size(32))); }` -> **`MEMORY`**.
-- **Why `wf_opt_wide_class_cold` misclassifies it:** when peeling a 1-element array (`ai.elem_count == 1`) or visiting a nested struct/union member, it flattens the
-  nested aggregate's fields straight onto its worklist without checking whether a nested aggregate with `si.size > 16` recursively classifies as `MEMORY`. It also skips
-  a nested `si.size > 16` aggregate whose `si.first_field == 0` (such as `struct { int : 1; } __attribute__((aligned(32)))`, where unnamed bit-fields are absent from
-  `struct_fields`). Any fix must reject a nested aggregate with `si.size > 16` unless that nested aggregate itself classifies as `WF_SYSV_WIDE` (checked before testing
-  `si.first_field != 0`).
-- **Scope and controls:** the misclassification affects arguments and returns (`sret` in `%rdi` vs `ymm0`/`zmm0`), `[1]` arrays and direct members, nested over-aligned
-  unions, non-`aligned` >16-byte unnamed-bitfield structs (`sizeof == 24`), and `x86-64-v4` 64-byte unions (`struct { Char32 v; } __attribute__((aligned(64)))` in union
-  with `Char64`). All four compilers agree on register passing when the nested aggregate has `sizeof <= 16` (`aligned(16)`, plain `UChar16`, or field-level `aligned(32)`
-  on an 8-byte struct) or is itself a full-width vector struct (`struct { Char32 v; } __attribute__((aligned(32)))`), and agree on 32-byte-aligned stack passing once
-  `ymm0..7` are exhausted by eight prior `Double32` arguments.
-- **Wrong values vs. padding vs. documented ABI exceptions:**
-
-| Category | What | Verdict |
+| Nested member | Eightbytes of the member | Enclosing union |
 | --- | --- | --- |
-| Wrong values (Buster defect) | Defined-C active `.m4`/`.m7` (zero padding) and active `.m3[0].m1`/`.m6[0].m4` (padding poisoned with `0xA5` and never read) with flanking `double` + stack `tail`, plus returns | Clang 23, GCC 13 and psABI pass/return in `MEMORY`; `buster-opt -O0/-O2` pass/return in `ymm0`/`zmm0`, causing wrong values, stack-arg shifts, or SIGSEGV in both directions |
-| Padding (not a defect) | `S0_2` bytes `8..31`, `S0_5` bytes `16..31`, `S0_11 { unsigned char m9; int : 19; }` bytes `1..3` | Never read by reduced defined-C tests; `ctl_s11_pad` poisons bytes `1..3` with `0xA5`/`0x5A` and passes all 16 pairings |
-| `wide-union` (`src/samples/compiler/calls/known.tsv`) | Union of vector and multi-element array >16 bytes (`int[8]`, `UChar16[2]`) | Does **not** apply: Clang puts `int[8]` unions in `ymm0`, but Clang 23 and GCC 13 both put `[1]` of a >16-byte over-aligned struct in `MEMORY` |
-| `unnamed-bits` (`src/samples/compiler/calls/known.tsv`) | Unnamed bit-field eightbyte class (`NO_CLASS` in Clang/psABI vs `INTEGER` in GCC) | Does **not** apply to `S0_11` (named `m9` makes eightbyte 0 `INTEGER` in both) or 24-byte `Bitfield24` (`sizeof == 24 > 16` -> `MEMORY` in both Clang and GCC) |
-| `buster-cc` and `#6352` `-O2` fallback | `buster-cc` ignores `-march` (all >16B in `MEMORY`); Replay B's unshrunk 19-arg function fell back to `-O0` | Orthogonal: reduced `wide_overaligned_union.c` compiles at `-O2` with zero `--opt-report` fallbacks |
+| A double in a struct aligned to 32 bytes (#7234–#7237) | `SSE, NO_CLASS, NO_CLASS, NO_CLASS` | `MEMORY` |
+| A 16-byte vector in a struct aligned to 32 bytes (#7240–#7241) | `SSE, SSEUP, NO_CLASS, NO_CLASS` | `MEMORY` |
+| A 32-byte vector in a struct aligned to 64 bytes | `SSE`, three `SSEUP`, four `NO_CLASS` | `MEMORY` |
+| A complete 32-byte vector struct overlaid with a 64-byte vector | `SSE`, three `SSEUP` | One `zmm` with AVX-512 |
 
-- **Regression tests:** `wf_opt_wide_abi` (`src/tests/compiler/gates_opt.c`) runs:
-  - the four active-member probe rows in `src/samples/compiler/opt/exec/wide_abi.c` / `abi_main.c`;
-  - the defined-C matrix in `src/samples/compiler/opt/exec/wide_overaligned_union.c` / `wide_overaligned_union_main.c` (`12` `v3` / `14` `v4` defect cases and `7` `v3` /
-    `9` `v4` controls, every struct containing at least one named member, zero `-O2` fallbacks). The runner retries interrupted `waitpid`, reports `PASS`, `MISMATCH`,
-    `SIGNAL`, or `ERROR`, and returns exit `2` for harness errors; the gate checks every expected `(case, direction)` exactly once, distinguishes observed `MISMATCH` from
-    allowed `SIGSEGV` (`sret` / misaligned stack when Buster calls Clang or GCC), and verifies negative controls (failed launch, `SIGABRT`, disallowed `SIGSEGV`, and
-    missing/duplicated observations with unchanged totals);
-  - the separate GNU-extension `first_field == 0` diagnostic in `src/samples/compiler/opt/exec/wide_overaligned_union_ext.c` (`struct { int : 1; } __attribute__((aligned(32)))`,
-    kept out of the defined-C matrix because C17 §6.7.2.1p8 leaves structs without named members undefined).
+Both `-O0` and `-O2` use `wf_sysv_classify_struct_cold` in `src/buster/compiler/lower_c17.c`. Its wide walk,
+`wf_opt_wide_class_cold` in `src/buster/compiler/opt/capture.c`, used to flatten all fields together. That let
+a sibling vector fill the padding of an over-aligned struct. Now each wide frame checks its own width at
+offset zero. One-element arrays retain the element's classification. A wide aggregate with no named fields or
+with an unsupported size such as 24 bytes goes to memory. `SharedDeep32` reaches the same vector struct
+twice after 40 wrappers. The second parent still gets credit for its width when the walk skips a repeated visit.
 
-To run a single defined-C pairing manually:
+For a memory result the caller passes the address in `%rdi` and the callee returns it in `%rax`. For
+`MEMORY32` and `MEMORY64`, B2 reserves an extra `alignment - 16` bytes in a 16-byte-aligned frame slot.
+The emitter rounds the pointer up inside that slot. This keeps the return callers optimized (#6352).
+
+The cases from #7242 run in `wf_opt_wide_abi` in `src/tests/compiler/gates_opt.c`.
+
+- `wide_abi.c` and `abi_main.c` check argument and return locations on both sides. The three over-aligned
+  unions use memory. `Aligned16DoubleUnion` stays in a register. Flipping either direction must fail.
+- `wide_overaligned_union.c` checks 12 cases and 7 controls on v3, 14 and 9 on v4. Each pair runs in both
+  directions and every case must report `PASS` exactly once per direction. The caller initializes the active
+  member. The tests ignore padding, including bytes 1–3 of `S0_11`, and check the trailing arguments.
+  After eight `Double32` arguments the spill controls still require the correct stack locations.
+- `wide_overaligned_union_ext.c` separately exercises the GNU unnamed-only bit-field struct
+  (`first_field == 0`). C17 §6.7.2.1p8 leaves this case undefined. Both suites require zero `-O2` fallbacks.
+- The runner retries interrupted waits and distinguishes a mismatch, a signal and a harness error (exit 2).
+  Negative controls inject failures, duplicates with unchanged totals and malformed logs.
+
+The `wide-union` and `unnamed-bits` disagreements in `src/samples/compiler/calls/known.tsv` stay separate.
+Clang and GCC agree on these one-element arrays. The named byte in `S0_11` makes the first eightbyte
+`INTEGER` for both compilers.
+
+The following commands reproduce one defined-C pairing on v3.
 
 ```sh
 clang -std=c17 -O2 -DWIDE=32 -c src/samples/compiler/opt/exec/wide_overaligned_union_main.c -o build/ou_main.o
 clang -std=gnu17 -O0 -march=x86-64-v3 -DWIDE=32 -DSIDE=a -DOTHER=b -c src/samples/compiler/opt/exec/wide_overaligned_union.c -o build/ou_clang_a.o
-build/buster-opt -O2 --opt-report --opt-verify -std=gnu17 -march=x86-64-v3 -DWIDE=32 -DSIDE=b -DOTHER=a -c src/samples/compiler/opt/exec/wide_overaligned_union.c -o build/ou_opt2_b.o
-clang build/ou_clang_a.o build/ou_opt2_b.o build/ou_main.o -o build/ou_clang_opt2
+build/buster-opt -O2 --opt-strict --opt-report --opt-verify -std=gnu17 -march=x86-64-v3 -DWIDE=32 -DSIDE=b -DOTHER=a -c src/samples/compiler/opt/exec/wide_overaligned_union.c -o build/ou_opt2_b.o
+clang -no-pie build/ou_clang_a.o build/ou_opt2_b.o build/ou_main.o -o build/ou_clang_opt2
 build/ou_clang_opt2 --controls   # exits 0 (14/14 PASS)
-build/ou_clang_opt2 --defects    # exits 1 (24/24 MISMATCH or allowed SIGSEGV until wf_opt_wide_class_cold is fixed)
+build/ou_clang_opt2 --defects    # exits 0 (24/24 PASS)
 ```
 

@@ -200,7 +200,8 @@ enum WfOptMopOp
     WF_MOP2_RELOAD_LOAD = 11, // dst = [rbp - disp]
     // A call's register argument: the register in cc_scale's low 5 bits takes the value in src0, a 1- or 2-byte one
     // extended to 32 bits, with its sign where cc_scale has BUSTER_WF_B2_ARG_SIGNED. With MEM_FRAME it takes the spill slot
-    // [rbp + disp] or, without HAS_MEM, that address; with HAS_IMM the constant disp (low half) : imm32; with MEM_RIP
+    // [rbp + disp] or, without HAS_MEM, that address (rounded up to imm32 bytes when imm32 > 16, within imm32 - 16 slack
+    // bytes); with HAS_IMM the constant disp (low half) : imm32; with MEM_RIP
     // the address of symbol imm32 or, without HAS_MEM, of block imm32; and nothing (undef) when there is none of these.
     // With imm32 BUSTER_WF_B2_ARG_AT, src0 is an aggregate's address, or the slot of one, whose width bytes at disp (or,
     // for a slot, at imm32 >> 8) it takes; with BUSTER_WF_B2_ARG_HALF, src0 is an __int128 in a vector register or slot.

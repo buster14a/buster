@@ -8025,14 +8025,16 @@ static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, ui
     {
         wf_check_complete_cold(fc->eng, ret_wty, BUSTER_WF_INCOMPLETE_CALL);
         wf_b1_abi_describe(fc, ret_wty, WF_B1_ABI_RESULT, call_target_bits, &described);
+        // B2 aligns a hidden result buffer according to its memory class. Ordinary frame slots guarantee 16 bytes.
+        const uint8_t ret_cls = described != 0 ? (uint8_t)fc->ssa->const_pool[described - 1].hi : (uint8_t)WF_IR_ABI_NONE;
+        const uint32_t room_align = wf_ir_abi_in_memory(ret_cls) ? wf_ir_abi_align(ret_cls) : 16;
         const bool wide_mem_vec = call_target_bits != 0u && wf_ty_is_vector(fc->eng, ret_wty) &&
                                   (wf_fn_vec_ret_mask(fc->eng, call_target_bits) & BUSTER_WF_TGT_AVX_ON) != 0u &&
                                   (wf_ty_is_i128(wf_vec_elem_ty(fc->eng, ret_wty)) ||
                                    wf_ty_is_float128(wf_vec_elem_ty(fc->eng, ret_wty)));
-        if (wf_type_align(fc->eng, ret_wty) > 16u && (!wf_ty_is_vector(fc->eng, ret_wty) || wide_mem_vec) &&
+        if (wf_type_align(fc->eng, ret_wty) > room_align && (!wf_ty_is_vector(fc->eng, ret_wty) || wide_mem_vec) &&
             wf_sysv_ret_class(fc->eng, ret_wty, call_target_bits) != WF_SYSV_WIDE)
         {
-            // The room for it has the frame's alignment, which is what a vector's moves need.
             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an aggregate result aligned to more than 16 bytes");
         }
     }
