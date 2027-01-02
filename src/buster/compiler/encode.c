@@ -2117,6 +2117,33 @@ static void wf_label_data_add_cold(WfEngine* eng, WfLabelDataFixup lf)
     }
 }
 
+// Four 16-byte records per vector. Both folding and ELF emission read only the live records, including
+// at the end of a slab. The partial load has two mask bits per record and zeroes inactive lanes.
+static inline void wf_load_relocs_16(const WfObjReloc* in, uint32_t left, __m512i* r0, __m512i* r1, __m512i* r2, __m512i* r3)
+{
+    _Static_assert(sizeof(WfObjReloc) == 16u, "WfObjReloc must be 16 bytes");
+    _Static_assert(offsetof(WfObjReloc, offset) == 0u, "WfObjReloc.offset offset");
+    _Static_assert(offsetof(WfObjReloc, sym_idx) == 4u, "WfObjReloc.sym_idx offset");
+    _Static_assert(offsetof(WfObjReloc, addend) == 8u, "WfObjReloc.addend offset");
+    _Static_assert(offsetof(WfObjReloc, type) == 12u, "WfObjReloc.type offset");
+
+    if (BUSTER_LIKELY(left >= 16u))
+    {
+        *r0 = _mm512_loadu_si512(in);
+        *r1 = _mm512_loadu_si512(in + 4u);
+        *r2 = _mm512_loadu_si512(in + 8u);
+        *r3 = _mm512_loadu_si512(in + 12u);
+    }
+    else
+    {
+        const uint32_t mask = (1u << (2u * left)) - 1u;
+        *r0 = _mm512_maskz_loadu_epi64((__mmask8)mask, in);
+        *r1 = left > 4u ? _mm512_maskz_loadu_epi64((__mmask8)(mask >> 8), in + 4u) : _mm512_setzero_si512();
+        *r2 = left > 8u ? _mm512_maskz_loadu_epi64((__mmask8)(mask >> 16), in + 8u) : _mm512_setzero_si512();
+        *r3 = left > 12u ? _mm512_maskz_loadu_epi64((__mmask8)(mask >> 24), in + 12u) : _mm512_setzero_si512();
+    }
+}
+
 // #5292 (0C in-contract): resolve direct PC-relative .text -> .text relocations (R_X86_64_PLT32 / R_X86_64_PC32)
 // targeting STB_LOCAL symbols defined in .text directly into eng->text before ELF section layout, compacting
 // surviving relocations in order via AVX-512 register vpcompressq. Runs once in wf_build_elf (never in
@@ -2132,11 +2159,6 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
     _Static_assert(offsetof(WfObjSym, value) == 4u, "WfObjSym.value offset");
     _Static_assert(offsetof(WfObjSym, shndx) == 12u, "WfObjSym.shndx offset");
     _Static_assert(offsetof(WfObjSym, bind) == 14u, "WfObjSym.bind offset");
-    _Static_assert(sizeof(WfObjReloc) == 16u, "WfObjReloc must be 16 bytes");
-    _Static_assert(offsetof(WfObjReloc, offset) == 0u, "WfObjReloc.offset offset");
-    _Static_assert(offsetof(WfObjReloc, sym_idx) == 4u, "WfObjReloc.sym_idx offset");
-    _Static_assert(offsetof(WfObjReloc, addend) == 8u, "WfObjReloc.addend offset");
-    _Static_assert(offsetof(WfObjReloc, type) == 12u, "WfObjReloc.type offset");
 
     const uint32_t sym_end = eng->sym_count;
     const uint32_t nrel = eng->reloc_count;
@@ -2229,8 +2251,17 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
         const __m512i v_tlim = _mm512_set1_epi32((int)text_lim);
         const __m512i idx_01 = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 1, 5, 9, 13, 17, 21, 25, 29);
         const __m512i idx_23 = _mm512_setr_epi32(2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31);
-        uint32_t f_off[16] __attribute__((aligned(64)));
-        int32_t f_disp[16] __attribute__((aligned(64)));
+        // A patch loop per group of 16 costs nearly one branch miss a group on raddbg. Drain in
+        // input order every 128 relocations. Each group appends at most 16 patches, so even the
+        // full-width stores for the last group fit. Only the compressed prefix is read.
+        enum
+        {
+            BUSTER_WF_PATCH_BATCH = 128
+        };
+        _Static_assert(BUSTER_WF_PATCH_BATCH % 16u == 0u, "whole groups of relocations");
+        uint32_t f_off[BUSTER_WF_PATCH_BATCH] __attribute__((aligned(64)));
+        int32_t f_disp[BUSTER_WF_PATCH_BATCH] __attribute__((aligned(64)));
+        uint32_t pending = 0u;
 
         for (uint32_t i = 0u; i < nrel; i += 16u)
         {
@@ -2240,28 +2271,8 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
             __m512i r1;
             __m512i r2;
             __m512i r3;
-            __mmask16 m_valid = 0xffffu;
-            if (BUSTER_LIKELY(full))
-            {
-                r0 = _mm512_load_si512((const void*)(relocs + i));
-                r1 = _mm512_load_si512((const void*)(relocs + i + 4u));
-                r2 = _mm512_load_si512((const void*)(relocs + i + 8u));
-                r3 = _mm512_load_si512((const void*)(relocs + i + 12u));
-            }
-            else
-            {
-                m_valid = (__mmask16)((1u << rem) - 1u);
-                r0 = _mm512_maskz_loadu_epi32((__mmask16)(rem >= 4u ? 0xffffu : ((1u << (rem * 4u)) - 1u)), (const void*)(relocs + i));
-                r1 = rem > 4u
-                         ? _mm512_maskz_loadu_epi32((__mmask16)(rem >= 8u ? 0xffffu : ((1u << ((rem - 4u) * 4u)) - 1u)), (const void*)(relocs + i + 4u))
-                         : v_zero;
-                r2 = rem > 8u
-                         ? _mm512_maskz_loadu_epi32((__mmask16)(rem >= 12u ? 0xffffu : ((1u << ((rem - 8u) * 4u)) - 1u)), (const void*)(relocs + i + 8u))
-                         : v_zero;
-                r3 = rem > 12u
-                         ? _mm512_maskz_loadu_epi32((__mmask16)((1u << ((rem - 12u) * 4u)) - 1u), (const void*)(relocs + i + 12u))
-                         : v_zero;
-            }
+            const __mmask16 m_valid = full ? 0xffffu : (__mmask16)((1u << rem) - 1u);
+            wf_load_relocs_16(relocs + i, rem, &r0, &r1, &r2, &r3);
 
             const __m512i t01 = _mm512_permutex2var_epi32(r0, idx_01, r1);
             const __m512i t23 = _mm512_permutex2var_epi32(r2, idx_01, r3);
@@ -2304,18 +2315,9 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
                     }
                     if (m_fold != 0u)
                     {
-                        // Nearly all are folded. In place of the others, the first one's are written again: how many there are takes no branch then.
-                        const __m512i v_first = _mm512_set1_epi32(__builtin_ctz(m_fold));
-                        const __m512i v_folds = _mm512_mask_compress_epi32(v_first, (__mmask16)m_fold, _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
-                        _mm512_store_si512((void*)f_off, _mm512_permutexvar_epi32(v_folds, v_off));
-                        _mm512_store_si512((void*)f_disp, _mm512_permutexvar_epi32(v_folds, v_disp));
-#if defined(__clang__)
-#pragma clang loop vectorize(disable) interleave(disable) unroll(full)
-#endif
-                        for (uint32_t k = 0u; k < 16u; k += 1u)
-                        {
-                            memcpy(text + f_off[k], &f_disp[k], 4u);
-                        }
+                        _mm512_storeu_si512(f_off + pending, _mm512_maskz_compress_epi32((__mmask16)m_fold, v_off));
+                        _mm512_storeu_si512(f_disp + pending, _mm512_maskz_compress_epi32((__mmask16)m_fold, v_disp));
+                        pending += (uint32_t)__builtin_popcount(m_fold);
                     }
                 }
             }
@@ -2372,6 +2374,19 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
                         out_pos += c3;
                     }
                 }
+            }
+
+            if ((i + 16u) % BUSTER_WF_PATCH_BATCH == 0u || rem <= 16u)
+            {
+                // Clang's vpscatterqd and unrolling both cost more on Zen 5.
+#if defined(__clang__)
+#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+#endif
+                for (uint32_t k = 0u; k < pending; k += 1u)
+                {
+                    memcpy(text + f_off[k], &f_disp[k], 4u);
+                }
+                pending = 0u;
             }
         }
         eng->reloc_count = out_pos;
@@ -4460,31 +4475,74 @@ static void wf_extra_write_drel_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t* 
     }
 }
 
-// Writes relocations as the object has them, four at a time: the offset, the type and the symbol's number, and the addend.
-// A symbol with the top bit is a section's and has its number there; one of the unit has it in sym_remap.
-static void wf_write_relas(const WfEngine* eng, const WfObjReloc* relocs, uint32_t count, Elf64_Rela* out)
+// Eight Rela records occupy three vectors. In 32-bit words each record is
+// [offset, 0, type, ELF symbol, addend, sign]. Each permute gets four input records
+// (0..3, 2..5 or 4..7) and the same [8 ELF symbols, 8 addend signs] in lanes 16..31.
+// The masks zero the upper words of the offsets at positions 1, 7, 13, ... in the stream.
+static inline void wf_store_relas_8(uint8_t* dst, __m512i a, __m512i b, __m512i sym_sign, uint32_t left)
 {
-    // The 24 words of four entries, from the words of four records and from their signs (16 and up). An offset has none.
-    const __m512i symbols = _mm512_setr_epi32(1, 5, 9, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    const __m512i records = _mm512_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
-    const __m512i first = _mm512_setr_epi32(0, 16, 3, 1, 2, 18, 4, 20, 7, 5, 6, 22, 8, 24, 11, 9);
-    const __m512i last = _mm512_setr_epi32(10, 26, 12, 28, 15, 13, 14, 30, 0, 0, 0, 0, 0, 0, 0, 0);
-    const __m128i sym_count = _mm_set1_epi32((int)eng->sym_count);
-    for (uint32_t i = 0u; i < count; i += 4u)
+    const __m512i mid = _mm512_shuffle_i32x4(a, b, 0x4e);
+    const __m512i x = _mm512_setr_epi32(0, 0, 3, 16, 2, 24, 4, 0, 7, 17, 6, 25, 8, 0, 11, 18);
+    const __m512i y = _mm512_setr_epi32(2, 26, 4, 0, 7, 19, 6, 27, 8, 0, 11, 20, 10, 28, 12, 0);
+    const __m512i z = _mm512_setr_epi32(7, 21, 6, 29, 8, 0, 11, 22, 10, 30, 12, 0, 15, 23, 14, 31);
+    const __m512i p = _mm512_maskz_mov_epi32(0xdf7du, _mm512_permutex2var_epi32(a, x, sym_sign));
+    const __m512i q = _mm512_maskz_mov_epi32(0x7df7u, _mm512_permutex2var_epi32(mid, y, sym_sign));
+    const __m512i r = _mm512_maskz_mov_epi32(0xf7dfu, _mm512_permutex2var_epi32(b, z, sym_sign));
+    if (BUSTER_LIKELY(left >= 8u))
     {
-        const uint32_t n = count - i < 4u ? count - i : 4u;
-        const __m512i r = _mm512_maskz_loadu_epi32((__mmask16)_bzhi_u32(UINT32_MAX, 4u * n), (const void*)(relocs + i));
-        const __m128i sym = _mm512_castsi512_si128(_mm512_permutexvar_epi32(symbols, r));
-        const __m128i top = _mm_srai_epi32(sym, 31);
-        const __m128i section = _mm_and_si128(top, _mm_and_si128(sym, _mm_set1_epi32(INT32_MAX)));
-        const __m128i unit = _mm_andnot_si128(top, _mm_cmpgt_epi32(sym_count, sym));
-        const __m128i number = _mm_mask_i32gather_epi32(section, (const int*)eng->sym_remap, sym, unit, 4);
-        const __m512i named = _mm512_mask_permutexvar_epi32(r, 0x2222, records, _mm512_castsi128_si512(number));
-        const __m512i signs = _mm512_srai_epi32(r, 31);
-        const uint32_t words = _bzhi_u32(UINT32_MAX, 6u * n);
-        uint32_t* const to = (uint32_t*)(void*)(out + i);
-        _mm512_mask_storeu_epi32(to, (__mmask16)words, _mm512_permutex2var_epi32(named, first, signs));
-        _mm512_mask_storeu_epi32(to + 16u, (__mmask16)(words >> 16u), _mm512_permutex2var_epi32(named, last, signs));
+        _mm512_storeu_si512(dst, p);
+        _mm512_storeu_si512(dst + 64u, q);
+        _mm512_storeu_si512(dst + 128u, r);
+    }
+    else
+    {
+        // The tail has three 64-bit lanes per record. Form pointers only into live output.
+        const uint32_t words = (1u << (left * 3u)) - 1u;
+        _mm512_mask_storeu_epi64(dst, (__mmask8)words, p);
+        if (left >= 3u)
+        {
+            _mm512_mask_storeu_epi64(dst + 64u, (__mmask8)(words >> 8), q);
+        }
+        if (left >= 6u)
+        {
+            _mm512_mask_storeu_epi64(dst + 128u, (__mmask8)(words >> 16), r);
+        }
+    }
+}
+
+// The text, data and TLS relocation tables share the same 16-byte input and 24-byte output formats.
+// Remap 16 symbols at once. A tagged index already names a section symbol. Other out-of-range
+// indices resolve to zero. The unsigned bound excludes both from the gather.
+__attribute__((noinline))
+static void wf_write_relas(const WfEngine* eng, const WfObjReloc* in, uint32_t count, Elf64_Rela* relas)
+{
+    _Static_assert(sizeof(Elf64_Rela) == 24u && offsetof(Elf64_Rela, r_info) == 8u && offsetof(Elf64_Rela, r_addend) == 16u, "ELF64 Rela layout");
+    _Static_assert(BUSTER_WF_MAX_SYMS <= INT32_MAX, "symbol indices fit below the section tag");
+    const __m512i idx = _mm512_setr_epi32(1, 5, 9, 13, 17, 21, 25, 29, 2, 6, 10, 14, 18, 22, 26, 30);
+    const __m512i end = _mm512_set1_epi32((int)eng->sym_count);
+    for (uint32_t i = 0u; i < count; i += 16u)
+    {
+        const uint32_t left = count - i;
+        __m512i r0;
+        __m512i r1;
+        __m512i r2;
+        __m512i r3;
+        wf_load_relocs_16(in + i, left, &r0, &r1, &r2, &r3);
+
+        // Keep the addends in the upper halves for sign extension after the symbol lookup.
+        const __m512i lo = _mm512_permutex2var_epi32(r0, idx, r1);
+        const __m512i hi = _mm512_permutex2var_epi32(r2, idx, r3);
+        const __m512i sym = _mm512_shuffle_i32x4(lo, hi, 0x44);
+        // Unused tail lanes read remap[0], the null symbol.
+        const __mmask16 named = _mm512_cmplt_epu32_mask(sym, end);
+        const __m512i direct = _mm512_maskz_and_epi32(_mm512_movepi32_mask(sym), sym, _mm512_set1_epi32(INT32_MAX));
+        const __m512i ids = _mm512_mask_i32gather_epi32(direct, named, sym, eng->sym_remap, 4);
+        uint8_t* const out = (uint8_t*)(relas + i);
+        wf_store_relas_8(out, r0, r1, _mm512_shuffle_i32x4(ids, _mm512_srai_epi32(lo, 31), 0xe4), left);
+        if (BUSTER_LIKELY(left > 8u))
+        {
+            wf_store_relas_8(out + 8u * sizeof(Elf64_Rela), r2, r3, _mm512_shuffle_i32x4(ids, _mm512_srai_epi32(hi, 31), 0xee), left - 8u);
+        }
     }
 }
 
@@ -5735,15 +5793,19 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
             {
                 map_lim = eng->elf_map_pop_end < eng->elf_map_file_size ? eng->elf_map_pop_end : eng->elf_map_file_size;
             }
+            // Prefetch both ends of a name. Even a short source slice can cross a cache line.
             for (uint32_t i = 1u; i < sym_end; i += 1u)
             {
-                if (BUSTER_LIKELY(i + 8u < sym_end))
+                if (BUSTER_LIKELY(i + 24u < sym_end))
                 {
-                    const uint32_t pnoff = eng->syms[i + 8u].name_off;
+                    const uint32_t pnoff = eng->syms[i + 24u].name_off;
                     if (BUSTER_LIKELY((pnoff & BUSTER_WF_IDENT_SRC_BIT) != 0u))
                     {
                         const uint32_t pid = pnoff & ~BUSTER_WF_IDENT_SRC_BIT;
-                        __builtin_prefetch(wf_ident_ptr(eng, pid), 0, 0);
+                        const uint8_t* const name = wf_ident_ptr(eng, pid);
+                        const uint32_t len = eng->ident_str_len[pid];
+                        __builtin_prefetch(name, 0, 3);
+                        __builtin_prefetch(name + (len != 0u ? len - 1u : 0u), 0, 3);
                     }
                 }
                 const WfObjSym* const s = eng->syms + i;

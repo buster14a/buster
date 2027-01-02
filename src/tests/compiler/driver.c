@@ -2043,6 +2043,99 @@ static bool wf_test_bit_field_words(void)
 }
 
 #if BUSTER_WF_ENABLE_TRACE
+// Each prefix crosses a different boundary of the three stores per eight Rela records (#5238).
+// The section symbol is already numbered. The out-of-range index must never be gathered.
+static bool wf_test_rela_tails(void)
+{
+    static const uint32_t indices[] = { 1u, UINT32_C(0x80000003), 2u, 3u };
+    static const uint32_t symbols[] = { 17u, 3u, 9u, 0u };
+    static const int32_t addends[] = { INT32_MIN, 0, INT32_MAX, -4 };
+    WfObjReloc in[32];
+    Elf64_Rela out[33];
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    if (ok)
+    {
+        eng.sym_count = 33u;
+        eng.sym_remap[0] = 0u;
+        eng.sym_remap[1] = 17u;
+        eng.sym_remap[2] = 9u;
+        for (uint32_t i = 0u; i < 32u; i += 1u)
+        {
+            const bool upper = (i & 8u) != 0u;
+            if (upper)
+            {
+                eng.sym_remap[i + 1u] = 100u + i;
+            }
+            in[i] = (WfObjReloc){
+                .offset = UINT32_MAX - 4u * i,
+                .sym_idx = upper ? i + 1u : i % 4u == 3u ? eng.sym_count : indices[i % 4u],
+                .addend = upper ? (i % 2u == 0u ? -(int32_t)i : (int32_t)i) : addends[i % 4u],
+                .type = i % 2u == 0u ? R_X86_64_PC32 : R_X86_64_64,
+            };
+        }
+        for (uint32_t n = 0u; ok && n <= 32u; n += 1u)
+        {
+            memset(out, 0xa5, sizeof(out));
+            wf_write_relas(&eng, in, n, out);
+            const uint64_t guard = UINT64_C(0xa5a5a5a5a5a5a5a5);
+            ok = out[n].r_offset == guard && out[n].r_info == guard && (uint64_t)out[n].r_addend == guard;
+            for (uint32_t i = 0u; ok && i < n; i += 1u)
+            {
+                ok = out[i].r_offset == in[i].offset && out[i].r_addend == in[i].addend &&
+                     out[i].r_info == ELF64_R_INFO((i & 8u) != 0u ? 100u + i : symbols[i % 4u], in[i].type);
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "ELF relocation prefix of %u records failed\n", n);
+            }
+        }
+        // Cross the 128-input drain with both kept and folded records. The last two local patches
+        // target the same word so the later one must win even across the drain.
+        eng.sym_count = 3u;
+        eng.syms[1] = (WfObjSym){ .value = 256u, .shndx = BUSTER_WF_SH_TEXT, .bind = STB_LOCAL };
+        eng.syms[2] = (WfObjSym){ .value = 48u, .shndx = BUSTER_WF_SH_TEXT, .bind = STB_GLOBAL };
+        eng.text_used = 129u * 4u;
+        for (uint32_t count = 127u; ok && count <= 129u; count += 1u)
+        {
+            uint32_t expected[130];
+            WfObjReloc kept[130];
+            memset(expected, 0xa5, sizeof(expected));
+            memset(eng.text, 0xa5, sizeof(expected));
+            uint32_t n = 0u;
+            for (uint32_t i = 0u; i < count; i += 1u)
+            {
+                const uint32_t index = i == 128u ? 127u : i;
+                const bool local = i % 3u != 0u;
+                const WfObjReloc reloc = {
+                    .offset = 4u * index, .sym_idx = local ? 1u : 2u, .addend = (int32_t)i - 4,
+                    .type = i % 2u == 0u ? R_X86_64_PC32 : R_X86_64_PLT32,
+                };
+                eng.relocs[i] = reloc;
+                if (local)
+                {
+                    expected[index] = 256u + (uint32_t)reloc.addend - reloc.offset;
+                }
+                else
+                {
+                    kept[n++] = reloc;
+                }
+            }
+            const WfObjReloc guard = { .sym_idx = UINT32_MAX, .offset = UINT32_MAX };
+            eng.relocs[count] = guard;
+            eng.reloc_count = count;
+            wf_fold_local_text_relocs(&eng);
+            ok = eng.reloc_count == n && memcmp(eng.relocs, kept, n * sizeof(*kept)) == 0 &&
+                 memcmp(eng.relocs + count, &guard, sizeof(guard)) == 0 && memcmp(eng.text, expected, sizeof(expected)) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "ELF relocation drain at %u records failed\n", count);
+            }
+        }
+        wf_engine_destroy(&eng);
+    }
+    return ok;
+}
+
 // #6179: how many relocations a unit's static initializers look at to find one to replace. An array of `count` literals
 // that hold addresses, of known size or not, must look at a few a literal at most: a search of the unit's table for
 // each would look at `count` times as many. The third array is longer than a tile. Replacing an address in the same
@@ -4989,7 +5082,7 @@ static int wf_run_oracle_test(void)
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work() || !wf_test_member_work() || !wf_test_const_string_work() ||
+                                            if (!wf_test_rela_tails() || !wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work() || !wf_test_member_work() || !wf_test_const_string_work() ||
                                                 !wf_test_type_work_run())
                                             {
                                                 result = 1;
