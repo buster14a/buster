@@ -10,6 +10,7 @@
 #   ./build.sh configure
 #   ./build.sh print-sources | print-compile-flags [--config C] | print-sanitizer-flags | print-host-flags | print-output [--config C]
 #   ./build.sh check-call-graph [--config C] [--jobs N]
+#   ./build.sh ftlc
 #   ./build.sh shifts [--config C] [--jobs N] DIRECTORY SOURCE SHIFT...
 #
 # It builds with CI's toolchain, the official LLVM release, CMake and Ninja that src/buster/tools/ci/hosted-tools.lock
@@ -87,7 +88,7 @@ fi
 
 command=build
 case "${1-}" in
-    build|test|clean|configure|print-sources|print-compile-flags|print-sanitizer-flags|print-host-flags|print-output|check-call-graph|shifts)
+    build|test|clean|configure|print-sources|print-compile-flags|print-sanitizer-flags|print-host-flags|print-output|check-call-graph|shifts|ftlc)
         command="$1"
         shift
         ;;
@@ -298,6 +299,37 @@ case "$command" in
     print-sources|print-compile-flags|print-sanitizer-flags|print-host-flags)
         [ "${#arguments[@]}" -eq 0 ] || die "$command takes no arguments"
         describe "${command#print-}" | tr '\n' '\0'
+        exit 0
+        ;;
+    ftlc)
+        # The programs by another compiler, FTLC (else PATH's ftlc), into build/ftlc/ARCH (docs/commands/build.md, "With ftlc").
+        [ "${#arguments[@]}" -eq 0 ] || die "$command takes no arguments"
+        ftlc="$(command -v "${FTLC:-ftlc}")" || die "ftlc isn't on PATH; FTLC=PATH names another one"
+        # By name alone: what `native` is decides which programs there are, and how ftlc's vectors have to be declared (src/buster/ftlc/compat.h).
+        arch="${BUSTER_HOST_ARCH:-}"
+        [[ "$arch" =~ ^(znver5|vector|v3)$ ]] || die "$command needs BUSTER_HOST_ARCH=znver5 or vector (AVX-512) or v3 (AVX2), not '${arch:-native}'"
+        mapfile -t host < <(describe host-flags)
+        mapfile -t flags < <(describe compile-flags | sed '/^-W/d')
+        [ "${#host[@]}" -gt 0 ] && [ "${#flags[@]}" -gt 0 ] || die "couldn't read the build's flags"
+        compat=(-Isrc/buster/ftlc -include src/buster/ftlc/compat.h)
+        output="build/ftlc/$arch"
+        cd "$root"
+        mkdir -p "$output"
+        for program in cc opt cxx wf; do
+            source="src/buster/app/$program.c"
+            [ "$program" != wf ] || source=src/tests/compiler/driver.c
+            "$ftlc" "${host[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -DBUSTER_WF_ORDERED=1 -Isrc "${compat[@]}" \
+                "$source" -o "$output/buster-$program"
+        done
+        programs="buster-cc, buster-opt, buster-cxx, buster-wf"
+        # The linker has no x86-64-v3 version yet, with any compiler (docs/hosts.md, Host 2).
+        if [ "$arch" != v3 ]; then
+            mapfile -t sources < <(describe sources | sed '/\/unity\//d; /\/app\/ld\.c$/d')
+            "$ftlc" "${flags[@]}" "${compat[@]}" src/buster/unity/buster-ld.c -o "$output/buster-ld"
+            "$ftlc" "${flags[@]}" "${compat[@]}" "${sources[@]}" src/buster/ftlc/absent.c -o "$output/compiler"
+            programs="$programs, buster-ld, compiler"
+        fi
+        echo "build.sh: $programs by $("$ftlc" --version): $output" >&2
         exit 0
         ;;
 esac

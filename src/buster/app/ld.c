@@ -246,6 +246,7 @@ BUSTER_HOST_BASELINE __attribute__((used, noinline)) static uintptr_t* buster_ld
     return entry_sp;
 }
 
+#if !defined(__FTLC__) // whose programs start at main
 __attribute__((section(".text.buster_host_start"), naked, noreturn, used)) void buster_ld_entry(void);
 void buster_ld_entry(void)
 {
@@ -259,6 +260,7 @@ void buster_ld_entry(void)
             :
             : [start] "i"(buster_ld_start_c));
 }
+#endif
 
 // The fallback for a link without -Wl,-e,buster_ld_entry: baseline until the CPU is known to run this build's
 // version, with glibc's start-up already done.

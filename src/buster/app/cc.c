@@ -15,13 +15,24 @@
 // `used` and has an initializer where it finds it, and any other when it is first named.
 static WfCli wf_cc_cli __attribute__((used)) = { 0 };
 // What every start writes is in the same page: behind the front it would have one of its own.
-static uintptr_t* wf_cc_entry_sp __attribute__((used)) = NULL;
+static uintptr_t* wf_cc_entry_sp __attribute__((used, unused)) = NULL; // for the start of glibc alone, which is assembly
 
 // These two are alone in their section, so that the front stands right behind what has to lie below it (wf_static_front_open_cold
 // looks).
 #define BUSTER_WF_CC_FRONT __attribute__((section(".bss.wf_cc_front"), aligned(BUSTER_WF_HUGE_PAGE)))
+#if defined(__FTLC__)
+// ftlc aligns to 4096 bytes at most and orders variables as it likes: both stand in one that has 2 MiB more.
+static uint8_t wf_cc_room[BUSTER_WF_HUGE_PAGE + sizeof(WfFrontBelow) + sizeof(WfStaticFront)] __attribute__((aligned(4096)));
+static inline uint8_t* wf_cc_place(void)
+{
+    return (uint8_t*)(((uintptr_t)wf_cc_room + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u));
+}
+#define wf_cc_below (*(WfFrontBelow*)(void*)wf_cc_place())
+#define wf_cc_front (*(WfStaticFront*)(void*)(wf_cc_place() + sizeof(WfFrontBelow)))
+#else
 static WfFrontBelow wf_cc_below BUSTER_WF_CC_FRONT __attribute__((used)) = { 0 };
 static WfStaticFront wf_cc_front BUSTER_WF_CC_FRONT;
+#endif
 #include "cc_start.c"
 
 // crtbegin's frame_dummy registers the static binary's .eh_frame at start-up, and libgcc then classifies every FDE:
@@ -43,7 +54,7 @@ void* __wrap___deregister_frame_info(const void* begin)
     return NULL;
 }
 // The first read of a file.
-static uint8_t* const wf_cc_prebuf = wf_cc_below.first;
+#define wf_cc_prebuf (wf_cc_below.first)
 #define BUSTER_WF_CC_FIRST_READ 4096u
 #define BUSTER_WF_CC_SMALL_FILE 65536u // smaller files are read before the engine is set up
 _Static_assert(sizeof(wf_cc_below.first) >= BUSTER_WF_CC_SMALL_FILE + BUSTER_WF_SRC_PAD &&
@@ -134,7 +145,7 @@ static bool wf_cc_has_parsed_opt_flag_cold(int argc, char** argv)
 // Option A optimizing-path dispatch (#5522 Opt-1.1): off the -O0 path (cold), resolves sibling buster-opt
 // via raw readlinkat/execve syscalls (zero glibc start-up, +0 B in .text.wf_* hot/warm sections).
 BUSTER_WF_COLD
-static void wf_cc_exec_opt_cold(int argc, char** argv)
+static void wf_cc_exec_opt_cold(char** argv)
 {
     char exe_buf[4096];
     const long n = wf_sys_readlinkat(AT_FDCWD, "/proc/self/exe", exe_buf, sizeof(exe_buf) - 32u);
@@ -147,7 +158,7 @@ static void wf_cc_exec_opt_cold(int argc, char** argv)
             const char* const name = "buster-opt";
             memcpy(slash + 1, name, strlen(name) + 1u);
             char* empty_env[1] = { NULL };
-            char** const envp = wf_cc_entry_sp != NULL ? (char**)(wf_cc_entry_sp + 1 + argc + 1) : empty_env;
+            char* const* const envp = wf_cc_envp != NULL ? wf_cc_envp : empty_env; // either way in has set it (app/cc_start.c)
             (void)wf_sys_execve(exe_buf, argv, envp);
         }
     }
@@ -337,7 +348,7 @@ static int wf_cc_main(int argc, char** argv)
         {
             if (wf_cc_has_parsed_opt_flag_cold(argc, argv))
             {
-                wf_cc_exec_opt_cold(argc, argv);
+                wf_cc_exec_opt_cold(argv);
             }
             break;
         }
@@ -532,7 +543,7 @@ static int wf_cc_main(int argc, char** argv)
             wf_cc_open_front(&run, 0u, 0u);
             if ((run.init_flags & BUSTER_WF_INIT_STATIC_FRONT) != 0u)
             {
-#if BUSTER_WF_HAS_ASAN
+#if BUSTER_WF_HAS_ASAN || defined(__FTLC__) // whose function pointers are no addresses
                 result = wf_cc_compile(&run);
 #else
                 int (*volatile compile)(const void*) = wf_cc_compile;

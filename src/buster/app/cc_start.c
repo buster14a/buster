@@ -34,6 +34,8 @@ __attribute__((used)) static uintptr_t* wf_cc_entry_sp;
 __attribute__((used)) static uintptr_t wf_cc_resume_sp;
 BUSTER_MAYBE_UNUSED static char* const* wf_cc_envp;
 
+// ftlc's programs have its own library and its own start, and its assembler knows no symbols in a naked function: main runs the driver there.
+#if !defined(__FTLC__)
 // __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end), the last of them on the stack. glibc finds the
 // environment and the auxiliary vector behind argv.
 __attribute__((naked, noinline, used)) static void wf_cc_enter_glibc(void)
@@ -216,6 +218,7 @@ void wf_cc_start(void)
             "call wf_cc_start_engine\n"
             "ud2\n");
 }
+#endif
 
 // The driver of a link without -Wl,-e,wf_cc_start, where main is the first of this unit's code and checks the CPU.
 BUSTER_HOST_BASELINE __attribute__((noinline)) static int wf_cc_main_checked(int argc, char** argv)
@@ -277,11 +280,13 @@ BUSTER_HOST_BASELINE_CODE int main(int argc, char** argv, char** envp)
 {
     int result = 0;
     wf_cc_protect();
+#if !defined(__FTLC__)
     if (wf_cc_resume_sp != 0u)
     {
         wf_cc_resume();
     }
     else
+#endif
     {
         wf_cc_envp = envp;
         result = wf_cc_main_checked(argc, argv);
