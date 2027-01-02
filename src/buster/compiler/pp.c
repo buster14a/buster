@@ -10329,6 +10329,15 @@ static void wf_pp_init_sys_dirs_cold(WfEngine* eng)
         {
             wf_pp_empty_repeated_dirs_cold(eng);
         }
+#if BUSTER_WF_DAEMON
+        if (eng->daemon_watch != NULL)
+        {
+            for (uint32_t d = 0; d < eng->inc_dir_count; d += 1)
+            {
+                wf_daemon_watch_note_dir(eng->daemon_watch, eng->inc_dirs[d]);
+            }
+        }
+#endif
     }
 }
 
@@ -10984,6 +10993,12 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
     bool done = false;
     if (name[0] == '/')
     {
+#if BUSTER_WF_DAEMON
+        if (eng->daemon_watch != NULL)
+        {
+            wf_daemon_watch_note_path(eng->daemon_watch, name);
+        }
+#endif
         if (access(name, R_OK) == 0 && !wf_pp_is_directory_cold(name))
         {
             (void)wf_str_put(out_path, out_cap, 0u, name, (uint32_t)strlen(name));
@@ -11017,6 +11032,12 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
             }
             const char* const dir_ptr = slash > 0u ? cp : ".";
             const uint32_t dir_len = slash > 0u ? (slash > 1u ? slash - 1u : 1u) : 1u;
+#if BUSTER_WF_DAEMON
+            if (eng->daemon_watch != NULL)
+            {
+                wf_daemon_watch_note_probe_len(eng->daemon_watch, dir_ptr, dir_len, name);
+            }
+#endif
             const uint64_t dh = wf_pp_cur_dir_hash(dir_ptr, dir_len);
             const int32_t cd_slot = wf_pp_cur_dir_find_slot(eng, dir_ptr, dir_len, dh);
             bool skip_cur = false;
@@ -11060,6 +11081,12 @@ static bool wf_pp_resolve_include_cold(WfEngine* eng, const char* name, bool is_
             const uint32_t start_d = is_angled && next_d < eng->inc_quote_count ? eng->inc_quote_count : next_d;
             for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
             {
+#if BUSTER_WF_DAEMON
+                if (eng->daemon_watch != NULL)
+                {
+                    wf_daemon_watch_note_probe(eng->daemon_watch, eng->inc_dirs[d], name);
+                }
+#endif
                 if (!wf_pp_dir_may_have(eng, d, name, comp_len))
                 {
                     continue;
@@ -11103,6 +11130,12 @@ static int wf_pp_open_in_inc_dirs_cold(WfEngine* eng, const char* name, uint32_t
     wf_pp_init_sys_dirs_cold(eng);
     for (uint32_t d = start_d; d < eng->inc_dir_count; d += 1u)
     {
+#if BUSTER_WF_DAEMON
+        if (eng->daemon_watch != NULL)
+        {
+            wf_daemon_watch_note_probe(eng->daemon_watch, eng->inc_dirs[d], name);
+        }
+#endif
         if (!wf_pp_dir_may_have(eng, d, name, comp_len))
         {
             continue;
@@ -13274,6 +13307,12 @@ static int wf_pp_open_or_vfs_cold(
     }
     if (is_abs)
     {
+#if BUSTER_WF_DAEMON
+        if (eng->daemon_watch != NULL)
+        {
+            wf_daemon_watch_note_path(eng->daemon_watch, name);
+        }
+#endif
         fd = wf_pp_header_fd(eng, open(name, O_RDONLY), opened);
         if (fd >= 0)
         {
@@ -13283,6 +13322,12 @@ static int wf_pp_open_or_vfs_cold(
     }
     else if (is_quoted_rel && cp != NULL)
     {
+#if BUSTER_WF_DAEMON
+        if (eng->daemon_watch != NULL)
+        {
+            wf_daemon_watch_note_probe_len(eng->daemon_watch, dir_ptr, dir_len, name);
+        }
+#endif
         const uint64_t dh = wf_pp_cur_dir_hash(dir_ptr, dir_len);
         const int32_t cd_slot = wf_pp_cur_dir_find_slot(eng, dir_ptr, dir_len, dh);
         if (eng->cur_dir_has_dotdot && cd_slot >= 0 && eng->cur_dir_blooms[cd_slot].state != 0u)

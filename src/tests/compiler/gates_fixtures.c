@@ -5042,6 +5042,7 @@ static void wf_fx_target(WfFx* fx)
 #include "gates_values.c"
 #include "gates_errors.c"
 #include "gates_tables.c"
+#include "gates_daemon.c"
 
 // ---------------------------------------------------------------------------
 // 12. The command
@@ -5052,7 +5053,7 @@ static void wf_fx_target(WfFx* fx)
 static int wf_fx_main(int argc, char** argv)
 {
     static const char* const names[] = {
-        "pragma", "cond", "attributes", "diag", "required", "pptok", "sema", "batch", "options", "driver", "errors", "names", "references", "target", "outside", "tables", "values",
+        "pragma", "cond", "attributes", "diag", "required", "pptok", "sema", "batch", "options", "driver", "errors", "names", "references", "target", "outside", "tables", "daemon", "values",
     };
     int result = 2;
     uint32_t suite = 0u;
@@ -5065,7 +5066,7 @@ static int wf_fx_main(int argc, char** argv)
     const char* const tmp = getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp";
     if (suite == BUSTER_WF_FX_COUNT(names) || argc > 6)
     {
-        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|batch|options|driver|errors|names|references|target|outside|tables|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
+        fprintf(stderr, "usage: wf_gates --fixture pragma|cond|attributes|diag|required|pptok|sema|batch|options|driver|errors|names|references|target|outside|tables|daemon|values BUSTER_WF_CC [CLANG [EXTRA]]\n");
     }
     else if (getcwd(fx.repo, sizeof(fx.repo)) == NULL || !wf_fx_program(argv[3], fx.cc) || !wf_fx_program(argc > 4 ? argv[4] : "clang", fx.clang) ||
              !wf_fx_program(argc > 5 ? argv[5] : "", fx.extra) || snprintf(fx.out, sizeof(fx.out), "%s/wf_fixture_XXXXXX", tmp) >= (int)sizeof(fx.out) ||
@@ -5109,6 +5110,7 @@ static int wf_fx_main(int argc, char** argv)
             case 13u: wf_fx_target(&fx); break;
             case 14u: wf_fx_outside(&fx, fx.extra); break;
             case 15u: wf_tb_tables(&fx); break;
+            case 16u: wf_fx_daemon(&fx); break;
             default: wf_vl_values(&fx); break;
         }
         (void)nftw(fx.out, wf_fx_remove_entry, 16, FTW_DEPTH | FTW_PHYS);

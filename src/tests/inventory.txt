@@ -207,6 +207,13 @@ compiler/batch
   today    wf_gates san: batches under ASan+UBSan
   today    wf_gates msan: batches under MSan
 
+compiler/daemon
+  proves   buster-wfd and buster-wfc give cold buster-cc's objects and depfiles over blocking epoll/accept4 keepalive sockets across orders, H12 inotify and statx-verify invalidation, H15 isolation, LRU/RSS eviction and fallback
+  owner    runner
+  needs    linux
+  today    wf_gates --fixture daemon
+  today    wf_gates san: daemon under ASan+UBSan+LSan
+
 compiler/values
   proves   Expressions, calls, layouts and initializers have clang's values
   owner    runner

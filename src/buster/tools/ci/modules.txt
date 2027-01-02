@@ -32,6 +32,9 @@ flags zen5 -std=gnu17 -Isrc -O3 -fno-strict-aliasing -march=x86-64-v4 -maes -mgf
 program buster-cc         src/buster/app/cc.c              @zen5
 program buster-opt        src/buster/app/opt.c          @zen5
 program buster-cxx        src/buster/app/cxx.c             @zen5
+program buster-wfd        src/buster/app/wfd.c             @zen5
+like buster-wfd buster-cc
+program buster-wfc        src/buster/app/wfc.c             -Isrc -Os -ffreestanding
 program buster-ld            src/buster/unity/buster-ld.c @zen5 -fwrapv -funsigned-char
 program buster-ldc           src/buster/app/ldc.c -Isrc -Os -ffreestanding
 program buster-wf            src/tests/compiler/driver.c          @zen5
@@ -41,7 +44,7 @@ program wf_opt_b1_test       src/tests/compiler/opt/b1.c     @zen5
 program wf_opt_b2_test       src/tests/compiler/opt/b2.c     @zen5
 program wf_opt_enc_test      src/tests/compiler/opt/x86_64/enc.c    @zen5
 
-switch BUSTER_WF_LATE_SECTION BUSTER_WF_ENABLE_TRACE BUSTER_WF_OPT BUSTER_WF_IR_SINK BUSTER_WF_OPT_CODEGEN BUSTER_WF_CXX BUSTER_WF_NO_BAKED_PREDEFS BUSTER_WF_CC_TOOL
+switch BUSTER_WF_LATE_SECTION BUSTER_WF_ENABLE_TRACE BUSTER_WF_OPT BUSTER_WF_IR_SINK BUSTER_WF_OPT_CODEGEN BUSTER_WF_CXX BUSTER_WF_NO_BAKED_PREDEFS BUSTER_WF_CC_TOOL BUSTER_WF_DAEMON BUSTER_WF_CLIENT_LIBC
 switch _GNU_SOURCE
 
 alone linker -fwrapv -funsigned-char -fno-strict-aliasing
@@ -140,6 +143,7 @@ module scan
 module intern      src/buster/compiler/intern.c
 module object
 module encode      src/buster/compiler/encode.c
+module daemon_watch src/buster/compiler/daemon_watch.c
 module pp          src/buster/compiler/pp.c src/buster/compiler/demand.c
 module lex         src/buster/compiler/lex.c
 module constant    src/buster/compiler/constant.c
@@ -196,9 +200,10 @@ module cxx_print   src/buster/compiler/cxx/print.c
 
 # ---------------------------------------------------------------------------------------------------------------------
 area app
+module daemon_wire src/buster/compiler/daemon_wire.h
 module cli         src/buster/compiler/cli.c src/buster/compiler/cli_diagnostic.c src/buster/compiler/cli_manifest.c
 module opt_cli     src/buster/compiler/opt/cli_objrecord.h src/buster/compiler/opt/cli.c src/buster/compiler/opt/cli_record.c
-module entry       src/buster/app/cc.c src/buster/app/opt.c src/buster/app/cxx.c src/buster/app/ld.c src/buster/app/ldc.c
+module entry       src/buster/app/cc.c src/buster/app/opt.c src/buster/app/cxx.c src/buster/app/wfd.c src/buster/app/wfc.c src/buster/app/ld.c src/buster/app/ldc.c
 
 # The programs' one files.
 # In front of the attribute stand the system's headers, what is weak (inflate.h's function), and in a benchmark, which is a part of build/compiler, the state of
@@ -274,6 +279,7 @@ moves unit         src/buster/compiler/engine.h BUSTER_WF_INIT_ALREADY_ZERO BUST
                    wf_fail_adopt_cold
 moves trace        src/buster/compiler/engine.h WfRecFileHeader WfRecSym WfRecStruct WfRecField WfRecFunc WfRecTok WfRecEvent WfCfgEv WfCfgEvKind \
                    BUSTER_WF_REC_*
+moves daemon_watch src/buster/compiler/engine.h WfDaemonWatch
 # What WfEngine holds by value, and sizes in it, though patterns above fit them.
 moves engine       src/buster/compiler/engine.h WfType BUSTER_WF_LINK_LOG_CAP BUSTER_WF_SIG_INLINE_PARAMS \
                    BUSTER_WF_SIG_PLAN_MAX_PARAMS BUSTER_WF_CTRL_STEP_BITS
@@ -372,6 +378,7 @@ owner pp           WfEngine.inc_depth WfEngine.inc_stack WfEngine.inc_cont WfEng
                    WfEngine.dm WfEngine.dm_* WfEngine.cur_dir_* WfEngine.lex_start_count WfEngine.lex_stopped_at_dir WfEngine.saw_stray
 # The memory of the headers' text, which the tables grow into as well.
 owner engine       WfEngine.vfs_base WfEngine.vfs_floor WfEngine.vfs_used WfEngine.vfs_dirty WfEngine.vfs_hole_* WfEngine.vfs_populate*
+owner daemon_watch WfEngine.daemon_watch
 # The structures that WfEngine holds by value.
 owner type         WfStructInfo.* WfArrayInfo.* WfFnSig.*
 owner intern       WfMacFast.*
@@ -420,28 +427,28 @@ owner cxx_index    CxxUnit.index_refused* CxxUnit.scope* CxxUnit.use*
 because the daemon keeps the inputs of earlier links mapped, and the reader asks it for one
 circle resolve    daemon     function   daemon_cache_map buster-ld
 because a structure's body is read when somebody first needs its size, and lower has the reader
-circle type       lower      inline     wf_ensure_struct_parsed buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle type       lower      inline     wf_ensure_struct_parsed buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
 because the tables of words keep whether a word is __LINE__ or a macro with it
-circle intern     pp         inline     wf_id_needs_dyn_line buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle intern     pp         inline     wf_id_needs_dyn_line buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
 because a name that has no identifier yet may be that of a #define that waits for it, whose macro has to be there before the name
-circle intern     pp         inline     wf_late_claim buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
-circle intern     pp         inline     wf_late_claim_key buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
-circle intern     pp         inline     wf_note_named buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
-circle intern     pp         inline     wf_bloom_has buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
-circle intern     pp         field      WfEngine.defined_bloom buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
-circle intern     pp         field      WfEngine.named_bloom buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
-circle intern     pp         field      WfEngine.late_cap buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
-circle intern     pp         field      WfEngine.late_live buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle intern     pp         inline     wf_late_claim buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
+circle intern     pp         inline     wf_late_claim_key buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
+circle intern     pp         inline     wf_note_named buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
+circle intern     pp         inline     wf_bloom_has buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
+circle intern     pp         field      WfEngine.defined_bloom buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
+circle intern     pp         field      WfEngine.named_bloom buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
+circle intern     pp         field      WfEngine.late_cap buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
+circle intern     pp         field      WfEngine.late_live buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
 because the #define that waited is read when its name comes, by the reader of its line
-circle pp         lex        inline     wf_define_long_int buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle pp         lex        inline     wf_define_long_int buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
 because a lone carriage return makes a newline of itself in the whole text of the frame that is being read, whose place pp knows
-circle scan       pp         function   wf_on_cr_cold buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle scan       pp         function   wf_on_cr_cold buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
 because the text that is being read is one of the frames, which says how far it is checked and whether it is the unit's or a header's
-circle scan       pp         field      WfEngine.inc_depth buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
-circle scan       pp         field      WfEngine.inc_stack buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
-circle scan       pp         field      WfIncFrame.cr_end buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle scan       pp         field      WfEngine.inc_depth buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
+circle scan       pp         field      WfEngine.inc_stack buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
+circle scan       pp         field      WfIncFrame.cr_end buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
 because the last code has to be out before the object is written
-circle object     encode     function   wf_flush_and_patch_tile buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle object     encode     function   wf_flush_and_patch_tile buster-cc buster-opt buster-cxx buster-wfd buster-wf wf_opt_b1_test
 because codegen keeps what a call needs to know of a function, which goes when its name gets another meaning
 circle capture    codegen    function   wf_opt_forget_function_cold buster-opt
 because buster-wf records what the engine does, in the place where it happens

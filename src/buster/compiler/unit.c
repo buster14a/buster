@@ -77,6 +77,9 @@ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t l
 #include <buster/compiler/lex.c>
 #include <buster/compiler/demand.c>
 #include <buster/compiler/intern.c>
+#if BUSTER_WF_DAEMON
+#include <buster/compiler/daemon_watch.c>
+#endif
 #include <buster/compiler/pp.c>
 #if BUSTER_WF_CXX
 #include <buster/compiler/cxx/text.c>
@@ -2738,6 +2741,12 @@ static void wf_push_cli_include_cold(WfEngine* eng, const char* name)
     char resolved[4096]; // the longest path that opens: a cut one could name another file
     uint32_t dir_idx = UINT32_MAX;
     const char* path = name;
+#if BUSTER_WF_DAEMON
+    if (eng->daemon_watch != NULL)
+    {
+        wf_daemon_watch_note_path(eng->daemon_watch, name);
+    }
+#endif
     bool found = access(name, R_OK) == 0 && !wf_pp_is_directory_cold(name);
     if (!found && name[0] != '/')
     {

@@ -10,7 +10,7 @@
 #   ./build.sh configure
 #   ./build.sh print-sources | print-compile-flags [--config C] | print-sanitizer-flags | print-host-flags | print-output [--config C]
 #   ./build.sh check-call-graph [--config C] [--jobs N]
-#   ./build.sh ftlc [buster-cc|buster-opt|buster-cxx|buster-wf|buster-ld|compiler]...
+#   ./build.sh ftlc [buster-cc|buster-opt|buster-cxx|buster-wfd|buster-wfc|buster-wf|buster-ld|compiler]...
 #   ./build.sh shifts [--config C] [--jobs N] DIRECTORY SOURCE SHIFT...
 #
 # It builds with CI's toolchain, the official LLVM release, CMake and Ninja that src/buster/tools/ci/hosted-tools.lock
@@ -310,15 +310,15 @@ case "$command" in
         [[ "$arch" =~ ^(znver5|vector|v3)$ ]] || die "$command needs BUSTER_HOST_ARCH=znver5 or vector (AVX-512) or v3 (AVX2), not '${arch:-native}'"
         programs=("${arguments[@]}")
         if [ "${#programs[@]}" -eq 0 ]; then
-            programs=(buster-cc buster-opt buster-cxx buster-wf)
+            programs=(buster-cc buster-opt buster-cxx buster-wfd buster-wfc buster-wf)
             [ "$arch" = v3 ] || programs+=(buster-ld compiler)
         fi
         for program in "${programs[@]}"; do
             case "$program" in
-                buster-cc|buster-opt|buster-cxx|buster-wf) ;;
+                buster-cc|buster-opt|buster-cxx|buster-wfd|buster-wfc|buster-wf) ;;
                 # The linker has no x86-64-v3 version yet, with any compiler (docs/hosts.md, Host 2).
                 buster-ld|compiler) [ "$arch" != v3 ] || die "$program has no AVX2 version yet" ;;
-                *) die "$command builds buster-cc, buster-opt, buster-cxx, buster-wf, buster-ld and compiler, not $program" ;;
+                *) die "$command builds buster-cc, buster-opt, buster-cxx, buster-wfd, buster-wfc, buster-wf, buster-ld and compiler, not $program" ;;
             esac
         done
         mapfile -t host < <(describe host-flags)
@@ -336,6 +336,10 @@ case "$command" in
                     mapfile -t sources < <(describe sources | sed '/\/unity\//d; /\/app\/ld\.c$/d')
                     [ "${#sources[@]}" -gt 0 ] || die "couldn't read the build's sources"
                     sources+=(src/buster/ftlc/absent.c)
+                    ;;
+                buster-wfc)
+                    "$ftlc" -O2 -Isrc src/buster/app/wfc.c -o "$output/$program"
+                    continue
                     ;;
                 buster-wf) engine=src/tests/compiler/driver.c ;;
                 *) engine="src/buster/app/${program#buster-}.c" ;;
