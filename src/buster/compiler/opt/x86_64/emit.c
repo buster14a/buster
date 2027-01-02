@@ -57,6 +57,12 @@ struct WfEmit
     WfEmitStub* stubs;
     uint32_t op_count;
     uint32_t placed_at; // where the last label is
+    uint32_t* br_ops;       // op indices of emitted JMP and JCC ops, strictly ascending
+    uint32_t br_count;
+    uint32_t br_cap;
+    uint32_t jmp_count;
+    bool br_overflow;
+    bool has_lea_label;
     uint32_t op_cap;
     uint32_t label_count;
     uint32_t label_cap;
@@ -89,7 +95,10 @@ struct WfEmit
     const char* refused;
     WfOptIrArena* arena;
     uint32_t eh_cap;
+    uint32_t br_inline[32];
 };
+
+#define BUSTER_WF_KE_BR_INLINE 32
 
 static void wf_ke_refuse(WfEmit* e, const char* why)
 {
@@ -541,11 +550,53 @@ static void wf_ke_note_eh_borrow_cold(WfEmit* e, uint8_t kind, uint8_t reg)
     }
 }
 
+static BUSTER_WF_COLD void wf_ke_record_branch_cold(WfEmit* e, uint32_t op_idx)
+{
+    if (e->arena == NULL || e->br_overflow)
+    {
+        e->br_overflow = true;
+    }
+    else
+    {
+        const uint32_t next_cap = e->br_cap < 256 ? 256 : e->br_cap * 2;
+        uint32_t* const grown = (uint32_t*)wf_opt_ir_arena_alloc(e->arena, (size_t)next_cap * sizeof(uint32_t), 64);
+        if (grown != NULL)
+        {
+            if (e->br_count != 0)
+            {
+                memcpy(grown, e->br_ops, (size_t)e->br_count * sizeof(uint32_t));
+            }
+            e->br_ops = grown;
+            e->br_cap = next_cap;
+            e->br_ops[e->br_count] = op_idx;
+            e->br_count += 1;
+        }
+        else
+        {
+            e->br_overflow = true;
+        }
+    }
+}
+
+static inline void wf_ke_record_branch(WfEmit* e, uint32_t op_idx)
+{
+    if (BUSTER_LIKELY(e->br_count < e->br_cap))
+    {
+        e->br_ops[e->br_count] = op_idx;
+        e->br_count += 1;
+    }
+    else
+    {
+        wf_ke_record_branch_cold(e, op_idx);
+    }
+}
+
 static void wf_ke_jcc(WfEmit* e, uint8_t cc, uint32_t label)
 {
     WfOptPhysMop m = wf_ke_mop(WF_MOP2_JCC, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
     m.cc_scale = cc;
     m.disp = (int32_t)label;
+    wf_ke_record_branch(e, e->op_count);
     wf_ke_push(e, m);
 }
 
@@ -553,6 +604,8 @@ static void wf_ke_jmp(WfEmit* e, uint32_t label)
 {
     WfOptPhysMop m = wf_ke_mop(WF_MOP2_JMP, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
     m.disp = (int32_t)label;
+    e->jmp_count += 1;
+    wf_ke_record_branch(e, e->op_count);
     wf_ke_push(e, m);
 }
 
@@ -889,6 +942,7 @@ static uint32_t wf_ke_args(WfEmit* e, const WfOptPhysMop* m, uint32_t i, uint32_
             WfOptPhysMop at = wf_ke_mop(WF_MACH_LEA_LABEL, 8u, reg, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
             at.flags = BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_RIP;
             at.disp = (int32_t)e->block_label[(uint32_t)a.imm32];
+            e->has_lea_label = true;
             wf_ke_push(e, at);
         }
         else if ((a.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
@@ -3311,6 +3365,7 @@ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32
             m.op = WF_MACH_LEA_LABEL;
             m.disp = (int32_t)e->block_label[(uint32_t)m.imm32];
             m.imm32 = 0;
+            e->has_lea_label = true;
             wf_ke_push(e, m);
             break;
         case WF_MOP2_XCHG_RR:
@@ -4149,14 +4204,381 @@ static BUSTER_B2_OUTLINE const uint32_t* wf_ke_turned(WfOptIrArena* arena, const
     return turned_order;
 }
 
+// ---------------------------------------------------------------------------
+// Direct jump-chain threading and redundant jump-to-next elimination (#7057)
+// ---------------------------------------------------------------------------
+
+#define BUSTER_WF_KE_JUMP_STACK_WORDS 8
+#define BUSTER_WF_KE_JUMP_UNSEEN UINT32_MAX
+
+static inline bool wf_ke_bit(const uint64_t* bits, uint32_t idx)
+{
+    return ((bits[idx >> 6] >> (idx & 63)) & UINT64_C(1)) != 0;
+}
+
+static inline void wf_ke_set_bit(uint64_t* bits, uint32_t idx)
+{
+    bits[idx >> 6] |= UINT64_C(1) << (idx & 63);
+}
+
+static BUSTER_WF_COLD uint32_t wf_ke_skip_nops_cold(const WfOptPhysMop* ops, uint32_t idx)
+{
+    do
+    {
+        idx += 1;
+    }
+    while (ops[idx].op == WF_MOP2_NOP);
+    return idx;
+}
+
+// Smallest non-NOP op index >= IDX (ops[n].op is a non-NOP sentinel, so no bounds check is needed for idx <= n).
+static inline uint32_t wf_ke_skip_nops(const WfOptPhysMop* ops, uint32_t idx)
+{
+    return BUSTER_LIKELY(ops[idx].op != WF_MOP2_NOP) ? idx : wf_ke_skip_nops_cold(ops, idx);
+}
+
+static BUSTER_WF_COLD uint8_t wf_ke_prev_op_cold(const WfOptPhysMop* ops, uint32_t bi)
+{
+    uint32_t pi = bi;
+    while (pi > 0 && ops[pi - 1].op == WF_MOP2_NOP)
+    {
+        pi -= 1;
+    }
+    return pi > 0 ? ops[pi - 1].op : WF_MOP2_NOP;
+}
+
+static inline void wf_ke_erase_op(WfOptPhysMop* op)
+{
+    op->op = WF_MOP2_NOP;
+    op->cc_scale = 0;
+    op->disp = 0;
+}
+
+static inline uint32_t wf_ke_next_jmp_lbl(const WfOptPhysMop* ops, const uint32_t* label_op, uint32_t n, uint32_t lc, uint32_t lbl)
+{
+    uint32_t next = BUSTER_WF_KE_JUMP_UNSEEN;
+    if (lbl < lc)
+    {
+        const uint32_t at = label_op[lbl];
+        if (at < n && ops[at].op == WF_MOP2_JMP)
+        {
+            next = (uint32_t)ops[at].disp;
+        }
+    }
+    return next;
+}
+
+// Follow a direct JMP chain starting at START_LBL (known to stand at a WF_MOP2_JMP) with O(1) extra memory using
+// Floyd's cycle detection, then compress every intermediate JMP's target in place so subsequent lookups take 1 hop.
+static BUSTER_WF_COLD uint32_t wf_ke_resolve_chain_cold(WfOptPhysMop* ops, const uint32_t* label_op, uint32_t n, uint32_t lc,
+                                                        uint32_t start_lbl)
+{
+    const uint32_t next1 = (uint32_t)ops[label_op[start_lbl]].disp;
+    uint32_t final_lbl = next1;
+    if (next1 != start_lbl && next1 < lc && label_op[next1] < n && ops[label_op[next1]].op == WF_MOP2_JMP)
+    {
+        uint32_t slow = start_lbl;
+        uint32_t fast = next1;
+        bool done = false;
+        while (!done)
+        {
+            const uint32_t f1 = wf_ke_next_jmp_lbl(ops, label_op, n, lc, fast);
+            if (f1 == BUSTER_WF_KE_JUMP_UNSEEN || f1 == fast)
+            {
+                final_lbl = fast;
+                done = true;
+            }
+            else
+            {
+                const uint32_t f2 = wf_ke_next_jmp_lbl(ops, label_op, n, lc, f1);
+                if (f2 == BUSTER_WF_KE_JUMP_UNSEEN || f2 == f1)
+                {
+                    final_lbl = f1;
+                    done = true;
+                }
+                else
+                {
+                    slow = wf_ke_next_jmp_lbl(ops, label_op, n, lc, slow);
+                    fast = f2;
+                    if (slow == fast || (slow < lc && fast < lc && label_op[slow] == label_op[fast]))
+                    {
+                        final_lbl = slow;
+                        done = true;
+                    }
+                }
+            }
+        }
+        uint32_t cur = start_lbl;
+        while (cur != final_lbl && cur < lc)
+        {
+            const uint32_t at = label_op[cur];
+            if (at >= n || ops[at].op != WF_MOP2_JMP)
+            {
+                break;
+            }
+            const uint32_t nxt = (uint32_t)ops[at].disp;
+            ops[at].disp = (int32_t)final_lbl;
+            if (nxt == cur || nxt == final_lbl)
+            {
+                break;
+            }
+            cur = nxt;
+        }
+        if (final_lbl < lc && label_op[final_lbl] < n && ops[label_op[final_lbl]].op == WF_MOP2_JMP)
+        {
+            const uint32_t fat = label_op[final_lbl];
+            uint32_t c = (uint32_t)ops[fat].disp;
+            ops[fat].disp = (int32_t)final_lbl;
+            while (c != final_lbl && c < lc)
+            {
+                const uint32_t cat = label_op[c];
+                if (cat >= n || ops[cat].op != WF_MOP2_JMP)
+                {
+                    break;
+                }
+                const uint32_t nxt = (uint32_t)ops[cat].disp;
+                ops[cat].disp = (int32_t)final_lbl;
+                if (nxt == c || nxt == final_lbl)
+                {
+                    break;
+                }
+                c = nxt;
+            }
+        }
+    }
+    return final_lbl;
+}
+
+// Thread direct jump chains and erase unreachable jump trampolines, jumps to the next live op, and single-jump branch
+// inversions by overwriting deleted branches with zero-byte WF_MOP2_NOP (leaving ops[], label_op[], and eh_events[] in place)
+// while preserving address-taken labels (block_label / LEA_LABEL), switch tables, edge moves, and .eh_frame events.
+static BUSTER_B2_OUTLINE void wf_ke_clean_jumps(WfEmit* e, WfOptIrArena* arena)
+{
+    _Static_assert(WF_MOP2_JMP_IND + 1 == WF_MOP2_RET && WF_MOP2_JMP_IND + 2 == WF_MOP2_UD2,
+                   "non-fallthrough terminators JMP_IND..UD2 must stay contiguous");
+    const uint32_t n = e->op_count;
+    const uint32_t lc = e->label_count;
+    WfOptPhysMop* const ops = e->ops;
+    uint32_t* const label_op = e->out->label_op;
+    uint32_t* const br = e->br_ops;
+    uint32_t bc = e->br_count;
+    bool ok = n > 0 && lc > 0 && bc > 0;
+    // Fast skip for functions with no unconditional JMPs: only a JCC targeting the very next op can be dropped.
+    if (ok && e->jmp_count == 0)
+    {
+        uint32_t any_next = 0;
+#pragma clang loop vectorize(disable) unroll(disable)
+        for (uint32_t k = 0; k < bc; k += 1)
+        {
+            const uint32_t bi = br[k];
+            const uint32_t lbl = (uint32_t)ops[bi].disp;
+            any_next |= (uint32_t)(lbl < lc && label_op[lbl] == bi + 1);
+        }
+        ok = any_next != 0;
+    }
+    const size_t saved_used = arena->used;
+    const bool has_pins = (e->fn->flags & BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB) != 0 || e->has_lea_label;
+    const uint32_t words = ((n + 63) >> 6) + 1;
+    const uint32_t bit_arrays = has_pins ? 2 : 1;
+    uint64_t stack_bits[2 * BUSTER_WF_KE_JUMP_STACK_WORDS] __attribute__((aligned(64)));
+    uint64_t* bits = stack_bits;
+    if (ok && words > BUSTER_WF_KE_JUMP_STACK_WORDS)
+    {
+        bits = (uint64_t*)wf_opt_ir_arena_alloc(arena, (size_t)words * bit_arrays * sizeof(uint64_t), 64);
+        ok = bits != NULL;
+    }
+    uint64_t* const tgt_bits = bits;
+    uint64_t* const pin_bits = has_pins ? bits + words : NULL;
+    if (ok && has_pins)
+    {
+        if (BUSTER_LIKELY(bits == stack_bits))
+        {
+            memset(pin_bits, 0, BUSTER_WF_KE_JUMP_STACK_WORDS * sizeof(uint64_t));
+        }
+        else
+        {
+            memset(pin_bits, 0, (size_t)words * sizeof(uint64_t));
+        }
+        const bool pin_all = (e->fn->flags & BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB) == 0;
+        const uint32_t nb = e->fn->block_count;
+        for (uint32_t b = 0; b < nb; b += 1)
+        {
+            if (pin_all || (e->fn->blocks[b].flags & BUSTER_WF_BB_ADDR_TAKEN) != 0)
+            {
+                const uint32_t bl = e->block_label[b];
+                if (bl < lc && label_op[bl] < n)
+                {
+                    wf_ke_set_bit(pin_bits, label_op[bl]);
+                }
+                if (b < lc && label_op[b] < n)
+                {
+                    wf_ke_set_bit(pin_bits, label_op[b]);
+                }
+            }
+        }
+    }
+    // ops has +4 slack slots past op_cap; keep a sentinel at ops[n] that is neither JMP nor NOP.
+    if (ok)
+    {
+        ops[n].op = WF_MOP2_UD2;
+        ops[n].disp = 0;
+    }
+    bool has_nops = false;
+    bool repeat = ok;
+    while (repeat)
+    {
+        repeat = false;
+
+        // Step 1 + 2 (fused over br[] and switch entries): thread any branch or jump-table entry that lands on a JMP
+        // (with in-place chain compression) and mark all post-threading target op indices in tgt_bits.
+        if (BUSTER_UNLIKELY(has_pins))
+        {
+            memcpy(tgt_bits, pin_bits, (size_t)words * sizeof(uint64_t));
+        }
+        else if (BUSTER_LIKELY(bits == stack_bits))
+        {
+            memset(tgt_bits, 0, BUSTER_WF_KE_JUMP_STACK_WORDS * sizeof(uint64_t));
+        }
+        else
+        {
+            memset(tgt_bits, 0, (size_t)words * sizeof(uint64_t));
+        }
+#pragma clang loop vectorize(disable) unroll(disable)
+        for (uint32_t k = 0; k < bc; k += 1)
+        {
+            const uint32_t bi = br[k];
+            uint32_t lbl = (uint32_t)ops[bi].disp;
+            uint32_t raw = lbl < lc ? label_op[lbl] : n;
+            uint32_t at = raw < n ? raw : n;
+            if (BUSTER_UNLIKELY(ops[at].op == WF_MOP2_JMP))
+            {
+                lbl = wf_ke_resolve_chain_cold(ops, label_op, n, lc, lbl);
+                ops[bi].disp = (int32_t)lbl;
+                raw = lbl < lc ? label_op[lbl] : n;
+                at = raw < n ? raw : n;
+            }
+            const uint64_t mark = (uint64_t)((uint32_t)(raw < n) & ((uint32_t)(raw != bi) | (uint32_t)(ops[bi].op != WF_MOP2_JMP)));
+            tgt_bits[at >> 6] |= mark << (at & 63);
+        }
+        if (BUSTER_UNLIKELY(e->out->entry_count != 0))
+        {
+#pragma clang loop vectorize(disable) unroll(disable)
+            for (uint32_t k = 0; k < e->out->entry_count; k += 1)
+            {
+                uint32_t lbl = e->out->entries[k];
+                uint32_t raw = lbl < lc ? label_op[lbl] : n;
+                uint32_t at = raw < n ? raw : n;
+                if (BUSTER_UNLIKELY(ops[at].op == WF_MOP2_JMP))
+                {
+                    lbl = wf_ke_resolve_chain_cold(ops, label_op, n, lc, lbl);
+                    e->out->entries[k] = lbl;
+                    raw = lbl < lc ? label_op[lbl] : n;
+                    at = raw < n ? raw : n;
+                }
+                tgt_bits[at >> 6] |= (uint64_t)(raw < n) << (at & 63);
+            }
+        }
+
+        // Step 3 + 4 (fused backward scan): erase unreachable JMPs, JMP/JCC to next live op, JCC L before JMP L,
+        // and invert JCC L1; JMP L2; L1: -> JCC !cc, L2; L1:.
+        bool any_erased = has_nops;
+        bool deleted_jcc = false;
+#pragma clang loop vectorize(disable) unroll(disable)
+        for (uint32_t k = bc; k > 0; k -= 1)
+        {
+            const uint32_t bi = br[k - 1];
+            const uint8_t op = ops[bi].op;
+            const bool is_jmp = op == WF_MOP2_JMP;
+            if (is_jmp && !wf_ke_bit(tgt_bits, bi) && bi > 0)
+            {
+                const uint8_t p0 = ops[bi - 1].op;
+                const uint8_t prev = BUSTER_LIKELY(!has_nops || p0 != WF_MOP2_NOP) ? p0 : wf_ke_prev_op_cold(ops, bi);
+                if (prev == WF_MOP2_JMP || (uint32_t)(prev - WF_MOP2_JMP_IND) <= 2)
+                {
+                    wf_ke_erase_op(&ops[bi]);
+                    any_erased = true;
+                    continue;
+                }
+            }
+            const uint32_t next_live = BUSTER_LIKELY(!any_erased) ? bi + 1 : wf_ke_skip_nops(ops, bi + 1);
+            const uint32_t lbl = (uint32_t)ops[bi].disp;
+            const uint32_t raw_target = lbl < lc ? label_op[lbl] : n;
+            const uint32_t eff_target = BUSTER_LIKELY(!any_erased) ? raw_target : wf_ke_skip_nops(ops, raw_target < n ? raw_target : n);
+            if (BUSTER_UNLIKELY(next_live < n && eff_target == next_live && (!has_pins || !wf_ke_bit(pin_bits, bi))))
+            {
+                wf_ke_erase_op(&ops[bi]);
+                tgt_bits[next_live >> 6] |= (uint64_t)wf_ke_bit(tgt_bits, bi) << (next_live & 63);
+                any_erased = true;
+                deleted_jcc = deleted_jcc || !is_jmp;
+            }
+            else if (BUSTER_UNLIKELY(!is_jmp && ops[next_live].op == WF_MOP2_JMP))
+            {
+                const uint32_t jmp_lbl = (uint32_t)ops[next_live].disp;
+                const uint32_t jmp_raw = jmp_lbl < lc ? label_op[jmp_lbl] : n;
+                const uint32_t jmp_eff = BUSTER_LIKELY(!any_erased) ? jmp_raw : wf_ke_skip_nops(ops, jmp_raw < n ? jmp_raw : n);
+                if (eff_target == jmp_eff && (!has_pins || !wf_ke_bit(pin_bits, bi)))
+                {
+                    wf_ke_erase_op(&ops[bi]);
+                    tgt_bits[next_live >> 6] |= (uint64_t)wf_ke_bit(tgt_bits, bi) << (next_live & 63);
+                    any_erased = true;
+                    deleted_jcc = true;
+                }
+                else if (!wf_ke_bit(tgt_bits, next_live) && jmp_eff != next_live)
+                {
+                    const uint32_t after_jmp = BUSTER_LIKELY(!any_erased) ? next_live + 1 : wf_ke_skip_nops(ops, next_live + 1);
+                    if (after_jmp < n && eff_target == after_jmp)
+                    {
+                        ops[bi].cc_scale ^= 1;
+                        ops[bi].disp = (int32_t)jmp_lbl;
+                        wf_ke_erase_op(&ops[next_live]);
+                        any_erased = true;
+                    }
+                }
+            }
+        }
+
+        if (BUSTER_UNLIKELY(deleted_jcc))
+        {
+            for (uint32_t l = 0; l < lc; l += 1)
+            {
+                if (label_op[l] < n)
+                {
+                    label_op[l] = wf_ke_skip_nops(ops, label_op[l]);
+                }
+            }
+            uint32_t kept = 0;
+            uint32_t jmps = 0;
+            for (uint32_t k = 0; k < bc; k += 1)
+            {
+                const uint32_t bi = br[k];
+                const uint8_t bop = ops[bi].op;
+                if (bop != WF_MOP2_NOP)
+                {
+                    br[kept] = bi;
+                    kept += 1;
+                    jmps += (uint32_t)(bop == WF_MOP2_JMP);
+                }
+            }
+            bc = kept;
+            e->br_count = kept;
+            e->jmp_count = jmps;
+            has_nops = true;
+            repeat = kept > 0;
+        }
+    }
+    arena->used = saved_used;
+}
+
 // Emits FN, which B2 allocated as B2 (without certificates or with them). OUT's buffers come from ARENA. HAS_THREAD_LOCALS
 // says that some symbol of the module is a thread-local object's.
 static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const WfOptFunc* fn, const WfOptB2FuncOut* b2,
                              uint32_t isa, bool has_thread_locals, WfOptEmitOut* out)
 {
     WfEmit e;
-    memset(&e, 0, sizeof(e));
+    memset(&e, 0, offsetof(WfEmit, br_inline));
     memset(out, 0, offsetof(WfOptEmitOut, eh_inline));
+    e.br_ops = e.br_inline;
+    e.br_cap = BUSTER_WF_KE_BR_INLINE;
     e.arena = arena;
     e.mod = mod;
     e.fn = fn;
@@ -4288,16 +4710,25 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const 
             wf_ke_edge_moves(&e, e.stubs[s].edge);
             wf_ke_jmp(&e, fn->succs[e.stubs[s].edge]);
         }
+        if (e.br_count != 0 && !e.br_overflow && e.refused == NULL)
+        {
+            wf_ke_clean_jumps(&e, arena);
+        }
         if (has_thread_locals && e.refused == NULL)
         {
             wf_ke_thread_locals(&e, arena);
         }
         if (e.refused == NULL)
         {
-            out->no_end_ret = e.op_count == 0u || e.ops[e.op_count - 1u].op != WF_MOP2_RET;
+            uint32_t last_op = e.op_count;
+            while (last_op > 0 && e.ops[last_op - 1].op == WF_MOP2_NOP)
+            {
+                last_op -= 1;
+            }
+            out->no_end_ret = last_op == 0 || e.ops[last_op - 1].op != WF_MOP2_RET;
             // Ordinary single-trailing-`leave; ret` function with no borrows needs no per-instruction EH events.
             if (!out->no_end_ret && out->eh_event_count == 1u && out->eh_events[0].kind == WF_EMIT_EH_RET &&
-                out->eh_events[0].op_idx + 1u == e.op_count)
+                out->eh_events[0].op_idx + 1 == last_op)
             {
                 out->eh_event_count = 0u;
             }

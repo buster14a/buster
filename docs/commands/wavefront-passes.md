@@ -58,9 +58,17 @@ an address or a constant anew, so the hash has to see through them.
 K-Emit's order of blocks puts the blocks that lead to a loop's test behind the body, and a jump goes to the test at the loop's start. No block is copied. Only loops whose order changes
 are kept together: rare blocks of the others stay where they were.
 
+## Direct jump chains and jumps to the next block (#7057)
+
+After K-Emit lays out all blocks and critical-edge move stubs, `wf_ke_clean_jumps` (`compiler/opt/x86_64/emit.c`) runs over the emitted branch list:
+
+- **Threading:** resolves `JMP` chains across emitted branches and switch jump-table entries (`out->entries[]`) with O(1)-space Floyd cycle detection and in-place chain compression (no recursion, no per-label scratch arrays).
+- **Redundant jump erasure:** overwrites unreachable `JMP` trampolines, `JMP`/`JCC` to the next live op, `JCC L; JMP L`, and single-jump `JCC L1; JMP L2; L1:` inversions in place with zero-byte `WF_MOP2_NOP`, leaving `label_op[]` and `.eh_frame` event indices intact.
+- **Preserved invariants:** PHI and home-write moves are already materialized before jumps (so blocks with moves are never jump-only); address-taken blocks (`BUSTER_WF_BB_ADDR_TAKEN` / `WF_MACH_LEA_LABEL`) and switch jump-table labels stay pinned so `blockaddr` tables and computed gotos keep distinct, live targets; trailing `ret` detection skips erased trailing `WF_MOP2_NOP`s to preserve compact `.eh_frame` FDEs.
+
 ## Tests
 
-- **Samples:** `reuse.c`, `choose.c`, `turns.c`, `lea.c` and `divide.c` in `samples/compiler/opt/exec/`. The first four have each function twice: `pairs.h` compares buster-opt's with
+- **Samples:** `reuse.c`, `choose.c`, `turns.c`, `lea.c`, `jumps.c` and `divide.c` in `samples/compiler/opt/exec/`. The first five have each function twice: `pairs.h` compares buster-opt's with
   clang's over 3,360 calls each or more, with pointers that overlap, pointers that are null where a test guards them, and loops without a turn. They run at `-O1`, at `-O2` and for
   `-march=x86-64-v3`.
 - **The code:** a line `// CODE name loads==1 branches<=2` in front of a function says what `-O2`'s may have. `wf_opt_code_counts` in `gates_opt.c` has the names of what it counts.

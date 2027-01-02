@@ -6980,7 +6980,7 @@ static bool wf_opt_code(const char* src, const char* dis, uint32_t* checked)
 // -O2's look as the sample says.
 static bool wf_opt_pairs(const WfGateCfg* cfg)
 {
-    static const char* const names[] = { "reuse", "choose", "turns", "lea" };
+    static const char* const names[] = { "reuse", "choose", "turns", "lea", "jumps" };
     static const char* const levels[][2] = { { "-O2", "-g0" }, { "-O1", "-g0" }, { "-O3", "-g0" }, { "-O2", "-march=x86-64-v3" } };
     bool all = true;
     uint32_t checked = 0;
@@ -7012,7 +7012,7 @@ static bool wf_opt_pairs(const WfGateCfg* cfg)
     }
     if (all)
     {
-        printf("  [self] values that are there already, conditional moves, loops and lea (#7020, #7029, #7030, #7032, #7063, #6076, #7260): 4 samples at 4 builds as clang's, and %u numbers about their code PASS\n", checked);
+        printf("  [self] values that are there already, conditional moves, loops, lea and jumps (#7020, #7029, #7030, #7032, #7063, #6076, #7057, #7260): 5 samples at 4 builds as clang's, and %u numbers about their code PASS\n", checked);
     }
     return all;
 }
