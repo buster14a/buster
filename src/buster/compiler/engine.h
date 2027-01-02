@@ -88,6 +88,14 @@
 #if BUSTER_WF_OPT
 #include <buster/compiler/opt/state.h>
 #endif
+// Persistent warm daemon seam (#7276): 0 in strict 0C builds (buster-cc, buster-opt, buster-cxx, buster-wf -> +0 B),
+// 1 in buster-wfd.
+#ifndef BUSTER_WF_DAEMON
+#define BUSTER_WF_DAEMON 0
+#endif
+#if BUSTER_WF_DAEMON
+typedef struct WfDaemonWatch WfDaemonWatch;
+#endif
 
 // The C++ front end's text (#6135): 1 in buster-cxx, where the engine's lexer, interner and preprocessor read C++ and
 // a tile goes to compiler/cxx/ instead of the lowering. 0 everywhere else: C's drivers then compile the same tokens as
@@ -4871,6 +4879,9 @@ struct WfEngine
     WfOptCtx* opt;
     uint8_t* b1_refused; // while B1 reads a function: whether it refused something, which ends its walks; else NULL
     uint8_t b1_error; // whose words the error that it found has (WfB1Error)
+#endif
+#if BUSTER_WF_DAEMON
+    WfDaemonWatch* daemon_watch;
 #endif
     // Lowering-only 64-bit enumeration constant values, separate from the front-end's literal i64_pool so a
     // pipelined front end never shares its writes with lowering (#5585).
