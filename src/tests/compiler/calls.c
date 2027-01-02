@@ -7,7 +7,7 @@
 //   wf_calls self-test [options]                                       a sound compiler passes, and planted mistakes are found
 //
 // Options: --cc BIN (buster-cc), --opt BIN (buster-opt), --clang BIN, --gcc BIN, --known FILE, --no-shrink, --jobs N, --dir DIR (kept),
-//          --modes FILE --profile HOST/TARGET/RELOCATION, --seed N, --events FILE, --mode abi-v1|scope-v1|pp-v1 (run only).
+//          --modes FILE --profile HOST/TARGET/RELOCATION, --seed N, --events FILE, --mode abi-v1|scope-v1|pp-v1|batch-v1 (run only).
 //
 // A case is a signature, drawn at random: a result, up to 30 arguments, perhaps some of them variable, and how both sides handle
 // them. The caller c<N> and the function f<N> that it calls are in two units. Each compiler compiles both units, and every caller is
@@ -103,6 +103,7 @@ enum CallsMode
     CALLS_ABI_V1,
     CALLS_SCOPE_V1,
     CALLS_PP_V1,
+    CALLS_BATCH_V1,
 };
 
 typedef struct CallsCfg CallsCfg;
@@ -151,18 +152,30 @@ struct CallsRefusals
 // ---------------------------------------------------------------------------
 
 // ARGV's exit status, 128 and its signal, or -1. OUT gets what it prints and ERR its messages.
-static int calls_exec(char* const argv[], const char* out, const char* err)
+// When CWD is non-NULL, resolves a relative argv[0] before chdir(CWD) in the child.
+static int calls_exec_in(const char* cwd, char* const argv[], const char* out, const char* err)
 {
+    char resolved[PATH_MAX];
+    const char* exe = argv[0];
+    if (cwd != NULL && strchr(exe, '/') != NULL && exe[0] != '/')
+    {
+        char here[PATH_MAX];
+        if (getcwd(here, sizeof(here)) != NULL && (size_t)snprintf(resolved, sizeof(resolved), "%s/%s", here, exe) < sizeof(resolved))
+        {
+            exe = resolved;
+        }
+    }
     const pid_t pid = fork();
     if (pid == 0)
     {
         const int in = open("/dev/null", O_RDONLY);
         const int fd_out = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         const int fd_err = open(err, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (in >= 0 && fd_out >= 0 && fd_err >= 0 && dup2(in, STDIN_FILENO) >= 0 && dup2(fd_out, STDOUT_FILENO) >= 0 && dup2(fd_err, STDERR_FILENO) >= 0)
+        if (in >= 0 && fd_out >= 0 && fd_err >= 0 && dup2(in, STDIN_FILENO) >= 0 && dup2(fd_out, STDOUT_FILENO) >= 0 && dup2(fd_err, STDERR_FILENO) >= 0 &&
+            (cwd == NULL || chdir(cwd) == 0))
         {
             (void)alarm(BUSTER_CALLS_SECONDS);
-            (void)execvp(argv[0], argv);
+            (void)execvp(exe, argv);
         }
         _exit(127);
     }
@@ -174,6 +187,11 @@ static int calls_exec(char* const argv[], const char* out, const char* err)
     }
     while (got < 0 && pid > 0 && errno == EINTR);
     return got != pid || pid <= 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
+}
+
+static int calls_exec(char* const argv[], const char* out, const char* err)
+{
+    return calls_exec_in(NULL, argv, out, err);
 }
 
 // PATH's text, or NULL.
@@ -226,7 +244,7 @@ typedef struct CallsTape CallsTape;
 struct CallsTape
 {
     uint8_t draws[BUSTER_CALLS_TAPE];
-    CallsMode grammar; // CALLS_RANDOM, CALLS_SCOPE_V1 or CALLS_PP_V1; retained when the shrinker removes every choice
+    CallsMode grammar; // CALLS_RANDOM, CALLS_SCOPE_V1, CALLS_PP_V1 or CALLS_BATCH_V1; retained when the shrinker removes every choice
     uint32_t count; // choices given; after them come random ones, or zeros
     uint32_t at;
     uint64_t random; // 0: no random choices
@@ -285,6 +303,7 @@ struct Calls
     CallsTape* tape;
     GenScopeCase scope;
     GenPpCase pp;
+    GenBatchCase batch;
     CallsConfig config;
     uint32_t id;
     bool overflow; // a limit was reached: the case is left out
@@ -357,6 +376,11 @@ static void calls_seed_mode(CallsTape* tape, CallsConfig config, CallsMode mode,
         tape->grammar = CALLS_PP_V1;
         tape->count = gen_pp_prefix(tape->draws, number);
     }
+    else if (mode == CALLS_BATCH_V1)
+    {
+        tape->grammar = CALLS_BATCH_V1;
+        tape->count = gen_batch_prefix(tape->draws, number);
+    }
 }
 
 // A choice below N. A given choice that is too large for this place becomes 0.
@@ -400,7 +424,9 @@ static const char calls_digits[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH
 
 static void calls_token(CallsConfig config, const CallsTape* tape, char token[BUSTER_CALLS_TOKEN])
 {
-    const char* const prefix = tape->grammar == CALLS_SCOPE_V1 ? "scope-v1:" : tape->grammar == CALLS_PP_V1 ? "pp-v1:" : "";
+    const char* const prefix = tape->grammar == CALLS_SCOPE_V1 ? "scope-v1:" :
+                               tape->grammar == CALLS_PP_V1 ? "pp-v1:" :
+                               tape->grammar == CALLS_BATCH_V1 ? "batch-v1:" : "";
     size_t n = (size_t)snprintf(token, BUSTER_CALLS_TOKEN, "%s:%s", calls_config_names[config], prefix);
     for (uint32_t i = 0u; i < tape->count; i += 1u)
     {
@@ -436,6 +462,11 @@ static bool calls_parse_token(const char* token, CallsConfig* config, CallsTape*
     {
         tape->grammar = CALLS_PP_V1;
         digits += sizeof("pp-v1:") - 1;
+    }
+    else if (strncmp(digits, "batch-v1:", sizeof("batch-v1:") - 1) == 0)
+    {
+        tape->grammar = CALLS_BATCH_V1;
+        digits += sizeof("batch-v1:") - 1;
     }
     for (const char* at = digits; ok && *at != '\0'; at += 1)
     {
@@ -822,6 +853,11 @@ static void calls_put_give(Calls* c, CallsText* t, uint32_t k, bool cast, char v
         calls_put(c, t, "%s", c->pp.text);
         snprintf(value, 96, "trace");
     }
+    else if (c->tape->grammar == CALLS_BATCH_V1)
+    {
+        calls_put(c, t, "%s", c->batch.text);
+        snprintf(value, 96, "trace");
+    }
     else if (p->give == 1u)
     {
         snprintf(value, 96u, "*(%s *)in[%u]", type, k);
@@ -951,6 +987,22 @@ static void calls_pp_signature(Calls* c)
     };
 }
 
+// The batch-state isolation trace crosses the call as one unsigned long.
+static void calls_batch_signature(Calls* c)
+{
+    for (uint32_t i = 0; i < GEN_BATCH_DRAWS; i += 1)
+    {
+        (void)calls_pick(c, gen_batch_limits[i]);
+    }
+    c->overflow = !gen_batch_case(&c->batch, c->tape->draws);
+    c->count = c->batch.slot;
+    c->named = c->count;
+    c->params[0] = (CallsParam){ 0 };
+    c->params[c->batch.slot] = (CallsParam){
+        .node = calls_node(c, (CallsNode){ .kind = CALLS_LEAF, .leaf = gen_abi_types[GEN_ABI_ULONG].leaf }),
+    };
+}
+
 // Arguments come in runs of one type, so that registers run out, and some runs are only there for that.
 static void calls_signature(Calls* c)
 {
@@ -1011,6 +1063,10 @@ static bool calls_draw(Calls* c, CallsConfig config, CallsTape* tape, uint32_t i
     else if (tape->grammar == CALLS_PP_V1)
     {
         calls_pp_signature(c);
+    }
+    else if (tape->grammar == CALLS_BATCH_V1)
+    {
+        calls_batch_signature(c);
     }
     else
     {
@@ -1180,9 +1236,10 @@ static bool calls_draw(Calls* c, CallsConfig config, CallsTape* tape, uint32_t i
             calls_put(c, t, "static void mark%u_%u(void *pt, void *pb) { %s *t = pt, *b = pb; (void)t; (void)b; ", id, k, type);
             calls_put_object(c, t, calls_is_record(&c->nodes[node]) ? node : 0u, c->nodes[node].leaf, "", NULL, NULL);
             calls_put(c, t, "} ");
-            if (tape->grammar == CALLS_SCOPE_V1 || tape->grammar == CALLS_PP_V1)
+            if (tape->grammar == CALLS_SCOPE_V1 || tape->grammar == CALLS_PP_V1 || tape->grammar == CALLS_BATCH_V1)
             {
-                const uint32_t expected = tape->grammar == CALLS_SCOPE_V1 ? c->scope.expected : c->pp.expected;
+                const uint32_t expected = tape->grammar == CALLS_SCOPE_V1 ? c->scope.expected :
+                                          tape->grammar == CALLS_PP_V1 ? c->pp.expected : c->batch.expected;
                 calls_put(c, t, "static long long value%u_%u(const void *p) { (void)p; return %u; } ", id, k, expected);
             }
             else if (calls_is_int(c, node))
@@ -1659,8 +1716,8 @@ static bool calls_has_side(const CallsCfg* cfg, uint32_t side)
     return side < 2u || (cfg->search.modes != NULL ? true : side == 2u ? cfg->cc != NULL : cfg->opt != NULL);
 }
 
-// The compile of SOURCE by SIDE. Returns how many arguments that is.
-static uint32_t calls_command(const CallsCfg* cfg, CallsConfig config, uint32_t side, char* source, char* object, char* argv[2u * BUSTER_CALLS_ARGS])
+// Base compiler arguments for SIDE (without -c, source or -o). Returns argument count.
+static uint32_t calls_command_base(const CallsCfg* cfg, CallsConfig config, uint32_t side, char* argv[2u * BUSTER_CALLS_ARGS])
 {
     // Also for x86-64, since a gcc can have a newer default.
     static char* const march[CALLS_CONFIGS] = { "-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4", NULL };
@@ -1707,6 +1764,13 @@ static uint32_t calls_command(const CallsCfg* cfg, CallsConfig config, uint32_t 
             argv[n++] = march[config];
         }
     }
+    return n;
+}
+
+// The compile of SOURCE by SIDE. Returns how many arguments that is.
+static uint32_t calls_command(const CallsCfg* cfg, CallsConfig config, uint32_t side, char* source, char* object, char* argv[2u * BUSTER_CALLS_ARGS])
+{
+    uint32_t n = calls_command_base(cfg, config, side, argv);
     argv[n++] = "-c";
     argv[n++] = source;
     argv[n++] = "-o";
@@ -2071,12 +2135,129 @@ static bool calls_emit_case(const CallsCfg* cfg, const CallsTape* tape, const Ca
     return ok;
 }
 
-// Judges COUNT tapes in one unit, by the pairings PAIRS. False when a step that has to work failed.
-static bool calls_judge(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts, CallsObs* obs)
+static void calls_batch_clean_out(const char* dir)
 {
-    CallsUnit* const u = calloc(1u, sizeof(CallsUnit));
+    static const char* const files[] = {
+        "target.o",
+        "pre.o",
+        "target.d",
+        "pre.d",
+        ".wf_leaked_drop",
+    };
+    char path[PATH_MAX];
+    for (uint32_t i = 0; i < BUSTER_CALLS_COUNT(files); i += 1)
+    {
+        if ((size_t)snprintf(path, sizeof(path), "%s/%s", dir, files[i]) < sizeof(path))
+        {
+            (void)unlink(path);
+        }
+    }
+}
+
+static bool calls_batch_copy_file(const char* src, const char* dst)
+{
+    size_t len = 0;
+    unsigned char* const data = gen_batch_read_bytes(src, &len);
+    bool ok = data != NULL && len > 0;
+    if (ok)
+    {
+        FILE* const out = fopen(dst, "wb");
+        ok = out != NULL && fwrite(data, 1, len, out) == len;
+        if (out != NULL)
+        {
+            ok = fclose(out) == 0 && ok;
+        }
+    }
+    free(data);
+    return ok;
+}
+
+static int calls_batch_run_side(const CallsCfg* cfg, CallsConfig config, uint32_t side, const char* cwd, uint32_t flags, bool pre, const char* in0, const char* in1, const char* out_obj, const char* out_log, const char* err_log)
+{
+    char* argv[2 * BUSTER_CALLS_ARGS + 32];
+    char flag_paths[8][128];
+    char* flag_args[24];
+    uint32_t n = calls_command_base(cfg, config, side, argv);
+    const uint32_t fn = gen_batch_flags_argv(flags, pre, "../batch_src", flag_paths, flag_args);
+    for (uint32_t i = 0; i < fn; i += 1)
+    {
+        argv[n++] = flag_args[i];
+    }
+    argv[n++] = "-c";
+    argv[n++] = (char*)in0;
+    if (in1 != NULL)
+    {
+        argv[n++] = (char*)in1;
+    }
+    if (out_obj != NULL)
+    {
+        argv[n++] = "-o";
+        argv[n++] = (char*)out_obj;
+    }
+    argv[n] = NULL;
+    return calls_exec_in(cwd, argv, out_log, err_log);
+}
+
+static bool calls_batch_parse_opt_report(CallsUnit* u, uint32_t half, const char* log)
+{
+    bool ok = true;
+    char* const report = calls_read(log);
+    char* save = NULL;
+    for (const char* line = report != NULL ? strtok_r(report, "\n", &save) : NULL; line != NULL; line = strtok_r(NULL, "\n", &save))
+    {
+        const char* const name = strchr(line, '\'');
+        const char* const takes = strstr(line, "' takes -O0's code: ");
+        char* end = NULL;
+        const bool fn_letter = name != NULL && (name[1] == 'c' || name[1] == 'f' || name[1] == 'g');
+        const unsigned long id = fn_letter && takes != NULL && takes > name + 2 ? strtoul(name + 2, &end, 10) : ULONG_MAX;
+        if (end == takes && id < u->count && u->verdicts[id].fits)
+        {
+            const char* const why = takes + 20;
+            if (u->obs != NULL)
+            {
+                ok = calls_obs_fallback(&u->obs[id], half, (uint32_t)id, why) && ok;
+            }
+            if (!calls_refusal(u->cfg, why))
+            {
+                u->verdicts[id].left[half] |= 1u << 3u;
+                calls_say(&u->verdicts[id], "    %s's %s: %.*s\n", calls_side_name(u->config, 3u), calls_halves[half], (int)strcspn(name, "\n"), name);
+            }
+        }
+    }
+    free(report);
+    return ok;
+}
+
+static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, uint32_t scenario, uint32_t flags, uint32_t active_half, CallsTape* tapes, const uint32_t* idx, uint32_t m, CallsVerdict* verdicts, CallsObs* obs)
+{
+    CallsUnit* const u = calloc(1, sizeof(CallsUnit));
+    CallsVerdict* const local_v = calloc(m, sizeof(CallsVerdict));
+    CallsObs* const local_obs = obs != NULL ? calloc(m, sizeof(CallsObs)) : NULL;
     Calls* cases[BUSTER_CALLS_UNIT] = { NULL };
-    bool ok = u != NULL && count <= BUSTER_CALLS_UNIT;
+    char src_root[PATH_MAX];
+    char alone_dir[PATH_MAX];
+    char batch_dir[PATH_MAX];
+    char ref_dir[PATH_MAX];
+    char target_src[PATH_MAX];
+    char alone_obj[PATH_MAX];
+    char batch_obj[PATH_MAX];
+    char alone_dep[PATH_MAX];
+    char batch_dep[PATH_MAX];
+    char out_log[PATH_MAX];
+    char err_log[PATH_MAX];
+    snprintf(src_root, sizeof(src_root), "%s/batch_src", dir);
+    snprintf(alone_dir, sizeof(alone_dir), "%s/alone", dir);
+    snprintf(batch_dir, sizeof(batch_dir), "%s/batch", dir);
+    snprintf(ref_dir, sizeof(ref_dir), "%s/ref", dir);
+    snprintf(target_src, sizeof(target_src), "%s/cur/target.c", src_root);
+    snprintf(alone_obj, sizeof(alone_obj), "%s/target.o", alone_dir);
+    snprintf(batch_obj, sizeof(batch_obj), "%s/target.o", batch_dir);
+    snprintf(alone_dep, sizeof(alone_dep), "%s/target.d", alone_dir);
+    snprintf(batch_dep, sizeof(batch_dep), "%s/target.d", batch_dir);
+    snprintf(out_log, sizeof(out_log), "%s/compile.out", dir);
+    snprintf(err_log, sizeof(err_log), "%s/compile.batch.log", dir);
+    bool ok = u != NULL && local_v != NULL && (obs == NULL || local_obs != NULL) && m <= BUSTER_CALLS_UNIT &&
+              gen_batch_write_tree(src_root, scenario) && gen_batch_mkdir(alone_dir) && gen_batch_mkdir(batch_dir) && gen_batch_mkdir(ref_dir);
     if (ok)
     {
         *u = (CallsUnit){
@@ -2084,49 +2265,392 @@ static bool calls_judge(const CallsCfg* cfg, CallsConfig config, const char* dir
             .config = config,
             .dir = dir,
             .pairs = pairs,
-            .count = count,
-            .verdicts = verdicts,
-            .obs = obs,
+            .count = m,
+            .verdicts = local_v,
+            .obs = local_obs,
         };
     }
-    memset(verdicts, 0, count * sizeof(verdicts[0]));
-    for (uint32_t i = 0; obs != NULL && i < count && i < BUSTER_CALLS_UNIT; i += 1)
-    {
-        calls_obs_clear(&obs[i]);
-    }
-    for (uint32_t i = 0u; ok && i < count; i += 1u)
+    for (uint32_t i = 0; ok && i < m; i += 1)
     {
         cases[i] = calls_new();
         ok = cases[i] != NULL;
         if (ok)
         {
-            verdicts[i].fits = calls_draw(cases[i], config, &tapes[i], i);
+            local_v[i].fits = calls_draw(cases[i], config, &tapes[idx[i]], i);
             u->lines[0][i] = cases[i]->caller.text;
             u->lines[1][i] = cases[i]->callee.text;
         }
     }
     ok = ok && calls_around_object(u, cases);
-    for (uint32_t side = 0u; ok && side < BUSTER_CALLS_SIDES; side += 1u)
+    bool need_isolate = false;
+    uint32_t group_fail_side = BUSTER_CALLS_SIDES;
+    int group_fail_status = 0;
+    char group_reason[200] = "";
+    bool parity_ok[BUSTER_CALLS_SIDES] = { true, true, true, true };
+    char obj_reason[BUSTER_CALLS_SIDES][200] = { { 0 } };
+    for (uint32_t side = 0; ok && !need_isolate && side < BUSTER_CALLS_SIDES; side += 1)
     {
         const uint32_t callers = 0xfu << (side * BUSTER_CALLS_SIDES);
         const uint32_t callees = 0x1111u << side;
-        ok = !calls_has_side(cfg, side) || (pairs & callers) == 0u || calls_object(u, side, 0u);
-        ok = ok && (!calls_has_side(cfg, side) || (pairs & callees) == 0u || calls_object(u, side, 1u));
-    }
-    for (uint32_t pair = 0u; ok && pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1u)
-    {
-        const uint32_t caller = pair / BUSTER_CALLS_SIDES;
-        const uint32_t callee = pair % BUSTER_CALLS_SIDES;
-        if ((pairs >> pair & 1u) != 0u && calls_has_side(cfg, caller) && calls_has_side(cfg, callee))
+        for (uint32_t half = 0; ok && !need_isolate && half < 2; half += 1)
         {
-            ok = calls_run_pair(u, caller, callee);
+            const bool active = calls_has_side(cfg, side) && ((pairs & (half == 0 ? callers : callees)) != 0);
+            if (!active)
+            {
+                continue;
+            }
+            if (half != active_half)
+            {
+                ok = calls_object(u, side, half);
+            }
+            else
+            {
+                FILE* const tf = fopen(target_src, "w");
+                ok = tf != NULL;
+                if (tf != NULL)
+                {
+                    fprintf(tf, "%s\n%s", calls_prelude, gen_batch_scenarios[scenario].target_prologue);
+                    for (uint32_t i = 0; i < m; i += 1)
+                    {
+                        fprintf(tf, "%s\n", local_v[i].fits ? u->lines[half][i] : "");
+                    }
+                    ok = fclose(tf) == 0;
+                }
+                char dst_obj[PATH_MAX];
+                snprintf(dst_obj, sizeof(dst_obj), "%s/%s.%u.o", dir, calls_halves[half], side);
+                (void)unlink(dst_obj);
+                if (ok && side < 2)
+                {
+                    char rel_obj[64];
+                    snprintf(rel_obj, sizeof(rel_obj), "../%s.%u.o", calls_halves[half], side);
+                    const int st = calls_batch_run_side(cfg, config, side, ref_dir, flags, false, "../batch_src/cur/target.c", NULL, rel_obj, out_log, err_log);
+                    if (st != 0)
+                    {
+                        if (st == 127 || st < 0)
+                        {
+                            ok = false;
+                        }
+                        else if (m > 1)
+                        {
+                            char* const text = calls_read(err_log);
+                            size_t len = 0;
+                            const char* const line = calls_error_line(text, &len);
+                            group_fail_side = side;
+                            group_fail_status = st;
+                            snprintf(group_reason, sizeof(group_reason), "%.*s", (int)(len < sizeof(group_reason) - 1 ? len : sizeof(group_reason) - 1), line);
+                            free(text);
+                            need_isolate = true;
+                        }
+                        else
+                        {
+                            char* const text = calls_read(err_log);
+                            size_t len = 0;
+                            const char* const line = calls_error_line(text, &len);
+                            local_v[0].refused[half] |= 1u << side;
+                            u->no_object[half] |= (uint32_t)1 << side;
+                            calls_say(&local_v[0], "    %s's %s: status %d: %.*s\n", calls_side_name(config, side), calls_halves[half], st, (int)len, line);
+                            if (local_obs != NULL)
+                            {
+                                ok = calls_obs_refusal(&local_obs[0], side, half, 0, st, line, len);
+                            }
+                            free(text);
+                        }
+                    }
+                }
+                else if (ok)
+                {
+                    calls_batch_clean_out(alone_dir);
+                    calls_batch_clean_out(batch_dir);
+                    const int st_alone = calls_batch_run_side(cfg, config, side, alone_dir, flags, false, "../batch_src/cur/target.c", NULL, NULL, out_log, err_log);
+                    const char* stage = "alone";
+                    int fail_status = st_alone;
+                    if (st_alone == 0)
+                    {
+                        const int st_pre = calls_batch_run_side(cfg, config, side, batch_dir, flags, true, "../batch_src/pre/pre.c", NULL, "target.o", out_log, err_log);
+                        if (st_pre != 0)
+                        {
+                            stage = "pre-flags";
+                            fail_status = st_pre;
+                        }
+                        else
+                        {
+                            const int st_batch = calls_batch_run_side(cfg, config, side, batch_dir, flags, false, "../batch_src/pre/pre.c", "../batch_src/cur/target.c", NULL, out_log, err_log);
+                            if (st_batch != 0)
+                            {
+                                stage = "batch";
+                                fail_status = st_batch;
+                            }
+                        }
+                    }
+                    if (fail_status != 0)
+                    {
+                        if (fail_status == 127 || fail_status < 0)
+                        {
+                            ok = false;
+                        }
+                        else if (m > 1)
+                        {
+                            char* const text = calls_read(err_log);
+                            size_t len = 0;
+                            const char* const line = calls_error_line(text, &len);
+                            group_fail_side = side;
+                            group_fail_status = fail_status;
+                            snprintf(group_reason, sizeof(group_reason), "%s: %.*s", stage, (int)(len < 160 ? len : 160), line);
+                            free(text);
+                            need_isolate = true;
+                        }
+                        else
+                        {
+                            char* const text = calls_read(err_log);
+                            size_t len = 0;
+                            const char* const line = calls_error_line(text, &len);
+                            local_v[0].refused[half] |= 1u << side;
+                            local_v[0].listed[half] |= fail_status == 1 && calls_refusal(cfg, line) ? 1u << side : 0u;
+                            u->no_object[half] |= (uint32_t)1 << side;
+                            calls_say(&local_v[0], "    %s's %s (%s): status %d: %.*s\n", calls_side_name(config, side), calls_halves[half], stage, fail_status, (int)len, line);
+                            if (local_obs != NULL)
+                            {
+                                ok = calls_obs_refusal(&local_obs[0], side, half, 0, fail_status, line, len);
+                            }
+                            free(text);
+                        }
+                    }
+                    else
+                    {
+                        parity_ok[side] = gen_batch_compare_files(alone_obj, batch_obj, "object", obj_reason[side], sizeof(obj_reason[side]));
+                        if (parity_ok[side] && flags == 3)
+                        {
+                            parity_ok[side] = gen_batch_compare_files(alone_dep, batch_dep, "depfile", obj_reason[side], sizeof(obj_reason[side]));
+                        }
+                        if (!parity_ok[side] && m > 1)
+                        {
+                            group_fail_side = side;
+                            group_fail_status = 0;
+                            snprintf(group_reason, sizeof(group_reason), "%s", obj_reason[side]);
+                            need_isolate = true;
+                        }
+                        else
+                        {
+                            ok = calls_batch_copy_file(batch_obj, dst_obj);
+                            if (ok && side == 3)
+                            {
+                                ok = calls_batch_parse_opt_report(u, half, err_log);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-    for (uint32_t i = 0u; i < count && i < BUSTER_CALLS_UNIT; i += 1u)
+    if (ok && !need_isolate)
+    {
+        for (uint32_t pair = 0; ok && pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1)
+        {
+            const uint32_t caller = pair / BUSTER_CALLS_SIDES;
+            const uint32_t callee = pair % BUSTER_CALLS_SIDES;
+            if ((pairs >> pair & 1u) != 0 && calls_has_side(cfg, caller) && calls_has_side(cfg, callee))
+            {
+                ok = calls_run_pair(u, caller, callee);
+            }
+        }
+        if (ok && m == 1)
+        {
+            for (uint32_t side = 2; side < BUSTER_CALLS_SIDES; side += 1)
+            {
+                if (!parity_ok[side] && ((local_v[0].refused[active_half] >> side) & 1u) == 0)
+                {
+                    for (uint32_t pair = 0; ok && pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1)
+                    {
+                        const uint32_t caller = pair / BUSTER_CALLS_SIDES;
+                        const uint32_t callee = pair % BUSTER_CALLS_SIDES;
+                        const bool uses_side = active_half == 0 ? caller == side : callee == side;
+                        if (uses_side && (pairs >> pair & 1u) != 0 && calls_has_side(cfg, caller) && calls_has_side(cfg, callee) &&
+                            ((local_v[0].refused[0] >> caller) & 1u) == 0 && ((local_v[0].refused[1] >> callee) & 1u) == 0)
+                        {
+                            local_v[0].wrong |= BUSTER_CALLS_PAIR(caller, callee);
+                            calls_say(&local_v[0], "    %s>%s: %s\n", calls_side_name(config, caller), calls_side_name(config, callee), obj_reason[side]);
+                            if (local_obs != NULL && local_obs[0].pair_diag[pair] == NULL)
+                            {
+                                ok = calls_obs_pair(&local_obs[0], caller, callee, 0, obj_reason[side]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (uint32_t i = 0; ok && i < m; i += 1)
+        {
+            verdicts[idx[i]] = local_v[i];
+            if (obs != NULL)
+            {
+                calls_obs_clear(&obs[idx[i]]);
+                obs[idx[i]] = local_obs[i];
+                local_obs[i] = (CallsObs){ 0 };
+            }
+        }
+    }
+    for (uint32_t i = 0; i < m && i < BUSTER_CALLS_UNIT; i += 1)
     {
         calls_delete(cases[i]);
+        if (local_obs != NULL)
+        {
+            calls_obs_clear(&local_obs[i]);
+        }
     }
+    free(local_obs);
+    free(local_v);
     free(u);
+    if (ok && need_isolate)
+    {
+        for (uint32_t i = 0; ok && i < m; i += 1)
+        {
+            const uint32_t one = idx[i];
+            ok = calls_judge_batch_group(cfg, config, dir, pairs, scenario, flags, active_half, tapes, &one, 1, verdicts, obs);
+        }
+        bool any_failed = false;
+        for (uint32_t i = 0; ok && i < m; i += 1)
+        {
+            const CallsVerdict* const v = &verdicts[idx[i]];
+            any_failed = any_failed || v->wrong != 0 || v->refused[0] != 0 || v->refused[1] != 0 || v->left[0] != 0 || v->left[1] != 0;
+        }
+        if (ok && !any_failed && group_fail_side < BUSTER_CALLS_SIDES)
+        {
+            CallsVerdict* const dst = &verdicts[idx[0]];
+            if (group_fail_status != 0)
+            {
+                dst->refused[active_half] |= 1u << group_fail_side;
+                calls_say(dst, "    %s's %s (only with %u cases together): status %d: %s\n",
+                          calls_side_name(config, group_fail_side), calls_halves[active_half], m, group_fail_status, group_reason);
+                if (obs != NULL)
+                {
+                    ok = calls_obs_refusal(&obs[idx[0]], group_fail_side, active_half, 0, group_fail_status, group_reason, strlen(group_reason));
+                }
+            }
+            else
+            {
+                char msg[256];
+                snprintf(msg, sizeof(msg), "only with %u cases together: %s", m, group_reason);
+                for (uint32_t pair = 0; ok && pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1)
+                {
+                    const uint32_t caller = pair / BUSTER_CALLS_SIDES;
+                    const uint32_t callee = pair % BUSTER_CALLS_SIDES;
+                    const bool uses_side = active_half == 0 ? caller == group_fail_side : callee == group_fail_side;
+                    if (uses_side && (pairs >> pair & 1u) != 0 && calls_has_side(cfg, caller) && calls_has_side(cfg, callee))
+                    {
+                        dst->wrong |= BUSTER_CALLS_PAIR(caller, callee);
+                        calls_say(dst, "    %s>%s: %s\n", calls_side_name(config, caller), calls_side_name(config, callee), msg);
+                        if (obs != NULL && obs[idx[0]].pair_diag[pair] == NULL)
+                        {
+                            ok = calls_obs_pair(&obs[idx[0]], caller, callee, 0, msg);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+static bool calls_judge_batch(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts, CallsObs* obs)
+{
+    Calls* const c = calls_new();
+    uint32_t buckets[GEN_BATCH_SCENARIOS * GEN_BATCH_FLAG_SETS * 2][BUSTER_CALLS_UNIT];
+    uint32_t counts[GEN_BATCH_SCENARIOS * GEN_BATCH_FLAG_SETS * 2] = { 0 };
+    bool ok = c != NULL && count <= BUSTER_CALLS_UNIT;
+    memset(verdicts, 0, count * sizeof(verdicts[0]));
+    for (uint32_t i = 0; obs != NULL && i < count && i < BUSTER_CALLS_UNIT; i += 1)
+    {
+        calls_obs_clear(&obs[i]);
+    }
+    for (uint32_t i = 0; ok && i < count; i += 1)
+    {
+        verdicts[i].fits = calls_draw(c, config, &tapes[i], 0);
+        if (verdicts[i].fits)
+        {
+            const uint32_t scenario = tapes[i].draws[GEN_BATCH_SCENARIO] % GEN_BATCH_SCENARIOS;
+            const uint32_t flags = tapes[i].draws[GEN_BATCH_FLAGS] % GEN_BATCH_FLAG_SETS;
+            const uint32_t place = tapes[i].draws[GEN_BATCH_PLACE] % 2;
+            const uint32_t b = (scenario * GEN_BATCH_FLAG_SETS + flags) * 2 + place;
+            buckets[b][counts[b]] = i;
+            counts[b] += 1;
+        }
+    }
+    calls_delete(c);
+    for (uint32_t b = 0; ok && b < GEN_BATCH_SCENARIOS * GEN_BATCH_FLAG_SETS * 2; b += 1)
+    {
+        if (counts[b] > 0)
+        {
+            const uint32_t sf = b / 2;
+            ok = calls_judge_batch_group(cfg, config, dir, pairs, sf / GEN_BATCH_FLAG_SETS, sf % GEN_BATCH_FLAG_SETS, b % 2, tapes, buckets[b], counts[b], verdicts, obs);
+        }
+    }
+    return ok;
+}
+
+// Judges COUNT tapes in one unit, by the pairings PAIRS. False when a step that has to work failed.
+static bool calls_judge(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts, CallsObs* obs)
+{
+    bool ok = false;
+    if (count > 0 && tapes[0].grammar == CALLS_BATCH_V1)
+    {
+        ok = calls_judge_batch(cfg, config, dir, pairs, tapes, count, verdicts, obs);
+    }
+    else
+    {
+        CallsUnit* const u = calloc(1u, sizeof(CallsUnit));
+        Calls* cases[BUSTER_CALLS_UNIT] = { NULL };
+        ok = u != NULL && count <= BUSTER_CALLS_UNIT;
+        if (ok)
+        {
+            *u = (CallsUnit){
+                .cfg = cfg,
+                .config = config,
+                .dir = dir,
+                .pairs = pairs,
+                .count = count,
+                .verdicts = verdicts,
+                .obs = obs,
+            };
+        }
+        memset(verdicts, 0, count * sizeof(verdicts[0]));
+        for (uint32_t i = 0; obs != NULL && i < count && i < BUSTER_CALLS_UNIT; i += 1)
+        {
+            calls_obs_clear(&obs[i]);
+        }
+        for (uint32_t i = 0u; ok && i < count; i += 1u)
+        {
+            cases[i] = calls_new();
+            ok = cases[i] != NULL;
+            if (ok)
+            {
+                verdicts[i].fits = calls_draw(cases[i], config, &tapes[i], i);
+                u->lines[0][i] = cases[i]->caller.text;
+                u->lines[1][i] = cases[i]->callee.text;
+            }
+        }
+        ok = ok && calls_around_object(u, cases);
+        for (uint32_t side = 0u; ok && side < BUSTER_CALLS_SIDES; side += 1u)
+        {
+            const uint32_t callers = 0xfu << (side * BUSTER_CALLS_SIDES);
+            const uint32_t callees = 0x1111u << side;
+            ok = !calls_has_side(cfg, side) || (pairs & callers) == 0u || calls_object(u, side, 0u);
+            ok = ok && (!calls_has_side(cfg, side) || (pairs & callees) == 0u || calls_object(u, side, 1u));
+        }
+        for (uint32_t pair = 0u; ok && pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1u)
+        {
+            const uint32_t caller = pair / BUSTER_CALLS_SIDES;
+            const uint32_t callee = pair % BUSTER_CALLS_SIDES;
+            if ((pairs >> pair & 1u) != 0u && calls_has_side(cfg, caller) && calls_has_side(cfg, callee))
+            {
+                ok = calls_run_pair(u, caller, callee);
+            }
+        }
+        for (uint32_t i = 0u; i < count && i < BUSTER_CALLS_UNIT; i += 1u)
+        {
+            calls_delete(cases[i]);
+        }
+        free(u);
+    }
     return ok;
 }
 
@@ -2627,7 +3151,10 @@ static void calls_print_case(CallsConfig config, const CallsTape* tape)
 static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t count, const CallsList* list)
 {
     // Every mode has a base case 19, for example. A token alone describes the case.
-    const char* const mode = cfg->mode == CALLS_ABI_V1 ? "/abi-v1" : cfg->mode == CALLS_SCOPE_V1 ? "/scope-v1" : cfg->mode == CALLS_PP_V1 ? "/pp-v1" : "";
+    const char* const mode = cfg->mode == CALLS_ABI_V1 ? "/abi-v1" :
+                             cfg->mode == CALLS_SCOPE_V1 ? "/scope-v1" :
+                             cfg->mode == CALLS_PP_V1 ? "/pp-v1" :
+                             cfg->mode == CALLS_BATCH_V1 ? "/batch-v1" : "";
     uint32_t right = 0u;
     uint32_t listed = 0u;
     uint32_t splits = 0u;
@@ -2892,6 +3419,12 @@ static const CallsFault calls_faults[] = {
     { "pp-rescan", false, "PP_H(PP_H(", "PP_H((", 9, 1, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_PP_V1, 1 },
     { "pp-paste", false, "PP_CAT(v_, PP_RAW)", "PP_CAT(v_, PP_EXP)", 9, 1, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_PP_V1, 1 },
     { "pp-space", false, "/**/", "", 9, 5, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, CALLS_PP_V1, 289 },
+    { "sound", false, NULL, NULL, GEN_BATCH_CASES, 0, NULL, BUSTER_CALLS_WITH_CC | BUSTER_CALLS_PAIR(2u, 2u), false, CALLS_BATCH_V1, 1 },
+    { "batch-macro", false, NULL, NULL, 24, 1, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_BATCH_V1, 1 },
+    { "batch-hdr", false, NULL, NULL, 24, 5, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, CALLS_BATCH_V1, 193 },
+    { "batch-pack", false, NULL, NULL, 24, 5, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, CALLS_BATCH_V1, 193 },
+    { "batch-flag", false, NULL, NULL, 24, 2, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_BATCH_V1, 1 },
+    { "batch-obj", false, NULL, NULL, 24, 1, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_BATCH_V1, 1 },
 };
 
 // Writes TEXT to PATH with FIND replaced.
@@ -2913,45 +3446,213 @@ static bool calls_write_replaced(const char* path, const char* text, const Calls
     return file != NULL && fclose(file) == 0;
 }
 
+static bool calls_faulty_takes_operand(const char* a)
+{
+    return strcmp(a, "-I") == 0 || strcmp(a, "-iquote") == 0 || strcmp(a, "-isystem") == 0 ||
+           strcmp(a, "-idirafter") == 0 || strcmp(a, "-include") == 0 || strcmp(a, "-o") == 0;
+}
+
+static int calls_faulty_batch_cc(int argc, char** argv)
+{
+    const char* const name = argv[2];
+    const char* const clang = argv[3];
+    char* flags[48];
+    uint32_t flag_count = 0;
+    const char* inputs[4] = { NULL };
+    uint32_t in_count = 0;
+    const char* out_path = NULL;
+    bool has_drop_def = false;
+    bool has_drop_undef = false;
+    for (int i = 4; i < argc; i += 1)
+    {
+        const char* const a = argv[i];
+        if (strcmp(a, "-c") != 0)
+        {
+            if (strcmp(a, "-o") == 0 && i + 1 < argc)
+            {
+                out_path = argv[i + 1];
+                i += 1;
+            }
+            else if (calls_faulty_takes_operand(a) && i + 1 < argc && flag_count + 2 < 48)
+            {
+                flags[flag_count++] = argv[i];
+                flags[flag_count++] = argv[i + 1];
+                i += 1;
+            }
+            else if (a[0] == '-' && flag_count + 1 < 48)
+            {
+                has_drop_def = has_drop_def || strncmp(a, "-DBATCH_DROP=", 13) == 0;
+                has_drop_undef = has_drop_undef || strcmp(a, "-UBATCH_DROP") == 0;
+                flags[flag_count++] = argv[i];
+            }
+            else if (a[0] != '-' && in_count < 4)
+            {
+                inputs[in_count++] = a;
+            }
+        }
+    }
+    int status = 2;
+    if (in_count == 1)
+    {
+        if (strcmp(name, "batch-flag") == 0 && out_path != NULL)
+        {
+            if (has_drop_def)
+            {
+                (void)gen_batch_write_file(".wf_leaked_drop", "1\n");
+            }
+            else
+            {
+                (void)unlink(".wf_leaked_drop");
+            }
+        }
+        char* cmd[64];
+        uint32_t n = 0;
+        cmd[n++] = (char*)clang;
+        cmd[n++] = "-O2";
+        cmd[n++] = "-w";
+        cmd[n++] = "-fno-strict-aliasing";
+        cmd[n++] = "-DHOW=";
+        for (uint32_t i = 0; i < flag_count; i += 1)
+        {
+            cmd[n++] = flags[i];
+        }
+        cmd[n++] = "-c";
+        cmd[n++] = (char*)inputs[0];
+        if (out_path != NULL)
+        {
+            cmd[n++] = "-o";
+            cmd[n++] = (char*)out_path;
+        }
+        cmd[n] = NULL;
+        status = calls_exec(cmd, "/dev/null", "/dev/null");
+    }
+    else if (in_count == 2)
+    {
+        char* pre_cmd[64];
+        uint32_t pn = 0;
+        pre_cmd[pn++] = (char*)clang;
+        pre_cmd[pn++] = "-O2";
+        pre_cmd[pn++] = "-w";
+        pre_cmd[pn++] = "-fno-strict-aliasing";
+        pre_cmd[pn++] = "-DHOW=";
+        for (uint32_t i = 0; i < flag_count; i += 1)
+        {
+            pre_cmd[pn++] = flags[i];
+        }
+        pre_cmd[pn++] = "-c";
+        pre_cmd[pn++] = (char*)inputs[0];
+        pre_cmd[pn] = NULL;
+        status = calls_exec(pre_cmd, "/dev/null", "/dev/null");
+        if (status == 0)
+        {
+            char* const pre_text = calls_read(inputs[0]);
+            char* const tgt_text = calls_read(inputs[1]);
+            const size_t tgt_len = tgt_text != NULL ? strlen(tgt_text) : 0;
+            const size_t leak_cap = tgt_len + 1024;
+            char* const leak_buf = malloc(leak_cap);
+            const bool text_leaked = pre_text != NULL && tgt_text != NULL && leak_buf != NULL &&
+                                     gen_batch_inject_leak(name, pre_text, tgt_text, leak_buf, leak_cap);
+            const bool flag_leaked = strcmp(name, "batch-flag") == 0 && has_drop_undef && access(".wf_leaked_drop", F_OK) == 0;
+            (void)unlink(".wf_leaked_drop");
+            char leak_path[PATH_MAX] = "";
+            if (text_leaked)
+            {
+                const char* const slash = strrchr(inputs[1], '/');
+                if (slash != NULL)
+                {
+                    snprintf(leak_path, sizeof(leak_path), "%.*s/target.leak.c", (int)(slash - inputs[1]), inputs[1]);
+                }
+                else
+                {
+                    snprintf(leak_path, sizeof(leak_path), "target.leak.c");
+                }
+                status = gen_batch_write_file(leak_path, leak_buf) ? 0 : 1;
+            }
+            if (status == 0)
+            {
+                char* tgt_cmd[64];
+                uint32_t tn = 0;
+                tgt_cmd[tn++] = (char*)clang;
+                tgt_cmd[tn++] = "-O2";
+                tgt_cmd[tn++] = "-w";
+                tgt_cmd[tn++] = "-fno-strict-aliasing";
+                tgt_cmd[tn++] = "-DHOW=";
+                for (uint32_t i = 0; i < flag_count; i += 1)
+                {
+                    tgt_cmd[tn++] = flags[i];
+                }
+                if (flag_leaked)
+                {
+                    tgt_cmd[tn++] = "-DBATCH_DROP=77";
+                }
+                tgt_cmd[tn++] = "-c";
+                tgt_cmd[tn++] = text_leaked ? leak_path : (char*)inputs[1];
+                if (text_leaked)
+                {
+                    tgt_cmd[tn++] = "-o";
+                    tgt_cmd[tn++] = "target.o";
+                }
+                tgt_cmd[tn] = NULL;
+                status = calls_exec(tgt_cmd, "/dev/null", "/dev/null");
+            }
+            if (leak_path[0] != '\0')
+            {
+                (void)unlink(leak_path);
+            }
+            free(leak_buf);
+            free(tgt_text);
+            free(pre_text);
+        }
+    }
+    return status;
+}
+
 // `fault NAME CLANG -c SOURCE -o OBJECT`.
 static int calls_faulty_cc(int argc, char** argv)
 {
-    const CallsFault* fault = NULL;
     int status = 2;
-    for (uint32_t i = 0u; argc == 8 && i < BUSTER_CALLS_COUNT(calls_faults); i += 1u)
+    if (argc >= 5 && (strncmp(argv[2], "batch-", 6) == 0 || (strcmp(argv[2], "sound") == 0 && argc != 8)))
     {
-        fault = strcmp(argv[2], calls_faults[i].name) == 0 ? &calls_faults[i] : fault;
+        status = calls_faulty_batch_cc(argc, argv);
     }
-    char* const source = fault != NULL ? calls_read(argv[5]) : NULL;
-    const size_t prelude = sizeof(calls_prelude) - 1u;
-    const char* const cases = source != NULL && strncmp(source, calls_prelude, prelude) == 0 ? source + prelude : NULL;
-    if (cases != NULL && fault->find != NULL && fault->replace == NULL && strstr(cases, fault->find) != NULL)
+    else
     {
-        fprintf(stderr, "error: a planted refusal\n");
-        status = 1;
-    }
-    else if (cases != NULL)
-    {
-        static const CallsFault none = { .name = "none" };
-        char path[PATH_MAX], ir[PATH_MAX];
-        snprintf(path, sizeof(path), "%s.fault.c", argv[7]);
-        snprintf(ir, sizeof(ir), "%s.fault.ll", argv[7]);
-        char* to_ir[] = { argv[3], "-std=gnu17", "-O1", "-w", "-DHOW=", "-S", "-emit-llvm", path, "-o", ir, NULL };
-        char* to_object[] = { argv[3], "-O2", "-w", "-fno-strict-aliasing", "-std=gnu17", "-DHOW=", "-c", path, "-o", argv[7], NULL };
-        status = calls_write_replaced(path, source, fault->ir || fault->replace == NULL ? &none : fault) ? 0 : 1;
-        if (status == 0 && fault->ir)
+        const CallsFault* fault = NULL;
+        for (uint32_t i = 0u; argc == 8 && i < BUSTER_CALLS_COUNT(calls_faults); i += 1u)
         {
-            status = calls_exec(to_ir, "/dev/null", "/dev/null");
-            char* const text = status == 0 ? calls_read(ir) : NULL;
-            status = text != NULL && calls_write_replaced(ir, text, fault) ? 0 : 1;
-            free(text);
-            to_object[3] = "-w";
-            to_object[4] = "-w";
-            to_object[7] = ir;
+            fault = strcmp(argv[2], calls_faults[i].name) == 0 ? &calls_faults[i] : fault;
         }
-        status = status == 0 ? calls_exec(to_object, "/dev/null", "/dev/null") : status;
+        char* const source = fault != NULL ? calls_read(argv[5]) : NULL;
+        const size_t prelude = sizeof(calls_prelude) - 1u;
+        const char* const cases = source != NULL && strncmp(source, calls_prelude, prelude) == 0 ? source + prelude : NULL;
+        if (cases != NULL && fault->find != NULL && fault->replace == NULL && strstr(cases, fault->find) != NULL)
+        {
+            fprintf(stderr, "error: a planted refusal\n");
+            status = 1;
+        }
+        else if (cases != NULL)
+        {
+            static const CallsFault none = { .name = "none" };
+            char path[PATH_MAX], ir[PATH_MAX];
+            snprintf(path, sizeof(path), "%s.fault.c", argv[7]);
+            snprintf(ir, sizeof(ir), "%s.fault.ll", argv[7]);
+            char* to_ir[] = { argv[3], "-std=gnu17", "-O1", "-w", "-DHOW=", "-S", "-emit-llvm", path, "-o", ir, NULL };
+            char* to_object[] = { argv[3], "-O2", "-w", "-fno-strict-aliasing", "-std=gnu17", "-DHOW=", "-c", path, "-o", argv[7], NULL };
+            status = calls_write_replaced(path, source, fault->ir || fault->replace == NULL ? &none : fault) ? 0 : 1;
+            if (status == 0 && fault->ir)
+            {
+                status = calls_exec(to_ir, "/dev/null", "/dev/null");
+                char* const text = status == 0 ? calls_read(ir) : NULL;
+                status = text != NULL && calls_write_replaced(ir, text, fault) ? 0 : 1;
+                free(text);
+                to_object[3] = "-w";
+                to_object[4] = "-w";
+                to_object[7] = ir;
+            }
+            status = status == 0 ? calls_exec(to_object, "/dev/null", "/dev/null") : status;
+        }
+        free(source);
     }
-    free(source);
     return status;
 }
 
@@ -3025,6 +3726,45 @@ static bool calls_check_fault(CallsCfg cfg, uint32_t index)
             ok = c->tape.grammar == fault->mode && (calls_right(&c->verdict) || (c->verdict.wrong != 0 && c->small.wrong == c->verdict.wrong));
         }
     }
+    else if (fault->mode == CALLS_BATCH_V1)
+    {
+        if (fault->some == NULL)
+        {
+            ok = ok && passed;
+        }
+        else
+        {
+            const uint32_t want_some = strcmp(fault->name, "batch-flag") == 0 ? 6 : 4;
+            const char* const want_tok = strcmp(fault->name, "batch-macro") == 0 ? "base:batch-v1:" :
+                                         strcmp(fault->name, "batch-hdr") == 0 ? "base:batch-v1:10001" :
+                                         strcmp(fault->name, "batch-pack") == 0 ? "base:batch-v1:40001" :
+                                         strcmp(fault->name, "batch-flag") == 0 ? "base:batch-v1:01" : "base:batch-v1:5";
+            ok = ok && !passed && some == want_some;
+            bool checked_shrink = false;
+            for (uint32_t i = 0; ok && i < count; i += 1)
+            {
+                const CallsCase* const c = &cases[i];
+                ok = c->tape.grammar == CALLS_BATCH_V1 && (calls_right(&c->verdict) || (c->verdict.wrong != 0 && c->small.wrong == c->verdict.wrong));
+                if (ok && !checked_shrink && !calls_right(&c->verdict))
+                {
+                    char tok[BUSTER_CALLS_TOKEN];
+                    calls_token(CALLS_BASE, &c->tape, tok);
+                    ok = strcmp(tok, want_tok) == 0 && strstr(c->small.reason, "batch object differs from alone") != NULL;
+                    checked_shrink = true;
+                }
+            }
+            ok = ok && checked_shrink;
+            if (ok)
+            {
+                CallsCfg rep = cfg;
+                rep.token = want_tok;
+                rep.replay_shrink = false;
+                ok = !calls_replay(&rep);
+                rep.cc_args[1] = "sound";
+                ok = ok && calls_replay(&rep);
+            }
+        }
+    }
     printf("  %s: %u of %u cases show it, %u pairings that it can't touch are wrong: %s\n", fault->name, some, count, never, ok ? "PASS" : "FAIL");
 
     // With every failure listed a run passes. With a right case listed, or another result, it doesn't.
@@ -3087,7 +3827,7 @@ static bool calls_check_rows(void)
     return ok;
 }
 
-// G1 at 886c9a140, abi-v1 at 3725e507f and scope-v1 at dc328c55f, including the observers and positions in units of 50.
+// G1 at 886c9a140, abi-v1 at 3725e507f, scope-v1 at dc328c55f and pp-v1 at 6db27d655, including the observers and positions in units of 50.
 static bool calls_check_frozen(Calls* c)
 {
     static const struct
@@ -3108,6 +3848,10 @@ static bool calls_check_frozen(Calls* c)
         { CALLS_V3, CALLS_SCOPE_V1, 320, UINT64_C(0x090fceecf466257e) },
         { CALLS_V4, CALLS_SCOPE_V1, 320, UINT64_C(0x7fe93019b7313016) },
         { CALLS_AARCH64, CALLS_SCOPE_V1, 320, UINT64_C(0xe7ae69eca06bb205) },
+        { CALLS_BASE, CALLS_PP_V1, 576, UINT64_C(0x5a1919707b9f034e) },
+        { CALLS_V3, CALLS_PP_V1, 576, UINT64_C(0x4c177c4f98c9aa50) },
+        { CALLS_V4, CALLS_PP_V1, 576, UINT64_C(0x29e195dbffbdd760) },
+        { CALLS_AARCH64, CALLS_PP_V1, 576, UINT64_C(0x5db40573078a3ee2) },
     };
     bool ok = true;
     for (uint32_t m = 0; m < BUSTER_CALLS_COUNT(frozen); m += 1)
@@ -3131,7 +3875,9 @@ static bool calls_check_frozen(Calls* c)
         }
         if (hash != frozen[m].digest)
         {
-            const char* const name = frozen[m].mode == CALLS_ABI_V1 ? "/abi-v1" : frozen[m].mode == CALLS_SCOPE_V1 ? "/scope-v1" : "";
+            const char* const name = frozen[m].mode == CALLS_ABI_V1 ? "/abi-v1" :
+                                     frozen[m].mode == CALLS_SCOPE_V1 ? "/scope-v1" :
+                                     frozen[m].mode == CALLS_PP_V1 ? "/pp-v1" : "";
             fprintf(stderr, "wf_calls: frozen %s%s tokens or signatures changed\n", calls_config_names[frozen[m].config], name);
             ok = false;
         }
@@ -3174,6 +3920,11 @@ static bool calls_check_mode(Calls* a, Calls* b, CallsMode mode, uint32_t count)
             const bool argument = number <= GEN_PP_CASES / 2;
             ok = fits && tape.grammar == CALLS_PP_V1 && a->count == (argument ? 1 : 0) && strstr(argument ? a->caller.text : a->callee.text, a->pp.text) != NULL;
         }
+        else if (mode == CALLS_BATCH_V1)
+        {
+            const bool argument = number <= GEN_BATCH_CASES / 2;
+            ok = fits && tape.grammar == CALLS_BATCH_V1 && a->count == (argument ? 1 : 0) && strstr(argument ? a->caller.text : a->callee.text, a->batch.text) != NULL;
+        }
         else if (mode == CALLS_ABI_V1)
         {
             ok = fits && calls_check_abi(a, number);
@@ -3198,10 +3949,12 @@ static bool calls_check_tokens(void)
     ok = ok && calls_check_mode(a, b, CALLS_ABI_V1, CALLS_CONFIGS * GEN_ABI_CASES);
     ok = ok && calls_check_mode(a, b, CALLS_SCOPE_V1, CALLS_CONFIGS * GEN_SCOPE_CASES);
     ok = ok && calls_check_mode(a, b, CALLS_PP_V1, CALLS_CONFIGS * GEN_PP_CASES);
+    ok = ok && calls_check_mode(a, b, CALLS_BATCH_V1, CALLS_CONFIGS * GEN_BATCH_CASES);
     CallsConfig config = CALLS_BASE;
     CallsTape rejected;
     ok = ok && !calls_parse_token("base:scope-v1:!", &config, &rejected) && !calls_parse_token("base:scope-v1x:0", &config, &rejected) &&
-         !calls_parse_token("base:pp-v1:!", &config, &rejected) && !calls_parse_token("base:pp-v1x:0", &config, &rejected);
+         !calls_parse_token("base:pp-v1:!", &config, &rejected) && !calls_parse_token("base:pp-v1x:0", &config, &rejected) &&
+         !calls_parse_token("base:batch-v1:!", &config, &rejected) && !calls_parse_token("base:batch-v1x:0", &config, &rejected);
     printf("  tokens replay their cases: %s\n", ok ? "PASS" : "FAIL");
     calls_delete(a);
     calls_delete(b);
@@ -3265,7 +4018,8 @@ static bool calls_option(CallsCfg* cfg, const char* name, const char* value)
     {
         const CallsMode next = strcmp(value, "abi-v1") == 0 ? CALLS_ABI_V1 :
                                strcmp(value, "scope-v1") == 0 ? CALLS_SCOPE_V1 :
-                               strcmp(value, "pp-v1") == 0 ? CALLS_PP_V1 : CALLS_RANDOM;
+                               strcmp(value, "pp-v1") == 0 ? CALLS_PP_V1 :
+                               strcmp(value, "batch-v1") == 0 ? CALLS_BATCH_V1 : CALLS_RANDOM;
         ok = cfg->mode == CALLS_RANDOM && next != CALLS_RANDOM;
         if (ok)
         {
@@ -3393,7 +4147,7 @@ int main(int argc, char** argv)
         }
         if (!ok)
         {
-            fprintf(stderr, "usage: wf_calls run --config base|v3|v4|aarch64 [--mode abi-v1|scope-v1|pp-v1] --cases A..B | replay TOKEN | self-test\n"
+            fprintf(stderr, "usage: wf_calls run --config base|v3|v4|aarch64 [--mode abi-v1|scope-v1|pp-v1|batch-v1] --cases A..B | replay TOKEN | self-test\n"
                             "       [--cc BIN] [--opt BIN] [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n"
                             "       [--modes FILE --profile HOST/TARGET/RELOCATION] [--seed N] [--events FILE]\n");
         }
@@ -3423,7 +4177,7 @@ int main(int argc, char** argv)
                 }
                 if (!cfg.keep_dir)
                 {
-                    calls_remove_dir(cfg.dir, 2u);
+                    calls_remove_dir(cfg.dir, 4u);
                 }
             }
         }
