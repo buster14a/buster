@@ -9,6 +9,7 @@ Part of [the wavefront guide](wavefront.md).
 ./build/wf_gates --fixture values build/buster-cc clang
 ```
 
+- `builtin_bitreverse.c` ([#6753](https://github.com/buster14a/buster/issues/6753)): `__builtin_bitreverse{8,16,32,64}` queries, ICEs, LP64 types, and runtime values.
 - `long_double.c` ([#5559](https://github.com/buster14a/buster/issues/5559)): `l`/`L` floating constants have
   type `long double` in `sizeof`, `_Generic`, usual arithmetic conversions and prototyped calls; their 80-bit
   x87 values (including `0.1L`, `1.0L / 3`, `1e4000L`, a denormal, `LDBL_MAX`, `LDBL_MIN` and `LDBL_EPSILON`)

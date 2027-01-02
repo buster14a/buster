@@ -9102,6 +9102,54 @@ static void wf_emit_popcount_cold(WfEngine* eng, bool is64, uint8_t reg)
     }
 }
 
+// Reverses the low BITS (8, 16, 32 or 64) bits of REG in place using baseline x86-64 instructions alone.
+// The caller has already converted the operand to the corresponding unsigned type, zero-extending narrower widths.
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_bitreverse_cold(WfEngine* eng, uint32_t bits, uint8_t reg)
+{
+    const bool is64 = bits == 64u;
+    const uint32_t sz = is64 ? 3u : 2u;
+    const uint8_t tmp = reg == WF_REG_R11 ? WF_REG_RCX : WF_REG_R11;
+    const uint8_t msk = reg == WF_REG_RDX ? WF_REG_RAX : WF_REG_RDX;
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, tmp, 0u, 0u, 0u, 0));
+    if (is64)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, msk, 0u, 0u, 0u, 0));
+    }
+    if (bits >= 16u)
+    {
+        const uint8_t bswap_kw = is64 ? WF_TOK_KW_BUILTIN_BSWAP64 : bits == 32u ? WF_TOK_KW_BUILTIN_BSWAP32 : WF_TOK_KW_BUILTIN_BSWAP16;
+        wf_emit_clz_ctz_bswap_cold(eng, bswap_kw, reg, reg);
+    }
+    static const uint64_t low[3] = { UINT64_C(0x5555555555555555), UINT64_C(0x3333333333333333), UINT64_C(0x0F0F0F0F0F0F0F0F) };
+    const uint64_t wmask = _bzhi_u64(UINT64_MAX, bits);
+    for (uint32_t i = 0u; i < 3u; i += 1u)
+    {
+        const uint64_t m = low[i] & wmask;
+        const int32_t shift = (int32_t)(UINT32_C(1) << i);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, sz, tmp, reg, 0u, 0u, 0));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, sz, reg, 0u, 0u, 0u, shift));
+        if (is64)
+        {
+            wf_emit_movabs_i64_cold(eng, msk, m);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RR, 3u, reg, msk, 0u, 0u, 0));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RR, 3u, tmp, msk, 0u, 0u, 0));
+        }
+        else
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, reg, 0u, 0u, 0u, (int32_t)(uint32_t)m));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 2u, tmp, 0u, 0u, 0u, (int32_t)(uint32_t)m));
+        }
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, sz, tmp, 0u, 0u, 0u, shift));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_OR_RR, sz, reg, tmp, 0u, 0u, 0));
+    }
+    if (is64)
+    {
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, msk, 0u, 0u, 0u, 0));
+    }
+    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_POP_R, 3u, tmp, 0u, 0u, 0u, 0));
+}
+
 // The type of the argument [as, ae), which isn't evaluated (#6088). A name alone has it from its declaration. Any other argument
 // is lowered, since that is what finds the errors in it, and then its code is taken back (compiler/lower_dead_code.c).
 BUSTER_WF_PRESERVE_COLD
@@ -9647,6 +9695,32 @@ static bool wf_eval_named_builtin_cold(
             const bool right = which == WF_BUILTIN_ROTATERIGHT32 || which == WF_BUILTIN_ROTATERIGHT64;
             BUSTER_WF_CODE((uint8_t)(is64 ? 0x48u : 0x40u), 0xD3u, (uint8_t)(right ? 0xC8u : 0xC0u));
             in_rax = true;
+        }
+        break;
+        case WF_BUILTIN_BITREVERSE8:
+        case WF_BUILTIN_BITREVERSE16:
+        case WF_BUILTIN_BITREVERSE32:
+        case WF_BUILTIN_BITREVERSE64:
+        {
+            if (!eng->failed)
+            {
+                const uint32_t bits = UINT32_C(8) << (uint32_t)(which - WF_BUILTIN_BITREVERSE8);
+                const WfVal v = wf_lower_expr_slice_ex(eng, as[0], ae[0], dst_reg, outer_live);
+                const uint32_t vty = wf_ty_strip_bitfield(wf_val_type(v));
+                if (wf_ty_is_vector(eng, vty))
+                {
+                    if (wf_checks_on(eng))
+                    {
+                        wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+                    }
+                }
+                else
+                {
+                    wf_emit_load_lval(eng, wf_emit_cast_cold(eng, v, rty, dst_reg), dst_reg);
+                    wf_emit_bitreverse_cold(eng, bits, dst_reg);
+                }
+            }
+            *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
         }
         break;
         case WF_BUILTIN_SHUFFLEVECTOR: *out_val = wf_emit_shufflevector_cold(eng, as, ae, as[2], rparen, outer_live); break;
