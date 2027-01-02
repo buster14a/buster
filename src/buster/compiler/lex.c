@@ -3209,6 +3209,31 @@ static inline __attribute__((always_inline)) void wf_cond_pop_endif_fast(WfEngin
     }
 }
 
+BUSTER_WF_PRESERVE_END_COLD
+static void wf_cond_depth_exceeded_cold(WfEngine* eng)
+{
+    wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
+}
+
+// Active #if/#ifdef/#ifndef push: fails once the 64-entry conditional stack is full instead of dropping the push (#7278).
+static inline __attribute__((always_inline)) void wf_cond_push(WfEngine* eng, uint8_t arm, bool* stop_lex)
+{
+    const uint32_t d = eng->pp_if_depth;
+    if (d < 64)
+    {
+        eng->pp_if_stack[d] = arm;
+        eng->pp_if_depth = d + 1;
+    }
+    else
+    {
+        wf_cond_depth_exceeded_cold(eng);
+        if (stop_lex != NULL)
+        {
+            *stop_lex = true;
+        }
+    }
+}
+
 // Seen-#else bits for groups nested 64 or more levels into a skip (#5294): op 0 clears the bit of a group that opens,
 // op 1 reads it for an #elif and op 2 reads and sets it for an #else. Returns the bit as it was.
 #define BUSTER_WF_SKIP_DEEP_LEVELS (UINT64_C(1) << 23)
@@ -4768,10 +4793,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 }
                 else if (wf_is_macro_defined_src(eng, src + ns, (uint32_t)(p - ns)) == (kind == DIR_IFDEF))
                 {
-                    if (eng->pp_if_depth < 64u)
-                    {
-                        eng->pp_if_stack[eng->pp_if_depth++] = 1u;
-                    }
+                    wf_cond_push(eng, 1, NULL);
                 }
                 else
                 {
@@ -4815,10 +4837,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 }
                 else if (cond != 0)
                 {
-                    if (eng->pp_if_depth < 64u)
-                    {
-                        eng->pp_if_stack[eng->pp_if_depth++] = 1u;
-                    }
+                    wf_cond_push(eng, 1, NULL);
                 }
                 else
                 {
@@ -6601,10 +6620,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                                         const bool def = wf_is_macro_defined_src(eng, src + q, nlen);
                                         if (is_ndef ? !def : def)
                                         {
-                                            if (eng->pp_if_depth < 64u)
-                                            {
-                                                eng->pp_if_stack[eng->pp_if_depth++] = 1u;
-                                            }
+                                            wf_cond_push(eng, 1, &stop_lex);
                                             pos = next;
                                         }
                                         else
@@ -6633,10 +6649,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                         }
                         else if (memcmp(src + hp + 2u, " 1\n", 3u) == 0)
                         {
-                            if (eng->pp_if_depth < 64u)
-                            {
-                                eng->pp_if_stack[eng->pp_if_depth++] = 1u;
-                            }
+                            wf_cond_push(eng, 1, &stop_lex);
                             pos = hp + 5u;
                         }
                         else
@@ -6661,10 +6674,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
                             }
                             else if (cond_ok)
                             {
-                                if (eng->pp_if_depth < 64u)
-                                {
-                                    eng->pp_if_stack[eng->pp_if_depth++] = 1u;
-                                }
+                                wf_cond_push(eng, 1, &stop_lex);
                                 pos = next;
                             }
                             else

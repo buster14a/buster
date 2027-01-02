@@ -4,7 +4,7 @@
 // output
 // (#5992), which tests/compiler/gates.c includes. Run from the repository's root:
 //   wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]
-// SUITE is pragma, cond, attributes (EXTRA: a buster-ld, or a level for linkage.c alone), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
+// SUITE is pragma, cond (EXTRA: a buster-opt), attributes (EXTRA: a buster-ld, or a level for linkage.c alone), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
 // the driver's level, -O2), errors, names, references or tables (EXTRA: a buster-opt), batch, options or driver (EXTRA: a
 // buster-wf), target, or values. The self gate starts each as a process of its own, so that they run at once and keep their logs.
 // Each works in a temporary directory, prints FAIL lines and a summary, and exits 1 after a failure.
@@ -1216,6 +1216,189 @@ static void wf_fx_cond_trailing(WfFx* fx)
     }
 }
 
+static bool wf_fx_cond_opt_driver(const WfFx* fx, char opt[static PATH_MAX])
+{
+    bool ok = false;
+    if (fx->extra[0] != '\0')
+    {
+        ok = wf_fx_program(fx->extra, opt) && opt[0] != '\0';
+    }
+    else
+    {
+        const char* const slash = strrchr(fx->cc, '/');
+        const size_t dir = slash != NULL ? (size_t)(slash - fx->cc + 1) : 0;
+        char sibling[PATH_MAX];
+        if (snprintf(sibling, sizeof(sibling), "%.*sbuster-opt", (int)dir, fx->cc) < (int)sizeof(sibling) && access(sibling, X_OK) == 0)
+        {
+            ok = wf_fx_program(sibling, opt) && opt[0] != '\0';
+        }
+    }
+    return ok;
+}
+
+static bool wf_fx_write_cond_depth(const char* path, const char* prolog, const char* open_line, uint32_t open_count, const char* tail_open, uint32_t close_count, bool has_body)
+{
+    FILE* const fp = fopen(path, "wb");
+    bool ok = fp != NULL;
+    if (ok)
+    {
+        fputs(prolog, fp);
+        for (uint32_t i = 0; i < open_count; i += 1)
+        {
+            fputs(open_line, fp);
+        }
+        fputs(tail_open, fp);
+        if (has_body)
+        {
+            fputs("int f(void) { return 1; }\n", fp);
+        }
+        for (uint32_t i = 0; i < close_count; i += 1)
+        {
+            fputs("#endif\n", fp);
+        }
+        ok = fclose(fp) == 0;
+    }
+    return ok;
+}
+
+static void wf_fx_cond_depth_check(WfFx* fx, const char* opt, const char* label, const char* src, const char* expected_err, bool clang_checks)
+{
+    char clang_o[BUSTER_WF_FX_PATH];
+    char wf_o[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, clang_o, "depth-clang.o");
+    wf_fx_out(fx, wf_o, "depth-wf.o");
+    bool have_clang = false;
+    if (clang_checks)
+    {
+        (void)unlink(clang_o);
+        const int crc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", src, "-o", clang_o);
+        if (expected_err == NULL)
+        {
+            have_clang = wf_fx_need(fx, crc, label);
+        }
+        else if (!wf_fx_exited_refusing(crc))
+        {
+            wf_fx_fail(fx, "%s: clang did not refuse (exit %d)", label, crc);
+        }
+    }
+    static const char* const driver_names[2] = {
+        "buster-cc",
+        "buster-opt -O2",
+    };
+    const char* const drivers[2] = {
+        fx->cc,
+        opt,
+    };
+    for (uint32_t d = 0; d < 2; d += 1)
+    {
+        (void)unlink(wf_o);
+        const int rc = d == 0
+                           ? BUSTER_WF_FX_RUN(NULL, fx->log, drivers[d], "-std=c17", "-c", src, "-o", wf_o)
+                           : BUSTER_WF_FX_RUN(NULL, fx->log, drivers[d], "-std=c17", "-O2", "-c", src, "-o", wf_o);
+        if (expected_err == NULL)
+        {
+            char what[160];
+            snprintf(what, sizeof(what), "%s (%s)", label, driver_names[d]);
+            if (wf_fx_need(fx, rc, what))
+            {
+                if (!wf_path_exists(wf_o))
+                {
+                    wf_fx_fail(fx, "%s: no object written", what);
+                }
+                else if (have_clang)
+                {
+                    wf_fx_same_view(fx, what, clang_o, wf_o, WF_FX_NAMES, "symbols");
+                }
+            }
+        }
+        else if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, expected_err) || wf_path_exists(wf_o))
+        {
+            wf_fx_fail(fx, "%s (%s): not refused with \"%s\" and no object (exit %d):", label, driver_names[d], expected_err, rc);
+            wf_fx_print_file(fx->log);
+        }
+    }
+}
+
+// Active conditional nesting boundary at depths 63, 64 and 65 (#7278): balanced and missing #endif across all five
+// #if/#ifdef/#ifndef push sites (fast and slow paths), plus #elif/#else at depth 64 -> 65 and inactive #if 0 at depth 64,
+// in both buster-cc and buster-opt -O2.
+static void wf_fx_cond_depth(WfFx* fx)
+{
+    static const struct
+    {
+        const char* name;
+        const char* prolog;
+        const char* open_line;
+    } forms[] = {
+        { "if1_fast", "", "#if 1\n" },
+        { "ifexpr_fast", "", "#if 1 + 0\n" },
+        { "ifdef_fast", "#define WF_CD_DEF 1\n", "#ifdef WF_CD_DEF\n" },
+        { "ifndef_fast", "", "#ifndef WF_CD_UNDEF\n" },
+        { "if_slow", "", "#/**/if 1\n" },
+        { "ifdef_slow", "#define WF_CD_DEF 1\n", "#ifdef /*c*/ WF_CD_DEF\n" },
+        { "ifndef_slow", "", "#ifndef /*c*/ WF_CD_UNDEF\n" },
+    };
+    static const struct
+    {
+        const char* name;
+        const char* prolog;
+        const char* tail_open;
+        uint32_t close_count;
+        bool has_body;
+        const char* expected_err;
+        bool clang_checks;
+    } extras[] = {
+        { "elif_65_bal", "", "#if 0\n#elif 1\n", 65, true, "preprocessor #if nesting depth exceeded", false },
+        { "elif_65_unterm", "", "#if 0\n#elif 1\n", 64, true, "preprocessor #if nesting depth exceeded", true },
+        { "else_65_bal", "", "#if 0\n#else\n", 65, true, "preprocessor #if nesting depth exceeded", false },
+        { "else_65_unterm", "", "#if 0\n#else\n", 64, true, "preprocessor #if nesting depth exceeded", true },
+        { "inactive_at_64", "", "#if 0\n#endif\n", 64, true, NULL, true },
+        { "if_eof_65_unterm", "", "#if 1\n", 0, false, "preprocessor #if nesting depth exceeded", true },
+        { "ifexpr_slow_65_bal", "", "#/**/if 1 + 0\n", 65, true, "preprocessor #if nesting depth exceeded", false },
+        { "ifexpr_slow_65_unterm", "", "#/**/if 1 + 0\n", 64, true, "preprocessor #if nesting depth exceeded", true },
+        { "ifdef_hashcmt_65_bal", "#define WF_CD_DEF 1\n", "#/**/ifdef WF_CD_DEF\n", 65, true, "preprocessor #if nesting depth exceeded", false },
+        { "ifdef_hashcmt_65_unterm", "#define WF_CD_DEF 1\n", "#/**/ifdef WF_CD_DEF\n", 64, true, "preprocessor #if nesting depth exceeded", true },
+        { "ifndef_hashcmt_65_bal", "", "#/**/ifndef WF_CD_UNDEF\n", 65, true, "preprocessor #if nesting depth exceeded", false },
+        { "ifndef_hashcmt_65_unterm", "", "#/**/ifndef WF_CD_UNDEF\n", 64, true, "preprocessor #if nesting depth exceeded", true },
+    };
+    char opt[PATH_MAX];
+    if (!wf_fx_cond_opt_driver(fx, opt))
+    {
+        wf_fx_fail(fx, "cond needs EXTRA, a buster-opt");
+    }
+    else
+    {
+        char src[BUSTER_WF_FX_PATH];
+        for (uint32_t k = 0; k < BUSTER_WF_FX_COUNT(forms); k += 1)
+        {
+            for (uint32_t depth = 63; depth <= 65; depth += 1)
+            {
+                for (uint32_t missing = 0; missing < 2; missing += 1)
+                {
+                    char label[128];
+                    snprintf(label, sizeof(label), "depth_%s_%u_%s", forms[k].name, depth, missing == 0 ? "bal" : "unterm");
+                    wf_fx_out(fx, src, "gen/%s.c", label);
+                    if (wf_fx_need(fx, wf_fx_write_cond_depth(src, forms[k].prolog, forms[k].open_line, depth, "", depth - missing, true) ? 0 : 1, label))
+                    {
+                        const char* const expected = depth == 65 ? "preprocessor #if nesting depth exceeded"
+                                                                 : (missing == 0 ? NULL : "unterminated conditional directive");
+                        const bool ask_clang = depth < 65 || missing != 0;
+                        wf_fx_cond_depth_check(fx, opt, label, src, expected, ask_clang);
+                    }
+                }
+            }
+        }
+        for (uint32_t i = 0; i < BUSTER_WF_FX_COUNT(extras); i += 1)
+        {
+            wf_fx_out(fx, src, "gen/depth_%s.c", extras[i].name);
+            if (wf_fx_need(fx, wf_fx_write_cond_depth(src, extras[i].prolog, "#if 1\n", 64, extras[i].tail_open, extras[i].close_count, extras[i].has_body) ? 0 : 1, extras[i].name))
+            {
+                wf_fx_cond_depth_check(fx, opt, extras[i].name, src, extras[i].expected_err, extras[i].clang_checks);
+            }
+        }
+    }
+}
+
 static void wf_fx_cond(WfFx* fx)
 {
     static const char* const units[4] = { "good_deep", "good_skip", "good_skip_crlf", "good_long" };
@@ -1229,6 +1412,7 @@ static void wf_fx_cond(WfFx* fx)
     {
         wf_fx_cond_malformed(fx);
         wf_fx_cond_trailing(fx);
+        wf_fx_cond_depth(fx);
         for (uint32_t i = 0u; i < 4u; i += 1u)
         {
             char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];

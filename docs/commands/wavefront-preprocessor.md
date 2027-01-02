@@ -295,12 +295,12 @@ conditional it opened (`unterminated conditional directive`). Before, such units
 - A guarded, `#pragma once`, replayed or conditional-dispatch header is skipped or replayed only after a full first
   entry, which runs these checks; a header whose guard is predefined is read by the skip, which checks it too.
 
-- **Fixtures**: `wf_gates --fixture cond BUSTER_WF_CC [CLANG]`, run by `wf_gates`' `self` gate: 26 malformed
+- **Fixtures**: `wf_gates --fixture cond BUSTER_WF_CC [CLANG [BUSTER_WF_OPT]]`, run by `wf_gates`' `self` gate: 26 malformed
   units (each kind above, active, skipped and nested; the repeated `#else` 63, 64, 69 and 99 levels into a skip, at
   and past the 64-bit word; per header: only `#endif`, `#else` or `#elif`, a header left open with an active or a
   skipped group, a guarded header with an extra `#endif`, a guarded header left open and included twice, also in a
   batch, and `#else` after `#else` in a guarded header, also with its guard predefined) must fail under clang and
-  under `buster-cc`, naming the error with no object; a batch stops at its malformed unit;
+  under `buster-cc`, naming the error with no object; depths 63–65 (fast/slow push, both drivers, #7278); a batch stops at its malformed unit;
   `good.c`'s valid chains, nested skipped groups and guarded, dispatch and balanced headers give clang's symbols alone
   and in a batch that replays its headers, and `good_deep.c`'s 100 levels in a skip and 60 live levels give clang's, as
   do `good_skip.c`'s 896 skipped groups, with LF and with CR LF line ends. They cover comments that hold directives, `"/*"`,
