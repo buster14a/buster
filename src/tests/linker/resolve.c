@@ -4,6 +4,11 @@
 // The foreign inputs' tests (linker/resolve.c), for the test-foreign command:
 //
 //   build/compiler test-foreign [--seed N] [--functions N] [--directory PATH] [--cross-check] [--keep]
+//   build/compiler test-foreign --resolution-matrix [--replay TOKEN] [--plant-wrong-winner] [--directory PATH] [--keep]
+//
+// The second form runs only the resolution-v1 matrix below. It always needs both reference linkers.
+// --replay takes one printed token. --plant-wrong-winner runs the two-weak-object control as a failing
+// case. The full matrix also requires that control to fail for both the winner and the program's result.
 //
 // It uses tests/linker/link.c (link_test_program_options and its sets' names), tests/process.c (test_run, test_read_file, test_write_file), link_program.c and
 // linker/runtime.c (the system's C runtime, runtime_linker_name). Every resolution runs by both paths and with groups of 1, 2, 3 and 8 lanes, which
@@ -52,6 +57,7 @@
 #include <tests/linker/driver.h>
 #include <tests/linker/driver_dedup.h>
 #include <tests/linker/driver_pipeline.h>
+#include <tests/linker/driver_symbols.h>
 #include <tests/linker/dynamic.h>
 #include <tests/linker/dynamic_image.h>
 #include <tests/linker/gc.h>
@@ -3716,12 +3722,416 @@ static bool foreign_test_versioned_driver(bool cross_check, const char* director
     return foreign_test_report(&tally);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// G5 (#5715). resolution-v1:<reference>:<layout>:<first provider>:<second provider>.
+//
+// Each provider defines g5_pick and a unique global label at the same instruction. The labels present in the
+// final image say which objects loaded. Exactly one must coincide with g5_pick, even when both definitions are
+// weak. Only compare addresses within one image. Independently, _start exits with the result of the call, or
+// zero for a weak reference that found no definition.
+
+typedef struct ResolutionProvider ResolutionProvider;
+struct ResolutionProvider
+{
+    const char* name;
+    bool weak;
+    int value;
+    char* object;
+    char* archive;
+};
+
+static char* resolution_assemble(const char* directory, const char* name, const char* text, Arena* arena)
+{
+    char leaf[64];
+    snprintf(leaf, sizeof(leaf), "%s.s", name);
+    char* source = foreign_test_path(directory, leaf, arena);
+    snprintf(leaf, sizeof(leaf), "%s.o", name);
+    char* object = foreign_test_path(directory, leaf, arena);
+    snprintf(leaf, sizeof(leaf), "%s.err", name);
+    char* errors = foreign_test_path(directory, leaf, arena);
+    char* arguments[] = {
+        (char*)BUSTER_TEST_CC,
+        (char*)"-c",
+        source,
+        (char*)"-o",
+        object,
+        0,
+    };
+    const bool made = source && object && errors && foreign_test_write(source, text, strlen(text)) && test_run(arguments, "/dev/null", errors) == 0;
+    if (!made)
+    {
+        const String8 diagnostic = errors ? foreign_test_read(arena, errors) : (String8){ 0 };
+        printf("resolution-v1: could not assemble %s with " BUSTER_TEST_CC " %s\n", name, diagnostic.pointer ? diagnostic.pointer : "");
+    }
+    return made ? object : 0;
+}
+
+static bool resolution_provider(const char* directory, ResolutionProvider* provider, Arena* arena)
+{
+    char source[512];
+    snprintf(source, sizeof(source),
+             ".text\n.%s g5_pick\n.type g5_pick,@function\n.globl %s\n"
+             "%s:\ng5_pick:\nmov $%d,%%eax\nret\n.size g5_pick,.-g5_pick\n"
+             ".section .note.GNU-stack,\"\",@progbits\n",
+             provider->weak ? "weak" : "globl", provider->name, provider->name, provider->value);
+    provider->object = resolution_assemble(directory, provider->name, source, arena);
+    char leaf[64];
+    snprintf(leaf, sizeof(leaf), "%s.a", provider->name);
+    provider->archive = foreign_test_path(directory, leaf, arena);
+    return provider->object && provider->archive && foreign_test_write_archive(provider->archive, &provider->object, 1, false, arena);
+}
+
+enum
+{
+    RESOLUTION_FIRST = 1,
+    RESOLUTION_SECOND = 2,
+    RESOLUTION_BOTH = RESOLUTION_FIRST | RESOLUTION_SECOND,
+};
+
+typedef struct ResolutionAnswer ResolutionAnswer;
+struct ResolutionAnswer
+{
+    const char* winner;
+    int status;
+    uint32_t loaded;
+};
+
+// The layouts below specify which providers load. Among those, a strong definition beats a weak one, the
+// first weak wins a tie, and two strong definitions require a diagnostic naming g5_pick.
+static ResolutionAnswer resolution_expected(const ResolutionProvider* first, const ResolutionProvider* second, uint32_t loaded)
+{
+    ResolutionAnswer result = {
+        .winner = "none",
+        .loaded = loaded,
+    };
+    if (loaded == RESOLUTION_BOTH && !first->weak && !second->weak)
+    {
+        result.winner = "duplicate";
+        result.status = -1;
+        result.loaded = 0;
+    }
+    else if (loaded != 0)
+    {
+        const bool take_second = loaded == RESOLUTION_SECOND || (loaded == RESOLUTION_BOTH && first->weak && !second->weak);
+        const ResolutionProvider* winner = take_second ? second : first;
+        result.winner = winner->name;
+        result.status = winner->value;
+    }
+    return result;
+}
+
+static ResolutionAnswer resolution_observe(String8 image, const ResolutionProvider* first, const ResolutionProvider* second)
+{
+    const ForeignDriverSymbolsTable table = foreign_driver_symbols_table(image);
+    Elf64_Sym pick = { 0 };
+    const uint32_t count = foreign_driver_symbols_find(&table, "g5_pick", &pick);
+    const char* winner = 0;
+    uint32_t loaded = 0;
+    bool valid = table.valid && count <= 1;
+    const ResolutionProvider* providers[] = {
+        first,
+        second,
+    };
+    for (uint32_t i = 0; valid && i < BUSTER_ARRAY_LENGTH(providers); i += 1)
+    {
+        const ResolutionProvider* provider = providers[i];
+        Elf64_Sym label = { 0 };
+        const uint32_t found = foreign_driver_symbols_find(&table, provider->name, &label);
+        if (found != 0)
+        {
+            loaded |= (uint32_t)1 << i;
+            valid = found == 1 && label.st_shndx != SHN_UNDEF && label.st_shndx != SHN_ABS && ELF64_ST_BIND(label.st_info) == STB_GLOBAL;
+            if (pick.st_shndx == label.st_shndx && pick.st_value == label.st_value)
+            {
+                const int binding = provider->weak ? STB_WEAK : STB_GLOBAL;
+                valid = valid && !winner && ELF64_ST_BIND(pick.st_info) == binding && ELF64_ST_TYPE(pick.st_info) == STT_FUNC;
+                winner = provider->name;
+            }
+        }
+    }
+    // GNU ld can omit the unresolved weak symbol. lld and Buster retain a weak UND entry.
+    if (!loaded && (!count || (pick.st_shndx == SHN_UNDEF && !pick.st_value && ELF64_ST_BIND(pick.st_info) == STB_WEAK)))
+    {
+        winner = "none";
+    }
+    return (ResolutionAnswer){
+        .winner = valid && winner ? winner : "invalid",
+        .loaded = loaded,
+    };
+}
+
+typedef struct ResolutionLayout ResolutionLayout;
+struct ResolutionLayout
+{
+    const char* name;
+    char* inputs[3];
+    uint32_t loaded;
+    bool back_reference;
+};
+
+typedef enum ResolutionLinker
+{
+    RESOLUTION_BFD,
+    RESOLUTION_LLD,
+    RESOLUTION_BUSTER,
+    RESOLUTION_PLANTED,
+} ResolutionLinker;
+
+static ResolutionAnswer resolution_link(const char* directory, const char* token, ResolutionLinker tool, const ResolutionLayout* layout,
+                                        const ResolutionProvider* first, const ResolutionProvider* second, Arena* arena)
+{
+    static const char* const names[] = {
+        [RESOLUTION_BFD] = "ld.bfd",
+        [RESOLUTION_LLD] = "ld.lld",
+        [RESOLUTION_BUSTER] = "buster",
+        [RESOLUTION_PLANTED] = "planted",
+    };
+    const char* linker = names[tool];
+    // Each run has a fresh path, including the negative control. A linker that produces nothing cannot reuse
+    // another linker's image or an earlier case's.
+    char leaf[160];
+    snprintf(leaf, sizeof(leaf), "%s.%s", token, linker);
+    char* executable = foreign_test_path(directory, leaf, arena);
+    snprintf(leaf, sizeof(leaf), "%s.%s.err", token, linker);
+    char* errors = foreign_test_path(directory, leaf, arena);
+    const bool external = tool == RESOLUTION_BFD || tool == RESOLUTION_LLD;
+    // GNU ld translates the duplicate-definition diagnostic below. Pin only the reference links' locale.
+    // Start Buster directly so /proc/self/exe still names the test driver.
+    char* arguments[] = {
+        (char*)"/usr/bin/env",
+        (char*)(external ? "LC_ALL=C" : "/proc/self/exe"),
+        (char*)(external ? linker : "link-foreign"),
+        (char*)"-static",
+        (char*)"-o",
+        executable,
+        layout->inputs[0],
+        layout->inputs[tool == RESOLUTION_PLANTED ? 2 : 1],
+        layout->inputs[tool == RESOLUTION_PLANTED ? 1 : 2],
+        0,
+    };
+    char** command = external ? arguments : arguments + 1;
+    const int linked = executable && errors ? test_run(command, "/dev/null", errors) : -1;
+    ResolutionAnswer result = {
+        .winner = "link-error",
+        .status = -1,
+    };
+    if (linked == 0)
+    {
+        result = resolution_observe(foreign_test_read(arena, executable), first, second);
+        char* run[] = {
+            executable,
+            0,
+        };
+        result.status = test_run(run, "/dev/null", "/dev/null");
+        if (result.status < 0)
+        {
+            printf("%s %s executable did not exit normally\n", token, linker);
+        }
+    }
+    else
+    {
+        const String8 diagnostic = linked > 0 ? foreign_test_read(arena, errors) : (String8){ 0 };
+        const char* duplicate = tool == RESOLUTION_BFD ? "multiple definition of `g5_pick'" :
+                                tool == RESOLUTION_LLD ? "duplicate symbol: g5_pick\n" : "multiple definitions: g5_pick\n";
+        if (diagnostic.pointer && strstr(diagnostic.pointer, duplicate))
+        {
+            result.winner = "duplicate";
+        }
+        else
+        {
+            printf("%s %s link failed (%d) %s\n", token, linker, linked, diagnostic.pointer ? diagnostic.pointer : "");
+        }
+    }
+    return result;
+}
+
+enum
+{
+    RESOLUTION_WRONG_WINNER = 1,
+    RESOLUTION_WRONG_RESULT = 2,
+    RESOLUTION_WRONG_LOAD = 4,
+    RESOLUTION_WRONG_OUTCOME = 8,
+};
+
+static uint32_t resolution_differences(ResolutionAnswer actual, ResolutionAnswer expected)
+{
+    uint32_t differences = 0;
+    if (actual.status < 0 || expected.status < 0)
+    {
+        if (strcmp(actual.winner, "duplicate") != 0 || strcmp(expected.winner, "duplicate") != 0)
+        {
+            differences = RESOLUTION_WRONG_OUTCOME;
+        }
+    }
+    else
+    {
+        differences = strcmp(actual.winner, expected.winner) != 0 ? RESOLUTION_WRONG_WINNER : 0;
+        differences |= actual.status != expected.status ? RESOLUTION_WRONG_RESULT : 0;
+        differences |= actual.loaded != expected.loaded ? RESOLUTION_WRONG_LOAD : 0;
+    }
+    return differences;
+}
+
+// Reverse only Buster's two weak objects. The same labels are present and the binding is still WEAK. A
+// comparison of binding or of extraction alone would miss this substitution.
+static const char resolution_plant[] = "resolution-v1:strong:objects:weak_a:weak_b";
+
+static void resolution_print(const char* name, ResolutionAnswer answer)
+{
+    printf(" %s=%s", name, answer.winner);
+    if (answer.status >= 0)
+    {
+        printf("/%d", answer.status);
+    }
+}
+
+static bool resolution_check(const char* directory, const char* token, const ResolutionLayout* layout, const ResolutionProvider* first,
+                             const ResolutionProvider* second, bool plant, bool self_test, Arena* arena)
+{
+    const uint64_t saved = arena->length;
+    const ResolutionAnswer expected = resolution_expected(first, second, layout->loaded);
+    // In a back reference GNU ld has already passed the first archive. Buster follows lld here
+    // (linker/resolve.c). Check both outcomes specifically, even when the providers have the same strength.
+    const bool split = layout->back_reference && layout->loaded == RESOLUTION_FIRST;
+    const ResolutionAnswer gnu = split ? resolution_expected(first, second, RESOLUTION_SECOND) : expected;
+    const ResolutionAnswer bfd = resolution_link(directory, token, RESOLUTION_BFD, layout, first, second, arena);
+    const ResolutionAnswer lld = resolution_link(directory, token, RESOLUTION_LLD, layout, first, second, arena);
+    const ResolutionAnswer buster = resolution_link(directory, token, plant ? RESOLUTION_PLANTED : RESOLUTION_BUSTER, layout, first, second, arena);
+    const uint32_t differences = resolution_differences(buster, lld) | (split ? 0 : resolution_differences(buster, bfd)) |
+                                 resolution_differences(bfd, gnu) | resolution_differences(lld, expected);
+    bool passed = differences == 0;
+    printf("%s", token);
+    resolution_print("ld.bfd", bfd);
+    resolution_print("ld.lld", lld);
+    resolution_print("buster", buster);
+    printf("%s%s\n", split ? " (GNU ld back reference)" : "", passed ? "" : " FAIL");
+    if (!passed)
+    {
+        printf("  expected");
+        resolution_print("ld.bfd", gnu);
+        resolution_print("ld.lld/buster", expected);
+        printf("%s%s%s%s\n", differences & RESOLUTION_WRONG_OUTCOME ? " link/run-outcome" : "", differences & RESOLUTION_WRONG_WINNER ? " wrong-winner" : "",
+               differences & RESOLUTION_WRONG_RESULT ? " wrong-result" : "", differences & RESOLUTION_WRONG_LOAD ? " wrong-extraction" : "");
+        if (differences & RESOLUTION_WRONG_LOAD)
+        {
+            printf("  loaded providers (1=first, 2=second) ld.bfd=%u ld.lld=%u buster=%u, expected %u/%u/%u\n", bfd.loaded, lld.loaded, buster.loaded,
+                   gnu.loaded, expected.loaded, expected.loaded);
+        }
+        printf("  replay: build/compiler test-foreign --resolution-matrix --replay %s%s\n", token, plant ? " --plant-wrong-winner" : "");
+    }
+    if (passed && self_test)
+    {
+        const ResolutionAnswer wrong = resolution_link(directory, token, RESOLUTION_PLANTED, layout, first, second, arena);
+        passed = resolution_differences(wrong, lld) == (RESOLUTION_WRONG_WINNER | RESOLUTION_WRONG_RESULT) &&
+                 strcmp(wrong.winner, second->name) == 0 && wrong.status == second->value;
+        printf("  control %s: %s/%d instead of %s/%d\n", passed ? "caught wrong-winner and wrong-result" : "FAILED", wrong.winner, wrong.status, lld.winner, lld.status);
+        printf("  replay: build/compiler test-foreign --resolution-matrix --replay %s --plant-wrong-winner\n", token);
+    }
+    arena_pop_to(arena, saved);
+    return passed;
+}
+
+static bool resolution_matrix(const char* directory, const char* replay, bool plant, Arena* arena)
+{
+    const char* strong = ".text\n.globl _start\n_start:\ncall g5_pick\nmov %eax,%edi\nmov $60,%eax\nsyscall\n"
+                         ".section .note.GNU-stack,\"\",@progbits\n";
+    const char* weak = ".text\n.weak g5_pick\n.globl _start\n_start:\nmov $g5_pick,%eax\ntest %eax,%eax\njz 1f\ncall *%rax\n"
+                       "1: mov %eax,%edi\nmov $60,%eax\nsyscall\n.section .note.GNU-stack,\"\",@progbits\n";
+    char* callers[] = {
+        resolution_assemble(directory, "strong", strong, arena),
+        resolution_assemble(directory, "weak", weak, arena),
+    };
+    ResolutionProvider providers[] = {
+        { .name = "weak_a", .weak = true, .value = 37 },
+        { .name = "strong_a", .value = 41 },
+        { .name = "weak_b", .weak = true, .value = 67 },
+        { .name = "strong_b", .value = 71 },
+    };
+    bool ready = callers[0] && callers[1];
+    for (uint32_t i = 0; ready && i < BUSTER_ARRAY_LENGTH(providers); i += 1)
+    {
+        ready = resolution_provider(directory, &providers[i], arena);
+    }
+    uint32_t cases = 0;
+    uint32_t failures = 0;
+    uint32_t controls = 0;
+    // One provider from A and one from B, both bindings in both orders. Build each archive once, then give
+    // all three linkers the same ordered inputs. A weak undefined symbol alone never extracts a member.
+    for (uint32_t i = 0; ready && i < BUSTER_ARRAY_LENGTH(providers); i += 1)
+    {
+        for (uint32_t j = 0; ready && j < BUSTER_ARRAY_LENGTH(providers); j += 1)
+        {
+            if (i / 2 == j / 2)
+            {
+                continue;
+            }
+            const ResolutionProvider* first = &providers[i];
+            const ResolutionProvider* second = &providers[j];
+            char* members[] = {
+                first->object,
+                second->object,
+            };
+            char leaf[64];
+            snprintf(leaf, sizeof(leaf), "%s_%s.a", first->name, second->name);
+            char* pair = foreign_test_path(directory, leaf, arena);
+            ready = pair && foreign_test_write_archive(pair, members, 2, false, arena);
+            for (uint32_t c = 0; ready && c < BUSTER_ARRAY_LENGTH(callers); c += 1)
+            {
+                char* caller = callers[c];
+                const uint32_t extracted = c == 0 ? RESOLUTION_FIRST : 0;
+                const ResolutionLayout layouts[] = {
+                    { "objects", { caller, first->object, second->object }, RESOLUTION_BOTH },
+                    { "object-archive", { caller, first->object, second->archive }, RESOLUTION_FIRST },
+                    { "archive-object", { caller, first->archive, second->object }, extracted | RESOLUTION_SECOND },
+                    { "archives", { caller, first->archive, second->archive }, extracted },
+                    { "members", { caller, pair }, extracted },
+                    { "backref", { first->archive, caller, second->archive }, extracted, true },
+                };
+                for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(layouts); k += 1)
+                {
+                    const ResolutionLayout* layout = &layouts[k];
+                    char token[96];
+                    snprintf(token, sizeof(token), "resolution-v1:%s:%s:%s:%s", c == 0 ? "strong" : "weak", layout->name, first->name, second->name);
+                    if (!replay || strcmp(replay, token) == 0)
+                    {
+                        const bool self_test = !replay && strcmp(token, resolution_plant) == 0;
+                        controls += self_test;
+                        cases += 1;
+                        failures += !resolution_check(directory, token, layout, first, second, plant, self_test, arena);
+                    }
+                }
+            }
+        }
+    }
+    if (!ready)
+    {
+        printf("resolution-v1: could not build the inputs\n");
+    }
+    else if (replay && cases == 0)
+    {
+        printf("resolution-v1: unknown replay token '%s'\n", replay);
+    }
+    else if (!replay && (cases != 96 || controls != 1))
+    {
+        printf("resolution-v1: expected 96 cases and one control, got %u and %u\n", cases, controls);
+    }
+    else
+    {
+        printf("resolution-v1: cases=%u failures=%u\n", cases, failures);
+    }
+    return ready && (replay ? cases == 1 : cases == 96 && controls == 1) && failures == 0;
+}
+
 int run_foreign_tests(int argc, char** argv)
 {
     uint64_t seed = 1;
     uint32_t functions = 2000;
     bool cross_check = false;
     bool keep = false;
+    bool matrix = false;
+    bool plant = false;
+    bool program_options = false;
+    const char* replay = 0;
     const char* base = oracle_temporary_directory();
     bool valid = true;
     for (int i = 0; valid && i < argc; i += 1)
@@ -3729,11 +4139,13 @@ int run_foreign_tests(int argc, char** argv)
         const bool has_value = i + 1 < argc;
         if (strcmp(argv[i], "--seed") == 0 && has_value)
         {
+            program_options = true;
             seed = strtoull(argv[i + 1], 0, 0);
             i += 1;
         }
         else if (strcmp(argv[i], "--functions") == 0 && has_value)
         {
+            program_options = true;
             functions = (uint32_t)strtoul(argv[i + 1], 0, 0);
             i += 1;
         }
@@ -3750,24 +4162,48 @@ int run_foreign_tests(int argc, char** argv)
         {
             keep = true;
         }
+        else if (strcmp(argv[i], "--resolution-matrix") == 0 && !matrix)
+        {
+            matrix = true;
+        }
+        else if (strcmp(argv[i], "--replay") == 0 && has_value && !replay)
+        {
+            replay = argv[++i];
+        }
+        else if (strcmp(argv[i], "--plant-wrong-winner") == 0 && !plant)
+        {
+            plant = true;
+        }
         else
         {
             valid = false;
         }
+    }
+    valid = valid && (matrix ? !program_options : !replay && !plant);
+    if (plant)
+    {
+        valid = valid && (!replay || strcmp(replay, resolution_plant) == 0);
+        replay = resolution_plant;
     }
     char directory[BUSTER_FOREIGN_TEST_PATH_BYTES];
     snprintf(directory, sizeof(directory), "%s/buster-foreign-XXXXXX", base);
     Arena arena = arena_reserve(BUSTER_FOREIGN_TEST_ARENA_BYTES);
     struct sigaction watchdog = { .sa_handler = foreign_test_report_hang };
     bool passed = valid;
+    const bool created = valid && arena.base && mkdtemp(directory);
     if (!valid)
     {
-        printf("usage: test-foreign [--seed N] [--functions N] [--directory PATH] [--cross-check] [--keep]\n");
+        printf("usage: test-foreign [--seed N] [--functions N] [--directory PATH] [--cross-check] [--keep]\n"
+               "       test-foreign --resolution-matrix [--replay TOKEN] [--plant-wrong-winner] [--directory PATH] [--keep]\n");
     }
-    else if (arena.base == 0 || mkdtemp(directory) == 0)
+    else if (!created)
     {
         printf("test-foreign: no room for the test's arena or directory\n");
         passed = false;
+    }
+    else if (matrix)
+    {
+        passed = resolution_matrix(directory, replay, plant, &arena);
     }
     else if (sigaction(SIGALRM, &watchdog, 0) != 0)
     {
@@ -3813,6 +4249,9 @@ int run_foreign_tests(int argc, char** argv)
         passed = foreign_driver_pipeline_test(directory, &arena) && passed;
         passed = foreign_place_test(directory, &arena, cross_check) && passed;
         passed = foreign_debug_test(directory, &arena, cross_check, &system) && passed;
+    }
+    if (created)
+    {
         if (!keep)
         {
             char* remove[] = {
