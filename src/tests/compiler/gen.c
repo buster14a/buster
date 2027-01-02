@@ -84,6 +84,7 @@
 #define BUSTER_GEN_PATH 128u
 #define BUSTER_GEN_SECONDS 60u
 #define BUSTER_GEN_IMAGE "-Wl,-Ttext-segment=0x5a000000" // no constant that a program can hold has these bytes, so none looks like an address; lld has no such option
+#define BUSTER_GEN_IMAGE_MOVED "-Wl,-Ttext-segment=0x5a111000" // the same image, where the second and third byte of every address differ
 #define BUSTER_GEN_COUNT(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
 
 typedef enum GenMode GenMode;
@@ -2715,8 +2716,8 @@ static bool gen_test_object(GenUnit* u)
     return ok;
 }
 
-// Links NAME.o with the program around it and runs it, the stack filled with FILL.
-static bool gen_answers(const GenUnit* u, const char* name, const char* fill, GenAnswers* a)
+// Links NAME.o with the program around it at IMAGE's address and runs it, the stack filled with FILL.
+static bool gen_answers_at(const GenUnit* u, const char* name, const char* image, const char* fill, GenAnswers* a)
 {
     char object[PATH_MAX], around[PATH_MAX], exe[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
     snprintf(object, sizeof(object), "%s/%s.o", u->dir, name);
@@ -2724,7 +2725,7 @@ static bool gen_answers(const GenUnit* u, const char* name, const char* fill, Ge
     snprintf(exe, sizeof(exe), "%s/%s.x", u->dir, name);
     snprintf(out, sizeof(out), "%s/%s.bytes", u->dir, name);
     snprintf(log, sizeof(log), "%s/%s.link.log", u->dir, name);
-    char* const link[] = { (char*)u->cfg->clang, "-no-pie", "-fuse-ld=bfd", BUSTER_GEN_IMAGE, around, object, "-o", exe, NULL };
+    char* const link[] = { (char*)u->cfg->clang, "-no-pie", "-fuse-ld=bfd", (char*)image, around, object, "-o", exe, NULL };
     char* const run[] = { exe, (char*)fill, NULL };
     a->data = NULL;
     for (uint32_t i = 0u; i < u->count; i += 1u)
@@ -2753,6 +2754,11 @@ static bool gen_answers(const GenUnit* u, const char* name, const char* fill, Ge
         }
     }
     return ok;
+}
+
+static bool gen_answers(const GenUnit* u, const char* name, const char* fill, GenAnswers* a)
+{
+    return gen_answers_at(u, name, BUSTER_GEN_IMAGE, fill, a);
 }
 
 static void gen_hex(char* out, size_t cap, const char* data, uint32_t size, uint32_t from)
@@ -2816,6 +2822,43 @@ static void gen_compare(const GenUnit* u, uint32_t i, const GenAnswers* clang, c
             snprintf(v->reason, sizeof(v->reason), "bytes from %u: %s, clang's %s", from, wrong, right);
         }
     }
+}
+
+// Judges the initializers that are wrong again, without the bytes that are part of an address. A program clears the six bytes behind each `long double` of an
+// automatic object, in the members of a union that don't hold its value, too (gen_clear_padding). Of a pointer there only the low bytes are left, which
+// gen_main doesn't know for one. They follow the image's layout, and clang's and gcc's can agree. In clang's own program at another address they
+// differ. The lowest byte doesn't, so the byte in front of one that differs isn't compared either.
+static bool gen_compare_moved(const GenUnit* u, const GenAnswers* clang, GenAnswers* gcc, const GenAnswers* test)
+{
+    bool any = false;
+    for (uint32_t i = 0; u->mode == GEN_INIT && i < u->count; i += 1)
+    {
+        any = any || (u->in_test[i] && u->verdicts[i].result == GEN_WRONG);
+    }
+    GenAnswers* const moved = any ? calloc(1, sizeof(GenAnswers)) : NULL;
+    const bool ok = !any || (moved != NULL && gen_answers_at(u, "clang", BUSTER_GEN_IMAGE_MOVED, "165", moved) && moved->status == 0);
+    for (uint32_t i = 0; ok && any && i < u->count; i += 1)
+    {
+        const int32_t size = clang->size[i];
+        if (u->in_test[i] && u->verdicts[i].result == GEN_WRONG && size > 0 && moved->size[i] == size && gcc->size[i] == size)
+        {
+            const char* const c = clang->data + clang->offset[i];
+            const char* const m = moved->data + moved->offset[i];
+            char* const g = gcc->data + gcc->offset[i];
+            for (int32_t b = 0; b < size; b += 1)
+            {
+                const bool address = c[b] != m[b] || (b + 1 < size && c[b + 1] != m[b + 1]);
+                g[b] = address ? (char)~c[b] : g[b];
+            }
+            gen_compare(u, i, clang, gcc, test);
+        }
+    }
+    if (moved != NULL)
+    {
+        free(moved->data);
+    }
+    free(moved);
+    return ok;
 }
 
 // The generator's own values in the place of a reference compiler's answers.
@@ -3685,6 +3728,7 @@ static bool gen_judge_ex(const GenCfg* cfg, GenMode mode, const char* dir, bool 
                 last = i;
             }
         }
+        ok = ok && gen_compare_moved(u, &answers[0], &answers[1], &answers[2]);
         bool answered = last < count;
         for (uint32_t i = 0u; ok && i < count; i += 1u)
         {
@@ -4350,6 +4394,9 @@ static const GenFault gen_faults[] = {
     { "limit-obo-wrap", GEN_LIMIT_V1, NULL, NULL, GEN_WRONG, 2, 3, false, false, false, 41 },
     { "wide and", GEN_WIDE, " & ", " | ", GEN_WRONG, 24u, 200u, false, false, false, 1 },
     { "trap", GEN_EXPR, " ^ ", " ^ *(volatile int *)0 ^ ", GEN_CRASH, 20u, 40u, false, false, false, 1 },
+    // Right, with everything at other addresses than in clang's program. gen_check_moved has more of it.
+    { "moved", GEN_INIT, "unsigned long f0(", "__attribute__((used)) static const char moved[20000] = { 1 }; unsigned long f0(", GEN_RIGHT, 0u, 30u, false, false, false, 1 },
+    { "array", GEN_INIT, " = ga, ", " = ga + 1, ", GEN_WRONG, 0u, 2000u, false, false, false, 1 },
     { "batch", GEN_INIT, "'a'", "'b'", GEN_BESIDE, 0u, 30u, true, true, false, 1 },
     { "exit", GEN_EXPR, "unsigned long f0(", "void _exit(int); __attribute__((destructor)) static void ends(void) { _exit(3); } unsigned long f0(", GEN_CRASH, 0u, 4u, false, false, false, 1 },
     // Its only case is wrong, and the program ends with 3.
@@ -5499,6 +5546,38 @@ static bool gen_check_batch_groups(GenCfg cfg)
     return ok;
 }
 
+// An automatic union { short; long double; int *[2] } with { ga, &gi }, of whose second pointer the program clears six bytes (#7288). With clang for both references,
+// its two bytes agree in them, and differ in the faulty compiler's program. That is no failure, and a wrong first pointer is one.
+static bool gen_check_moved(GenCfg cfg)
+{
+    static const struct
+    {
+        const char* fault;
+        const char* token;
+        GenResult result;
+    } rows[] = {
+        { "moved", "init:11692513710b321c531143a", GEN_RIGHT },
+        { "array", "init:11692513710b321c531143a", GEN_WRONG },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; i < BUSTER_GEN_COUNT(rows); i += 1)
+    {
+        GenMode mode;
+        GenTape tape;
+        GenVerdict verdict;
+        cfg.wf_cc = cfg.self;
+        cfg.wf_args[0] = "fault";
+        cfg.wf_args[1] = rows[i].fault;
+        cfg.wf_args[2] = cfg.clang;
+        cfg.wf_arg_count = 3;
+        const bool judged = gen_parse_token(rows[i].token, &mode, &tape) && gen_judge(&cfg, mode, cfg.dir, true, &tape, 1, &verdict);
+        const bool right = judged && verdict.result == rows[i].result;
+        printf("  half a pointer, %s: %s\n", rows[i].fault, right ? "PASS" : "FAIL");
+        ok = ok && right;
+    }
+    return ok;
+}
+
 static bool gen_self_test(const GenCfg* cfg)
 {
     bool ok = gen_check_tokens();
@@ -5508,6 +5587,7 @@ static bool gen_self_test(const GenCfg* cfg)
     }
     ok = gen_check_batch_groups(*cfg) && ok;
     ok = gen_check_dropped(*cfg) && ok;
+    ok = gen_check_moved(*cfg) && ok;
     ok = gen_check_search(*cfg) && ok;
     printf("wf_gen self-test: %s\n", ok ? "PASS" : "FAIL");
     return ok;
