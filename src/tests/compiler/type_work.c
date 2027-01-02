@@ -354,6 +354,8 @@ static bool wf_type_work_scopes(char* text, WfTypeWorkCompile compile)
     } cases[] = {
         { "a typedef", "typedef int T", ", T", NULL },
         { "an object", "extern int a", ", a", NULL },
+        { "a parenthesized object", "extern int (a)", ", (a)", NULL },
+        { "a parenthesized function pointer", "extern int (*a)(void)", ", (*a)(void)", NULL },
         { "a function", "int a(int (*)(void))", ", a(int (*)(void))", NULL },
         { "names of an outer block", "int x%u", ", x%u", "; { " },
         { "arrays of an outer block", "int x%u[(2)]", ", x%u[(2)]", "; { " },

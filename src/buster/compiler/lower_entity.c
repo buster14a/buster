@@ -1219,6 +1219,11 @@ static uint32_t wf_scope_statement_cold(const WfTile* tile, uint32_t u, uint32_t
             const uint8_t front = u != 0u ? kinds[u - 1u] : (uint8_t)WF_TOK_EOF;
             done = kind == WF_TOK_RBRACE && behind != WF_TOK_COMMA && (front == WF_TOK_SEMI || front == WF_TOK_LBRACE || front == WF_TOK_RBRACE || front == WF_TOK_COLON ||
                                              wf_tok_controls(front) || (head != 0u && wf_tok_controls(kinds[head - 1u])));
+            if (!done && u == stop && (kind != WF_TOK_RPAREN || u == 0u || !wf_tok_controls(kinds[u - 1u])))
+            {
+                *met = true;
+                done = true;
+            }
         }
         else if (kind == WF_TOK_LBRACE)
         {
@@ -1519,7 +1524,7 @@ static void wf_declare_local_again_cold(WfEngine* eng, uint32_t id, WfBind bind,
     // One declarator can bind its name again, as a static array gets its size from its initializer, and an enum in a constant can be read more
     // than once.
     const bool read_again = before_at == at + 1u;
-    if (before_at != 0u && !read_again &&
+    if (!eng->failed && wf_checks_on(eng) && before_at != 0u && !read_again &&
         wf_scope_of_name_cold(eng, &eng->jumps.scope_notes[1], (before_at - 1u) & ~BUSTER_WF_UNDO_AT_ENUMERATOR) ==
             wf_scope_of_name_cold(eng, &eng->jumps.scope_notes[0], at & ~BUSTER_WF_UNDO_AT_ENUMERATOR))
     {
