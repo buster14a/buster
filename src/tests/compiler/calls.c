@@ -2524,6 +2524,8 @@ static void calls_print_case(CallsConfig config, const CallsTape* tape)
 // Prints what isn't as listed, one of each shrunk case with the cases that came to it, and the totals. True when nothing is unexpected.
 static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t count, const CallsList* list)
 {
+    // Both modes have a base case 19, for example. Only a token is independent of the mode.
+    const char* const mode = cfg->abi_v1 ? "/abi-v1" : "";
     uint32_t right = 0u;
     uint32_t listed = 0u;
     uint32_t splits = 0u;
@@ -2577,7 +2579,7 @@ static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t c
             {
                 char token[BUSTER_CALLS_TAPE + 16u];
                 calls_token(cfg->config, &cases[i].tape, token);
-                printf("%s\t%u\t%s\t%s\n", calls_config_names[cfg->config], number, result, token);
+                printf("%s%s\t%u\t%s\t%s\n", calls_config_names[cfg->config], mode, number, result, token);
                 if (first == i)
                 {
                     calls_print_case(cfg->config, &cases[i].tape);
@@ -2606,7 +2608,7 @@ static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t c
             fprintf(stderr, "%s has %u refusals for \"%s\", and %u are listed: update %s\n", calls_config_names[cfg->config], r->met[i], r->reason[i], r->expected[i], cfg->known);
         }
     }
-    printf("wf_calls %s: %u signatures, %u pairings run, %u wrong; the cases that ran, as caller and callee:", calls_config_names[cfg->config], count, pairings, wrong);
+    printf("wf_calls %s%s: %u signatures, %u pairings run, %u wrong; the cases that ran, as caller and callee:", calls_config_names[cfg->config], mode, count, pairings, wrong);
     for (uint32_t side = 0u; side < BUSTER_CALLS_SIDES; side += 1u)
     {
         if (calls_has_side(cfg, side))
@@ -2615,10 +2617,10 @@ static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t c
             enough = enough && by_caller[side] >= (count + 1u) / 2u && by_callee[side] >= (count + 1u) / 2u;
         }
     }
-    printf("\nwf_calls %s: %u right, %u as listed, %u unexpected; clang and gcc differ on %u; %u refusals listed\n", calls_config_names[cfg->config], right, listed, unexpected, splits, refusals);
+    printf("\nwf_calls %s%s: %u right, %u as listed, %u unexpected; clang and gcc differ on %u; %u refusals listed\n", calls_config_names[cfg->config], mode, right, listed, unexpected, splits, refusals);
     if (!enough)
     {
-        fprintf(stderr, "wf_calls %s: FAIL: a compiler took part in fewer than half of the cases\n", calls_config_names[cfg->config]);
+        fprintf(stderr, "wf_calls %s%s: FAIL: a compiler took part in fewer than half of the cases\n", calls_config_names[cfg->config], mode);
     }
     return unexpected == 0u && enough;
 }

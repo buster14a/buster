@@ -92,35 +92,40 @@ build/wf_gen replay abi-v1:41 --modes "$modes" --profile vector/base/plain --lev
 build/wf_calls replay base:01000061021 --modes "$modes" --profile vector/base/plain
 ```
 
-`wf_gen` puts type, form and place first on its tape and uses the wide value generator, predictor,
-judge and shrinker. Both references must agree with the prediction for every case. `wf_calls` starts
-an ordinary signature tape with one argument or one result. It checks all 16 caller–callee pairings
-per signature, 896 in one cycle. The resulting tokens replay on G1 too.
+`wf_gen` puts type, form and place first on its new `abi-v1:` tape and uses the wide value generator,
+predictor, judge and shrinker. Both references must agree with the prediction for every case.
+`wf_calls` starts an ordinary signature tape with one argument or one result. The base configuration
+checks all 16 caller–callee pairings per signature, 896 in one cycle. Its `base:` tokens replay
+on G1 too.
 
 `wf_sema --unit abi-v1 N` isolates the same source and destination type in the existing `convert` cell.
-The other side is still built by clang from `convert.c`. For example, compare the four answers for case 19.
+The other side is still built by clang from `convert.c`. Compare the four answers for each case.
 
 ```sh
-clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/sema.c -o build/wf_sema
-sema=src/samples/compiler/sema
-build/wf_sema --unit abi-v1 19 > build/abi.c
-clang -std=gnu17 -w -c "$sema/convert.c" -o build/convert.o
-for driver in clang gcc build/vector/buster-cc build/vector/buster-opt
-do
-    level=-O0
-    if test "$driver" = build/vector/buster-opt; then level=-O2; fi
-    "$driver" "$level" -std=gnu17 -w -I"$sema" -c build/abi.c -o build/abi.o
-    clang -no-pie build/abi.o build/convert.o -latomic -o build/abi
-    build/abi > "build/abi.${driver##*/}"
-    cmp build/abi.clang "build/abi.${driver##*/}"
-done
+(
+    set -e
+    clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/sema.c -o build/wf_sema
+    sema=src/samples/compiler/sema
+    clang -std=gnu17 -w -c "$sema/convert.c" -o build/convert.o
+    for n in $(seq 1 56); do
+        build/wf_sema --unit abi-v1 "$n" > build/abi.c
+        for driver in clang gcc build/vector/buster-cc build/vector/buster-opt; do
+            level=-O0
+            if test "$driver" = build/vector/buster-opt; then level=-O2; fi
+            "$driver" "$level" -std=gnu17 -w -I"$sema" -c build/abi.c -o build/abi.o
+            clang -no-pie build/abi.o build/convert.o -latomic -o build/abi
+            build/abi > "build/abi.${driver##*/}"
+            cmp build/abi.clang "build/abi.${driver##*/}"
+        done
+    done
+)
 ```
 
 The original modes keep their choice order. The generator self-tests fingerprint the tokens and
 generated lines of all 12,000 programs and 2,700 signatures from G1 (`886c9a140`), including the
 calls' observers. The semantic matrices retain their digest and frozen answers. The shared header
 participates in `version_hash`. The hourly search and queue still select the original modes. This
-slice checks the wiring and the values. A comparison of defect detection needs a later
+slice checks which programs are drawn and the values they produce. A comparison of defect detection needs a later
 [cohort](../coverage-model.md#comparing-two-versions).
 
 ## Fixtures and planted-fault proof

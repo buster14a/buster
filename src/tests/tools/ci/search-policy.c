@@ -1044,6 +1044,10 @@ static bool test_plan_version_hash(const char* binary, const char* modes, const 
         }
         spec.version_root = vroot_dir;
         spec.tsv_path = tsv_src;
+        PolicyPlan copied_plan = { 0 };
+        const bool same = copied_vroot && run_plan(&spec, &status) && status == 0 && load_plan(tsv_src, &copied_plan) &&
+                          strcmp(copied_plan.version_hash, base_plan.version_hash) == 0 && strcmp(copied_plan.modes_hash, base_plan.modes_hash) == 0;
+        ok = expect(same, "copying the version inputs preserves both hashes") && ok;
         // Change just one input at a time. An edit to the table alone can change a generated program.
         for (uint32_t i = 0; i < sizeof(vfiles) / sizeof(vfiles[0]); i += 1)
         {
@@ -1054,7 +1058,8 @@ static bool test_plan_version_hash(const char* binary, const char* modes, const 
             PolicyPlan src_plan = { 0 };
             const bool changed = ready && run_plan(&spec, &status) && status == 0 && load_plan(tsv_src, &src_plan) &&
                                  strcmp(src_plan.version_hash, base_plan.version_hash) != 0 && strcmp(src_plan.modes_hash, base_plan.modes_hash) == 0;
-            ok = expect(changed && copy_file(original, copy), vfiles[i]) && ok;
+            const bool restored_source = ready && copy_file(original, copy);
+            ok = expect(changed && restored_source, vfiles[i]) && ok;
         }
     }
     return ok;
