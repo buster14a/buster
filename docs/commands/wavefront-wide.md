@@ -369,10 +369,17 @@ All six failures share one ABI classification defect in `wf_opt_wide_class_cold`
 | `unnamed-bits` (`src/samples/compiler/calls/known.tsv`) | Unnamed bit-field eightbyte class (`NO_CLASS` in Clang/psABI vs `INTEGER` in GCC) | Does **not** apply to `S0_11` (named `m9` makes eightbyte 0 `INTEGER` in both) or 24-byte `Bitfield24` (`sizeof == 24 > 16` -> `MEMORY` in both Clang and GCC) |
 | `buster-cc` and `#6352` `-O2` fallback | `buster-cc` ignores `-march` (all >16B in `MEMORY`); Replay B's unshrunk 19-arg function fell back to `-O0` | Orthogonal: reduced `wide_overaligned_union.c` compiles at `-O2` with zero `--opt-report` fallbacks |
 
-- **Regression tests:** `wf_opt_wide_abi` (`src/tests/compiler/gates_opt.c`) runs both the four active-member probe rows in `src/samples/compiler/opt/exec/wide_abi.c` /
-  `abi_main.c` and all `x86-64-v3`/`x86-64-v4` compiler pairings of `src/samples/compiler/opt/exec/wide_overaligned_union.c` / `wide_overaligned_union_main.c` (zero `-O2`
-  fallbacks; all controls and compatible pairings pass; current Buster cross-pairings and probe rows are pinned to exact expected failures so a fix to
-  `wf_opt_wide_class_cold` flips them directly to `PASS`). To run a single pairing manually:
+- **Regression tests:** `wf_opt_wide_abi` (`src/tests/compiler/gates_opt.c`) runs:
+  - the four active-member probe rows in `src/samples/compiler/opt/exec/wide_abi.c` / `abi_main.c`;
+  - the defined-C matrix in `src/samples/compiler/opt/exec/wide_overaligned_union.c` / `wide_overaligned_union_main.c` (`12` `v3` / `14` `v4` defect cases and `7` `v3` /
+    `9` `v4` controls, every struct containing at least one named member, zero `-O2` fallbacks). The runner retries interrupted `waitpid`, reports `PASS`, `MISMATCH`,
+    `SIGNAL`, or `ERROR`, and returns exit `2` for harness errors; the gate checks every expected `(case, direction)` exactly once, distinguishes observed `MISMATCH` from
+    allowed `SIGSEGV` (`sret` / misaligned stack when Buster calls Clang or GCC), and verifies negative controls (failed launch, `SIGABRT`, disallowed `SIGSEGV`, and
+    missing/duplicated observations with unchanged totals);
+  - the separate GNU-extension `first_field == 0` diagnostic in `src/samples/compiler/opt/exec/wide_overaligned_union_ext.c` (`struct { int : 1; } __attribute__((aligned(32)))`,
+    kept out of the defined-C matrix because C17 §6.7.2.1p8 leaves structs without named members undefined).
+
+To run a single defined-C pairing manually:
 
 ```sh
 clang -std=c17 -O2 -DWIDE=32 -c src/samples/compiler/opt/exec/wide_overaligned_union_main.c -o build/ou_main.o
@@ -380,6 +387,6 @@ clang -std=gnu17 -O0 -march=x86-64-v3 -DWIDE=32 -DSIDE=a -DOTHER=b -c src/sample
 build/buster-opt -O2 --opt-report --opt-verify -std=gnu17 -march=x86-64-v3 -DWIDE=32 -DSIDE=b -DOTHER=a -c src/samples/compiler/opt/exec/wide_overaligned_union.c -o build/ou_opt2_b.o
 clang build/ou_clang_a.o build/ou_opt2_b.o build/ou_main.o -o build/ou_clang_opt2
 build/ou_clang_opt2 --controls   # exits 0 (14/14 PASS)
-build/ou_clang_opt2 --defects    # exits 1 (0/26 PASS until wf_opt_wide_class_cold is fixed)
+build/ou_clang_opt2 --defects    # exits 1 (24/24 MISMATCH or allowed SIGSEGV until wf_opt_wide_class_cold is fixed)
 ```
 

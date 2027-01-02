@@ -3678,13 +3678,305 @@ static bool wf_opt_wide_abi_probes(const WfGateCfg* cfg, uint32_t set, bool is_v
     return ok;
 }
 
+typedef struct WfWideOuSpec WfWideOuSpec;
+struct WfWideOuSpec
+{
+    const char* name;
+    bool ret_sret_sig11;
+};
+
+// Strictly verifies a wide_overaligned_union / wide_overaligned_union_ext log:
+// - Rejects any ERROR line, truncated line, malformed line, unknown case/direction, or duplicate (case, dir).
+// - Requires every expected (case, dir) to appear exactly once.
+// - On controls and compatible pairings (!IS_CROSS), requires PASS for every observation.
+// - On cross pairings (IS_CROSS), distinguishes observed MISMATCH from allowed SIGSEGV:
+//     * Clang/GCC caller -> Buster callee: MISMATCH only (no signal allowed).
+//     * Buster caller -> Clang/GCC callee on *_ret* cases (ret_sret_sig11): SIGNAL sig=11 (SIGSEGV) only.
+//     * Buster caller -> Clang/GCC callee on arg cases: MISMATCH or SIGNAL sig=11 (SIGSEGV) only; any other signal fails.
+static bool wf_opt_wide_ou_check_log(const char* path, const WfWideOuSpec* cases, uint32_t case_count, bool is_cross,
+                                     bool a_is_buster, bool b_is_buster)
+{
+    uint32_t seen[16][2] = { { 0 } };
+    char line[256];
+    bool ok = case_count > 0 && case_count <= 16;
+    FILE* const fp = ok ? fopen(path, "r") : NULL;
+    ok = ok && fp != NULL;
+    while (ok && fgets(line, sizeof(line), fp) != NULL)
+    {
+        char kind[32];
+        char name[64];
+        char dir[16];
+        char extra[64];
+        char junk[8];
+        int sig = 0;
+        char trail = '\0';
+        const bool has_nl = strchr(line, '\n') != NULL;
+        const int fields = sscanf(line, "%31s %63s %15s %63s %7s", kind, name, dir, extra, junk);
+        const bool is_pass = fields == 3 && strcmp(kind, "PASS") == 0;
+        const bool is_mismatch = fields == 3 && strcmp(kind, "MISMATCH") == 0;
+        const bool is_signal = fields == 4 && strcmp(kind, "SIGNAL") == 0 && sscanf(extra, "sig=%d%c", &sig, &trail) == 1;
+        const int dir_idx = strcmp(dir, "a->b") == 0 ? 0 : (strcmp(dir, "b->a") == 0 ? 1 : -1);
+        uint32_t idx = case_count;
+        for (uint32_t c = 0; c < case_count && idx == case_count; c += 1)
+        {
+            if (strcmp(name, cases[c].name) == 0)
+            {
+                idx = c;
+            }
+        }
+        ok = has_nl && (is_pass || is_mismatch || is_signal) && dir_idx >= 0 && idx < case_count;
+        if (ok)
+        {
+            seen[idx][dir_idx] += 1;
+            ok = seen[idx][dir_idx] == 1;
+        }
+        if (ok)
+        {
+            if (!is_cross)
+            {
+                ok = is_pass;
+            }
+            else
+            {
+                const bool caller_is_buster = dir_idx == 0 ? a_is_buster : b_is_buster;
+                if (!caller_is_buster)
+                {
+                    ok = is_mismatch;
+                }
+                else if (cases[idx].ret_sret_sig11)
+                {
+                    ok = is_signal && sig == SIGSEGV;
+                }
+                else
+                {
+                    ok = is_mismatch || (is_signal && sig == SIGSEGV);
+                }
+            }
+        }
+    }
+    if (fp != NULL)
+    {
+        ok = ok && ferror(fp) == 0;
+        fclose(fp);
+    }
+    for (uint32_t c = 0; c < case_count && ok; c += 1)
+    {
+        ok = seen[c][0] == 1 && seen[c][1] == 1;
+    }
+    return ok;
+}
+
+// Negative controls on a real cross-pair binary (clang side a x buster-opt -O2 side b) proving that the runner and
+// wf_opt_wide_ou_check_log reject: (1) a failed child launch (distinct exit 2 + ERROR line, unchanged totals),
+// (2) an unexpected signal (SIGABRT with rc=1 and unchanged totals), (3) a disallowed SIGSEGV on a Clang->Buster
+// MISMATCH-only direction (rc=1, unchanged totals), and (4) missing/duplicated observations with unchanged totals
+// on both --defects and --controls.
+static bool wf_opt_wide_ou_negative_controls(const WfGateCfg* cfg, uint32_t set, const char* exe, const WfWideOuSpec* ctl_cases,
+                                             uint32_t ctl_count, const WfWideOuSpec* def_cases, uint32_t def_count, uint32_t* neg_runs)
+{
+    static const struct
+    {
+        const char* tag;
+        const char* mode;
+        const char* flag;
+        int want_rc;
+        bool is_defects;
+        const char* want_sub;
+    } neg[5] = {
+        { "fork_fail", "--defects", "--inject-fork-fail", 2, true, "ERROR a_m4_min a->b fork" },
+        { "sigabrt", "--defects", "--inject-sigabrt", 1, true, "SIGNAL a_m4_min a->b sig=6" },
+        { "sigsegv_disallowed", "--defects", "--inject-sigsegv", 1, true, "SIGNAL a_m4_min a->b sig=11" },
+        { "dup_defects", "--defects", "--inject-dup", 1, true, "MISMATCH a_m4_min a->b" },
+        { "dup_controls", "--controls", "--inject-dup", 0, false, "PASS spill_a a->b" },
+    };
+    bool ok = true;
+    for (uint32_t i = 0; i < 5 && ok; i += 1)
+    {
+        char log[PATH_MAX];
+        snprintf(log, sizeof(log), "%s/opt_wide_ou_s%u_neg_%s.log", cfg->tmp_dir, set, neg[i].tag);
+        char* av[] = { (char*)exe, (char*)neg[i].mode, (char*)neg[i].flag, NULL };
+        const int rc = wf_run_proc(av, cfg->tmp_dir, "/dev/null", log, log, NULL, 0, 30);
+        const WfWideOuSpec* const specs = neg[i].is_defects ? def_cases : ctl_cases;
+        const uint32_t count = neg[i].is_defects ? def_count : ctl_count;
+        uint32_t lines = 0;
+        char buf[256];
+        FILE* const fp = fopen(log, "r");
+        while (fp != NULL && fgets(buf, sizeof(buf), fp) != NULL)
+        {
+            lines += 1;
+        }
+        if (fp != NULL)
+        {
+            fclose(fp);
+        }
+        const bool accepted = wf_opt_wide_ou_check_log(log, specs, count, neg[i].is_defects, false, true);
+        ok = rc == neg[i].want_rc && lines == count * 2 && wf_file_has(log, neg[i].want_sub) && !accepted;
+        *neg_runs += 1;
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: opt/exec/wide_overaligned_union.c negative control %s (rc=%d want %d, lines=%u/%u, accepted=%d):\n",
+                    neg[i].tag, rc, neg[i].want_rc, lines, count * 2, accepted ? 1 : 0);
+            wf_print_file_tail(log, 2048);
+        }
+    }
+    return ok;
+}
+
+// Separate GNU-extension diagnostic (src/samples/compiler/opt/exec/wide_overaligned_union_ext.c): a struct with only
+// an unnamed bit-field (no named members, undefined under C17 6.7.2.1p8) kept out of the defined-C matrix while still
+// guarding the si.first_field == 0u branch in wf_opt_wide_class_cold across x86-64-v3 compiler pairings.
+static bool wf_opt_wide_ou_ext_diagnostic(const WfGateCfg* cfg, bool has_gcc, uint32_t* ext_pairs)
+{
+    static const WfWideOuSpec ext_case[1] = {
+        { "padonly32_m4", false },
+    };
+    const struct
+    {
+        const char* name;
+        const char* bin;
+        const char* level;
+    } cc[4] = {
+        { "clang", cfg->clang_bin, "-O0" },
+        { "gcc", "gcc", "-O0" },
+        { "buster-opt -O0", cfg->wf_opt_cc_bin, "-O0" },
+        { "buster-opt -O2", cfg->wf_opt_cc_bin, "-O2" },
+    };
+    const bool use[4] = { true, has_gcc, true, true };
+    char src[PATH_MAX];
+    char log[PATH_MAX];
+    char main_o[PATH_MAX];
+    char obj[4][2][PATH_MAX];
+    snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/wide_overaligned_union_ext.c", cfg->repo);
+    snprintf(log, sizeof(log), "%s/opt_wide_ou_ext.log", cfg->tmp_dir);
+    snprintf(main_o, sizeof(main_o), "%s/opt_wide_ou_ext_main.o", cfg->tmp_dir);
+    char* cc_main[] = {
+        (char*)cfg->clang_bin,
+        "-std=gnu17",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-DEXT_MAIN",
+        "-c",
+        src,
+        "-o",
+        main_o,
+        NULL,
+    };
+    bool ok = wf_run_proc(cc_main, cfg->tmp_dir, NULL, log, log, NULL, 0, 60) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: opt/exec/wide_overaligned_union_ext.c (-DEXT_MAIN) doesn't compile:\n");
+        wf_print_file_tail(log, 2048);
+    }
+    for (uint32_t i = 0; i < 8 && ok; i += 1)
+    {
+        const uint32_t c = i / 2;
+        const bool b = (i & 1) != 0;
+        if (!use[c])
+        {
+            continue;
+        }
+        char rep_log[PATH_MAX];
+        snprintf(obj[c][b], sizeof(obj[c][b]), "%s/opt_wide_ou_ext_%u%s.o", cfg->tmp_dir, c, b ? "b" : "a");
+        snprintf(rep_log, sizeof(rep_log), "%s/opt_wide_ou_ext_%u%s.rep", cfg->tmp_dir, c, b ? "b" : "a");
+        char* av[] = {
+            (char*)cc[c].bin,
+            (char*)cc[c].level,
+            "-std=gnu17",
+            "-march=x86-64-v3",
+            b ? "-DSIDE=b" : "-DSIDE=a",
+            b ? "-DOTHER=a" : "-DOTHER=b",
+            "-c",
+            src,
+            "-o",
+            obj[c][b],
+            c == 3 ? "--opt-report" : NULL,
+            c == 3 ? "--opt-verify" : NULL,
+            NULL,
+        };
+        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, rep_log, rep_log, NULL, 0, 60);
+        const uint32_t fallbacks = c == 3 ? wf_opt_reported(rep_log) : 0;
+        ok = rc == 0 && fallbacks == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: opt/exec/wide_overaligned_union_ext.c: %s side %s (rc=%d, fallbacks=%u):\n",
+                    cc[c].name, b ? "b" : "a", rc, fallbacks);
+            wf_print_file_tail(rep_log, 2048);
+        }
+    }
+    for (uint32_t i = 0; i < 16 && ok; i += 1)
+    {
+        const uint32_t x = i / 4;
+        const uint32_t y = i % 4;
+        if (!use[x] || !use[y])
+        {
+            continue;
+        }
+        char exe[PATH_MAX];
+        char run_log[PATH_MAX];
+        snprintf(exe, sizeof(exe), "%s/opt_wide_ou_ext_%u_%u", cfg->tmp_dir, x, y);
+        snprintf(run_log, sizeof(run_log), "%s/opt_wide_ou_ext_%u_%u.out", cfg->tmp_dir, x, y);
+        char* ld[] = { obj[x][0], obj[y][1], main_o, "-o", exe, NULL };
+        ok = wf_link(cfg, ld, false, cfg->tmp_dir, log, 60);
+        if (ok)
+        {
+            char* av_run[] = { exe, NULL };
+            const int rc = wf_run_proc(av_run, cfg->tmp_dir, "/dev/null", run_log, run_log, NULL, 0, 30);
+            const bool cross = (x < 2) != (y < 2);
+            const int want_rc = cross ? 1 : 0;
+            ok = rc == want_rc && wf_opt_wide_ou_check_log(run_log, ext_case, 1, cross, x >= 2, y >= 2);
+            *ext_pairs += 1;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: opt/exec/wide_overaligned_union_ext.c (%s x %s): rc=%d (want %d):\n",
+                        cc[x].name, cc[y].name, rc, want_rc);
+                wf_print_file_tail(run_log, 2048);
+            }
+        }
+        else
+        {
+            fprintf(stderr, "[self] FAIL: opt/exec/wide_overaligned_union_ext.c: link %s x %s failed:\n", cc[x].name, cc[y].name);
+            wf_print_file_tail(log, 2048);
+        }
+    }
+    return ok;
+}
+
 // src/samples/compiler/opt/exec/wide_overaligned_union.c (#7234-#7237, #7240-#7241): minimal defined-C active-member
 // regression test for unions containing a >16-byte nested aggregate whose upper eightbytes are not SSEUP. Verifies zero
-// -O2 fallbacks, 100% pass across all pairings for positive controls (stack spill, <=16B inner structs, full-vector
-// inner struct, field alignment, padding-ignored S0_11), 100% pass for compatible pairings (clang<->gcc, opt0<->opt2),
-// and pins the exact current cross-compiler failures (clang/gcc <-> buster-opt) until wf_opt_wide_class_cold is fixed.
+// -O2 fallbacks, every expected case and direction exactly once with distinct MISMATCH vs allowed SIGSEGV checks,
+// negative harness controls (failed launch, unexpected signal, disallowed signal, duplicate/missing with unchanged totals),
+// and the separate GNU-extension first_field == 0 diagnostic (wide_overaligned_union_ext.c).
 static bool wf_opt_wide_overaligned_union(const WfGateCfg* cfg, bool has_gcc, bool v4_runs)
 {
+    static const WfWideOuSpec def_cases_all[14] = {
+        { "a_m4_min", false },
+        { "a_m4_sep", false },
+        { "a_m3_active", false },
+        { "a_dir_m4", false },
+        { "a_ret_m4", true },
+        { "b_m7_min", false },
+        { "b_m7_ctx", false },
+        { "b_m6_active", false },
+        { "b_dir_m7", false },
+        { "b_ret_m7", true },
+        { "inner_u32_m4", false },
+        { "bf24_m4", false },
+        { "v4_al64_v64", false },
+        { "v4_al64_v64_ret", true },
+    };
+    static const WfWideOuSpec ctl_cases_all[9] = {
+        { "spill_a", false },
+        { "spill_b", false },
+        { "ctl_al16", false },
+        { "ctl_plain_v16", false },
+        { "ctl_v32_al32", false },
+        { "ctl_fld_al32", false },
+        { "ctl_s11_pad", false },
+        { "ctl_v4_v32_plain", false },
+        { "ctl_v4_d16", false },
+    };
     const struct
     {
         const char* name;
@@ -3708,6 +4000,8 @@ static bool wf_opt_wide_overaligned_union(const WfGateCfg* cfg, bool has_gcc, bo
     snprintf(log, sizeof(log), "%s/opt_wide_ou.log", cfg->tmp_dir);
     uint32_t pairs = 0;
     uint32_t pairs_run = 0;
+    uint32_t neg_runs = 0;
+    uint32_t ext_pairs = 0;
     bool ok = true;
     for (uint32_t set = 0; set < 2 && ok; set += 1)
     {
@@ -3715,8 +4009,8 @@ static bool wf_opt_wide_overaligned_union(const WfGateCfg* cfg, bool has_gcc, bo
         const bool runs = !is_v4 || v4_runs;
         char* const arch = is_v4 ? "-march=x86-64-v4" : "-march=x86-64-v3";
         char* const wide = is_v4 ? "-DWIDE=64" : "-DWIDE=32";
-        const uint32_t ctl_total = is_v4 ? 18 : 14;
-        const uint32_t def_total = is_v4 ? 30 : 26;
+        const uint32_t ctl_count = is_v4 ? 9 : 7;
+        const uint32_t def_count = is_v4 ? 14 : 12;
         snprintf(main_o, sizeof(main_o), "%s/opt_wide_ou_s%u_main.o", cfg->tmp_dir, set);
         char* cc_main[] = {
             (char*)cfg->clang_bin,
@@ -3796,24 +4090,18 @@ static bool wf_opt_wide_overaligned_union(const WfGateCfg* cfg, bool has_gcc, bo
                 char* av_ctl[] = { exe, "--controls", NULL };
                 char* av_def[] = { exe, "--defects", NULL };
                 const int rc_ctl = wf_run_proc(av_ctl, cfg->tmp_dir, "/dev/null", ctl_log, ctl_log, NULL, 0, 30);
-                uint32_t p_ctl = 0;
-                uint32_t f_ctl = 0;
-                const bool ctl_ok = rc_ctl == 0 && wf_opt_wide_log_counts(ctl_log, &p_ctl, &f_ctl) && p_ctl == ctl_total && f_ctl == 0;
+                const bool ctl_ok = rc_ctl == 0 && wf_opt_wide_ou_check_log(ctl_log, ctl_cases_all, ctl_count, false, x >= 2, y >= 2);
                 const int rc_def = wf_run_proc(av_def, cfg->tmp_dir, "/dev/null", def_log, def_log, NULL, 0, 30);
-                uint32_t p_def = 0;
-                uint32_t f_def = 0;
                 const bool cross = (x < 2) != (y < 2);
-                const uint32_t want_p = cross ? 0 : def_total;
-                const uint32_t want_f = cross ? def_total : 0;
                 const int want_rc = cross ? 1 : 0;
-                const bool def_ok = rc_def == want_rc && wf_opt_wide_log_counts(def_log, &p_def, &f_def) && p_def == want_p && f_def == want_f;
+                const bool def_ok = rc_def == want_rc && wf_opt_wide_ou_check_log(def_log, def_cases_all, def_count, cross, x >= 2, y >= 2);
                 ok = ctl_ok && def_ok;
                 pairs_run += 1;
                 if (!ok)
                 {
                     fprintf(stderr,
-                            "[self] FAIL: opt/exec/wide_overaligned_union.c %s %s (%s x %s): ctl rc=%d P=%u/%u F=%u, def rc=%d (want %d) P=%u/%u F=%u/%u:\n",
-                            arch, wide, cc[x].name, cc[y].name, rc_ctl, p_ctl, ctl_total, f_ctl, rc_def, want_rc, p_def, want_p, f_def, want_f);
+                            "[self] FAIL: opt/exec/wide_overaligned_union.c %s %s (%s x %s): ctl rc=%d ok=%d, def rc=%d (want %d) ok=%d:\n",
+                            arch, wide, cc[x].name, cc[y].name, rc_ctl, ctl_ok ? 1 : 0, rc_def, want_rc, def_ok ? 1 : 0);
                     wf_print_file_tail(ctl_ok ? def_log : ctl_log, 2048);
                 }
             }
@@ -3823,12 +4111,23 @@ static bool wf_opt_wide_overaligned_union(const WfGateCfg* cfg, bool has_gcc, bo
                 wf_print_file_tail(log, 2048);
             }
         }
+        if (ok && runs)
+        {
+            char neg_exe[PATH_MAX];
+            snprintf(neg_exe, sizeof(neg_exe), "%s/opt_wide_ou_s%u_0_3", cfg->tmp_dir, set);
+            ok = wf_opt_wide_ou_negative_controls(cfg, set, neg_exe, ctl_cases_all, ctl_count, def_cases_all, def_count, &neg_runs);
+        }
+    }
+    if (ok)
+    {
+        ok = wf_opt_wide_ou_ext_diagnostic(cfg, has_gcc, &ext_pairs);
     }
     if (ok)
     {
         printf("  [self] over-aligned nested-aggregate unions (#7234-#7237, #7240-#7241): opt/exec/wide_overaligned_union.c, %u pairings (%u run) "
-               "with zero -O2 fallbacks; all controls and compatible pairings pass, and cross pairings pin all known defects%s PASS\n",
-               pairs, pairs_run, v4_runs ? "" : " (x86-64-v4 runs SKIPPED: this CPU has no AVX-512)");
+               "with zero -O2 fallbacks, strict per-case/direction checks, %u negative harness controls, and %u GNU-extension pairings "
+               "(wide_overaligned_union_ext.c)%s PASS\n",
+               pairs, pairs_run, neg_runs, ext_pairs, v4_runs ? "" : " (x86-64-v4 runs SKIPPED: this CPU has no AVX-512)");
     }
     return ok;
 }

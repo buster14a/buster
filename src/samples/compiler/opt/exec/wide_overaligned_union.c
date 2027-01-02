@@ -74,8 +74,9 @@ typedef struct
     int : 19;
 } TrailingBitfieldByte;
 
-// Same-root-cause boundaries in wf_opt_wide_class_cold: over-aligned inner union, non-aligned >16B unnamed-bitfield struct,
-// and a >16B padding-only struct with first_field == 0.
+// Same-root-cause boundaries in wf_opt_wide_class_cold that stay valid C17 (each struct/union has a named member):
+// over-aligned inner union and a non-aligned >16B struct expanded by unnamed bit-fields.
+// (The no-named-member first_field == 0 GNU extension boundary lives separately in wide_overaligned_union_ext.c.)
 typedef union
 {
     double m1;
@@ -99,17 +100,6 @@ typedef union
     Bitfield24 s[1];
     Char32 v;
 } UnionBitfield24;
-
-typedef struct
-{
-    int : 1;
-} __attribute__((aligned(32))) PadOnly32;
-
-typedef union
-{
-    PadOnly32 s[1];
-    Char32 v;
-} UnionPadOnly32;
 
 #if WIDE == 64
 typedef struct
@@ -195,7 +185,6 @@ _Static_assert(sizeof(UnionB) == 32 && _Alignof(UnionB) == 32, "UnionB layout");
 _Static_assert(sizeof(TrailingBitfieldByte) == 4 && _Alignof(TrailingBitfieldByte) == 1, "TrailingBitfieldByte layout");
 _Static_assert(sizeof(OverAlignedInnerUnion32) == 32 && _Alignof(OverAlignedInnerUnion32) == 32, "OverAlignedInnerUnion32 layout");
 _Static_assert(sizeof(Bitfield24) == 24, "Bitfield24 layout");
-_Static_assert(sizeof(PadOnly32) == 32 && _Alignof(PadOnly32) == 32, "PadOnly32 layout");
 _Static_assert(sizeof(Aligned16Double16) == 16 && _Alignof(Aligned16Double16) == 16, "Aligned16Double16 layout");
 _Static_assert(sizeof(PlainVec16_16) == 16, "PlainVec16_16 layout");
 _Static_assert(sizeof(FullVec32Aligned32) == 32 && _Alignof(FullVec32Aligned32) == 32, "FullVec32Aligned32 layout");
@@ -466,17 +455,6 @@ int MINE(call_bf24_m4)(void)
 {
     UnionBitfield24 u = { .v = make_char32(61) };
     return THEIRS(callee_bf24_m4)(11L, 22L, 33L, 44L, 55L, 66L, 8.5, u, 14.25, 0x9992L);
-}
-
-int THEIRS(callee_padonly32_m4)(long g1, long g2, long g3, long g4, long g5, long g6, double d0, UnionPadOnly32 a, double d1, long tail);
-int MINE(callee_padonly32_m4)(long g1, long g2, long g3, long g4, long g5, long g6, double d0, UnionPadOnly32 a, double d1, long tail)
-{
-    return check_gprs(g1, g2, g3, g4, g5, g6) && d0 == 9.5 && check_char32(a.v, 67) && d1 == 15.25 && tail == 0x9993L;
-}
-int MINE(call_padonly32_m4)(void)
-{
-    UnionPadOnly32 u = { .v = make_char32(67) };
-    return THEIRS(callee_padonly32_m4)(11L, 22L, 33L, 44L, 55L, 66L, 9.5, u, 15.25, 0x9993L);
 }
 
 #if WIDE == 64
