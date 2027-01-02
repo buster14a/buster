@@ -1399,7 +1399,7 @@ static const SemaPlace sema_evaluates_places[] = {
 #define BUSTER_SEMA_FIELDS(e, values) { e, "#define SOURCES FIELDS\n#define WHOLE FIELDS\n#define VALUES " values, NULL, NULL }
 #define BUSTER_SEMA_OF_WHOLE "#undef SOURCES\n#define SOURCES WHOLE\n"
 
-#define BUSTER_SEMA_ABI_FORM(id, storage, give, operand) BUSTER_SEMA_SCALARS(operand, "ALL"),
+#define BUSTER_SEMA_ABI_FORM(id, storage, give, operand, after) BUSTER_SEMA_SCALARS(operand, "ALL"),
 static const SemaRow sema_convert_rows[] = {
     BUSTER_GEN_ABI_FORMS(BUSTER_SEMA_ABI_FORM)
     BUSTER_SEMA_SCALARS("ga_##s", "ALL"),
@@ -1489,7 +1489,7 @@ static const SemaPlace sema_convert_places[] = {
                        BUSTER_SEMA_BITS("O_TYPE", other) BUSTER_SEMA_SHIFTS("O_TYPE", other) BUSTER_SEMA_SIDES("O_TYPE", "%%", other), "ANY") }
 
 #define BUSTER_SEMA_OF_TYPES "#define SCALARS TYPES\n#define WHOLE INTEGERS\n#define NARROW UP_TO_64_BITS"
-#define BUSTER_SEMA_INTO_FORM(id, storage, give, operand) { operand, BUSTER_SEMA_OF_TYPES, NULL, NULL },
+#define BUSTER_SEMA_INTO_FORM(id, storage, give, operand, after) { operand, BUSTER_SEMA_OF_TYPES, NULL, NULL },
 static const SemaRow sema_into_rows[] = {
     BUSTER_GEN_ABI_FORMS(BUSTER_SEMA_INTO_FORM)
     { "gb.s", "#define SCALARS FIELDS\n#define WHOLE FIELDS\n#define NARROW FIELDS", NULL, NULL },
