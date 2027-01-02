@@ -7,7 +7,7 @@
 //   wf_calls self-test [options]                                       a sound compiler passes, and planted mistakes are found
 //
 // Options: --cc BIN (buster-cc), --opt BIN (buster-opt), --clang BIN, --gcc BIN, --known FILE, --no-shrink, --jobs N, --dir DIR (kept),
-//          --modes FILE --profile HOST/TARGET/RELOCATION, --seed N, --events FILE, --mode abi-v1|scope-v1|pp-v1|batch-v1 (run only).
+//          --modes FILE --profile HOST/TARGET/RELOCATION, --seed N, --events FILE, --mode abi-v1|scope-v1|pp-v1|batch-v1|num-v1|limit-v1 (run only).
 //
 // A case is a signature, drawn at random: a result, up to 30 arguments, perhaps some of them variable, and how both sides handle
 // them. The caller c<N> and the function f<N> that it calls are in two units. Each compiler compiles both units, and every caller is
@@ -104,6 +104,8 @@ enum CallsMode
     CALLS_SCOPE_V1,
     CALLS_PP_V1,
     CALLS_BATCH_V1,
+    CALLS_NUM_V1,
+    CALLS_LIMIT_V1,
 };
 
 typedef struct CallsCfg CallsCfg;
@@ -244,7 +246,7 @@ typedef struct CallsTape CallsTape;
 struct CallsTape
 {
     uint8_t draws[BUSTER_CALLS_TAPE];
-    CallsMode grammar; // CALLS_RANDOM, CALLS_SCOPE_V1, CALLS_PP_V1 or CALLS_BATCH_V1; retained when the shrinker removes every choice
+    CallsMode grammar; // CALLS_RANDOM, CALLS_SCOPE_V1, CALLS_PP_V1, CALLS_BATCH_V1, CALLS_NUM_V1 or CALLS_LIMIT_V1; retained when the shrinker removes every choice
     uint32_t count; // choices given; after them come random ones, or zeros
     uint32_t at;
     uint64_t random; // 0: no random choices
@@ -304,6 +306,8 @@ struct Calls
     GenScopeCase scope;
     GenPpCase pp;
     GenBatchCase batch;
+    GenNumCase num;
+    GenLimitCase* limit;
     CallsConfig config;
     uint32_t id;
     bool overflow; // a limit was reached: the case is left out
@@ -381,6 +385,16 @@ static void calls_seed_mode(CallsTape* tape, CallsConfig config, CallsMode mode,
         tape->grammar = CALLS_BATCH_V1;
         tape->count = gen_batch_prefix(tape->draws, number);
     }
+    else if (mode == CALLS_NUM_V1)
+    {
+        tape->grammar = CALLS_NUM_V1;
+        tape->count = gen_num_prefix(tape->draws, number);
+    }
+    else if (mode == CALLS_LIMIT_V1)
+    {
+        tape->grammar = CALLS_LIMIT_V1;
+        tape->count = gen_limit_prefix(tape->draws, number);
+    }
 }
 
 // A choice below N. A given choice that is too large for this place becomes 0.
@@ -426,7 +440,9 @@ static void calls_token(CallsConfig config, const CallsTape* tape, char token[BU
 {
     const char* const prefix = tape->grammar == CALLS_SCOPE_V1 ? "scope-v1:" :
                                tape->grammar == CALLS_PP_V1 ? "pp-v1:" :
-                               tape->grammar == CALLS_BATCH_V1 ? "batch-v1:" : "";
+                               tape->grammar == CALLS_BATCH_V1 ? "batch-v1:" :
+                               tape->grammar == CALLS_NUM_V1 ? "num-v1:" :
+                               tape->grammar == CALLS_LIMIT_V1 ? "limit-v1:" : "";
     size_t n = (size_t)snprintf(token, BUSTER_CALLS_TOKEN, "%s:%s", calls_config_names[config], prefix);
     for (uint32_t i = 0u; i < tape->count; i += 1u)
     {
@@ -468,6 +484,16 @@ static bool calls_parse_token(const char* token, CallsConfig* config, CallsTape*
         tape->grammar = CALLS_BATCH_V1;
         digits += sizeof("batch-v1:") - 1;
     }
+    else if (strncmp(digits, "num-v1:", sizeof("num-v1:") - 1) == 0)
+    {
+        tape->grammar = CALLS_NUM_V1;
+        digits += sizeof("num-v1:") - 1;
+    }
+    else if (strncmp(digits, "limit-v1:", sizeof("limit-v1:") - 1) == 0)
+    {
+        tape->grammar = CALLS_LIMIT_V1;
+        digits += sizeof("limit-v1:") - 1;
+    }
     for (const char* at = digits; ok && *at != '\0'; at += 1)
     {
         const char* const digit = strchr(calls_digits, *at);
@@ -477,6 +503,10 @@ static bool calls_parse_token(const char* token, CallsConfig* config, CallsTape*
             tape->draws[tape->count] = (uint8_t)(digit - calls_digits);
             tape->count += 1u;
         }
+    }
+    if (ok && *config == CALLS_AARCH64 && tape->grammar == CALLS_NUM_V1)
+    {
+        ok = false;
     }
     return ok;
 }
@@ -858,6 +888,16 @@ static void calls_put_give(Calls* c, CallsText* t, uint32_t k, bool cast, char v
         calls_put(c, t, "%s", c->batch.text);
         snprintf(value, 96, "trace");
     }
+    else if (c->tape->grammar == CALLS_NUM_V1)
+    {
+        calls_put(c, t, "%s", c->num.text);
+        snprintf(value, 96, "trace");
+    }
+    else if (c->tape->grammar == CALLS_LIMIT_V1)
+    {
+        calls_put(c, t, "%s", c->limit->body);
+        snprintf(value, 96, "trace");
+    }
     else if (p->give == 1u)
     {
         snprintf(value, 96u, "*(%s *)in[%u]", type, k);
@@ -1003,6 +1043,45 @@ static void calls_batch_signature(Calls* c)
     };
 }
 
+// The numeric boundary hash crosses the call as one unsigned long.
+static void calls_num_signature(Calls* c)
+{
+    for (uint32_t i = 0; i < GEN_NUM_DRAWS; i += 1)
+    {
+        (void)calls_pick(c, gen_num_limits[i]);
+    }
+    c->overflow = !gen_num_case(&c->num, c->tape->draws);
+    c->count = c->num.slot;
+    c->named = c->count;
+    c->params[0] = (CallsParam){ 0 };
+    c->params[c->num.slot] = (CallsParam){
+        .node = calls_node(c, (CallsNode){ .kind = CALLS_LEAF, .leaf = gen_abi_types[GEN_ABI_ULONG].leaf }),
+    };
+}
+
+// The registered limit probe crosses the call as one unsigned long.
+static void calls_limit_signature(Calls* c)
+{
+    for (uint32_t i = 0; i < GEN_LIMIT_DRAWS; i += 1)
+    {
+        (void)calls_pick(c, gen_limit_limits[i]);
+    }
+    if (c->limit == NULL)
+    {
+        c->limit = calloc(1, sizeof(GenLimitCase));
+    }
+    c->overflow = c->limit == NULL || !gen_limit_case(c->limit, c->tape->draws);
+    if (!c->overflow)
+    {
+        c->count = c->limit->slot;
+        c->named = c->count;
+        c->params[0] = (CallsParam){ 0 };
+        c->params[c->limit->slot] = (CallsParam){
+            .node = calls_node(c, (CallsNode){ .kind = CALLS_LEAF, .leaf = gen_abi_types[GEN_ABI_ULONG].leaf }),
+        };
+    }
+}
+
 // Arguments come in runs of one type, so that registers run out, and some runs are only there for that.
 static void calls_signature(Calls* c)
 {
@@ -1067,6 +1146,14 @@ static bool calls_draw(Calls* c, CallsConfig config, CallsTape* tape, uint32_t i
     else if (tape->grammar == CALLS_BATCH_V1)
     {
         calls_batch_signature(c);
+    }
+    else if (tape->grammar == CALLS_NUM_V1)
+    {
+        calls_num_signature(c);
+    }
+    else if (tape->grammar == CALLS_LIMIT_V1)
+    {
+        calls_limit_signature(c);
     }
     else
     {
@@ -1236,10 +1323,13 @@ static bool calls_draw(Calls* c, CallsConfig config, CallsTape* tape, uint32_t i
             calls_put(c, t, "static void mark%u_%u(void *pt, void *pb) { %s *t = pt, *b = pb; (void)t; (void)b; ", id, k, type);
             calls_put_object(c, t, calls_is_record(&c->nodes[node]) ? node : 0u, c->nodes[node].leaf, "", NULL, NULL);
             calls_put(c, t, "} ");
-            if (tape->grammar == CALLS_SCOPE_V1 || tape->grammar == CALLS_PP_V1 || tape->grammar == CALLS_BATCH_V1)
+            if (tape->grammar == CALLS_SCOPE_V1 || tape->grammar == CALLS_PP_V1 || tape->grammar == CALLS_BATCH_V1 ||
+                tape->grammar == CALLS_NUM_V1 || tape->grammar == CALLS_LIMIT_V1)
             {
                 const uint32_t expected = tape->grammar == CALLS_SCOPE_V1 ? c->scope.expected :
-                                          tape->grammar == CALLS_PP_V1 ? c->pp.expected : c->batch.expected;
+                                          tape->grammar == CALLS_PP_V1 ? c->pp.expected :
+                                          tape->grammar == CALLS_BATCH_V1 ? c->batch.expected :
+                                          tape->grammar == CALLS_NUM_V1 ? c->num.expected : c->limit->expected;
                 calls_put(c, t, "static long long value%u_%u(const void *p) { (void)p; return %u; } ", id, k, expected);
             }
             else if (calls_is_int(c, node))
@@ -1290,6 +1380,7 @@ static void calls_delete(Calls* c)
         free(c->caller.text);
         free(c->callee.text);
         free(c->around.text);
+        free(c->limit);
         free(c);
     }
 }
@@ -1382,6 +1473,7 @@ struct CallsVerdict
     uint32_t refused[2]; // sides that refuse the caller's unit, and the callee's
     uint32_t listed[2];  // of these, the ones whose reason is in the list
     uint32_t left[2];    // sides that leave a function there to -O0's code for a reason that isn't
+    uint32_t expected_refused[2]; // sides checked for expected refusal on an above-limit half (never counted in ran)
     uint8_t batch_fail_kind[BUSTER_CALLS_SIDES];
     uint32_t group_wrong;
     uint32_t group_refused[2];
@@ -1721,7 +1813,7 @@ static bool calls_has_side(const CallsCfg* cfg, uint32_t side)
 }
 
 // Base compiler arguments for SIDE (without -c, source or -o). Returns argument count.
-static uint32_t calls_command_base(const CallsCfg* cfg, CallsConfig config, uint32_t side, char* argv[2u * BUSTER_CALLS_ARGS])
+static uint32_t calls_command_base(const CallsCfg* cfg, CallsConfig config, uint32_t side, char** argv)
 {
     // Also for x86-64, since a gcc can have a newer default.
     static char* const march[CALLS_CONFIGS] = { "-march=x86-64", "-march=x86-64-v3", "-march=x86-64-v4", NULL };
@@ -2659,6 +2751,229 @@ static bool calls_judge_batch(const CallsCfg* cfg, CallsConfig config, const cha
     return ok;
 }
 
+static int calls_limit_run_side(const CallsCfg* cfg, CallsConfig config, uint32_t side, const char* cwd, uint32_t entry, uint32_t pos, const char* src_dir, const char* source, const char* object, const char* out_log, const char* err_log)
+{
+    char* argv[2 * BUSTER_CALLS_ARGS + 360];
+    char flag_buf[260][64];
+    char* flag_args[320];
+    uint32_t n = calls_command_base(cfg, config, side, argv);
+    const uint32_t fn = gen_limit_flags_argv(entry, pos, src_dir, flag_buf, flag_args);
+    for (uint32_t i = 0; i < fn; i += 1)
+    {
+        argv[n++] = flag_args[i];
+    }
+    argv[n++] = "-c";
+    argv[n++] = (char*)source;
+    argv[n++] = "-o";
+    argv[n++] = (char*)object;
+    argv[n] = NULL;
+    return calls_exec_in(cwd, argv, out_log, err_log);
+}
+
+static bool calls_judge_limit_one(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, CallsTape* tape, CallsVerdict* verdict, CallsObs* obs)
+{
+    CallsUnit* const u = calloc(1, sizeof(CallsUnit));
+    Calls* const c = calls_new();
+    char src_dir[PATH_MAX];
+    char out_dir[PATH_MAX];
+    char target_c[PATH_MAX];
+    char out_log[PATH_MAX];
+    char err_log[PATH_MAX];
+    snprintf(src_dir, sizeof(src_dir), "%s/lim_src", dir);
+    snprintf(out_dir, sizeof(out_dir), "%s/lim_out", dir);
+    snprintf(target_c, sizeof(target_c), "%s/target.c", src_dir);
+    snprintf(out_log, sizeof(out_log), "%s/compile.out", dir);
+    snprintf(err_log, sizeof(err_log), "%s/compile.limit.log", dir);
+    memset(verdict, 0, sizeof(*verdict));
+    if (obs != NULL)
+    {
+        calls_obs_clear(obs);
+    }
+    bool ok = u != NULL && c != NULL;
+    if (ok)
+    {
+        *u = (CallsUnit){
+            .cfg = cfg,
+            .config = config,
+            .dir = dir,
+            .pairs = pairs,
+            .count = 1,
+            .verdicts = verdict,
+            .obs = obs,
+        };
+        verdict->fits = calls_draw(c, config, tape, 0);
+        u->lines[0][0] = c->caller.text;
+        u->lines[1][0] = c->callee.text;
+    }
+    if (ok && verdict->fits)
+    {
+        const uint32_t entry = c->limit->entry;
+        const uint32_t pos = c->limit->pos;
+        const uint32_t active_half = c->limit->slot == 1 ? 0 : 1;
+        const GenLimitEntry* const e = &gen_limit_registry[entry];
+        uint32_t above_bad_sides = 0;
+        char above_reason[BUSTER_CALLS_SIDES][200] = { { 0 } };
+        calls_remove_dir(src_dir, 2);
+        ok = calls_around_object(u, &c) && gen_limit_write_files(src_dir, entry, pos) && gen_batch_mkdir(out_dir);
+        if (ok)
+        {
+            FILE* const tf = fopen(target_c, "w");
+            ok = tf != NULL;
+            if (tf != NULL)
+            {
+                fprintf(tf, "%s\n%s%s\n", calls_prelude, c->limit->prologue, u->lines[active_half][0]);
+                ok = fclose(tf) == 0;
+            }
+        }
+        for (uint32_t side = 0; ok && side < BUSTER_CALLS_SIDES; side += 1)
+        {
+            const uint32_t callers = 0xfu << (side * BUSTER_CALLS_SIDES);
+            const uint32_t callees = 0x1111u << side;
+            for (uint32_t half = 0; ok && half < 2; half += 1)
+            {
+                const bool active = calls_has_side(cfg, side) && ((pairs & (half == 0 ? callers : callees)) != 0);
+                if (!active)
+                {
+                    continue;
+                }
+                if (half != active_half)
+                {
+                    ok = calls_object(u, side, half);
+                }
+                else
+                {
+                    char dst_obj[PATH_MAX];
+                    char dst_dep[PATH_MAX];
+                    char rel_obj[64];
+                    snprintf(dst_obj, sizeof(dst_obj), "%s/%s.%u.o", dir, calls_halves[half], side);
+                    snprintf(dst_dep, sizeof(dst_dep), "%s/%s.%u.d", dir, calls_halves[half], side);
+                    snprintf(rel_obj, sizeof(rel_obj), "../%s.%u.o", calls_halves[half], side);
+                    (void)unlink(dst_obj);
+                    (void)unlink(dst_dep);
+                    const int st = calls_limit_run_side(cfg, config, side, out_dir, entry, pos, "../lim_src", "../lim_src/target.c", rel_obj, out_log, err_log);
+                    if (st == 127 || st < 0)
+                    {
+                        ok = false;
+                    }
+                    else if (side < 2 || pos < 2)
+                    {
+                        if (st != 0)
+                        {
+                            char* const text = calls_read(err_log);
+                            size_t len = 0;
+                            const char* const line = calls_error_line(text, &len);
+                            verdict->refused[half] |= (uint32_t)1 << side;
+                            verdict->listed[half] |= side >= 2 && st == 1 && calls_refusal(cfg, line) ? (uint32_t)1 << side : 0;
+                            u->no_object[half] |= (uint32_t)1 << side;
+                            calls_say(verdict, "    %s's %s: status %d: %.*s\n", calls_side_name(config, side), calls_halves[half], st, (int)len, line);
+                            if (obs != NULL)
+                            {
+                                ok = calls_obs_refusal(obs, side, half, 0, st, line, len);
+                            }
+                            free(text);
+                        }
+                        else if (side >= 2 && !gen_batch_check_object(dst_obj, "object", above_reason[side], sizeof(above_reason[side])))
+                        {
+                            u->no_object[half] |= (uint32_t)1 << side;
+                            above_bad_sides |= (uint32_t)1 << side;
+                        }
+                        else if (side == 3)
+                        {
+                            // Checks only the numbered c0/f0/g0 call-boundary wrappers, not lim_run/lim_* probe helpers.
+                            ok = calls_batch_parse_opt_report(u, half, err_log);
+                        }
+                    }
+                    else
+                    {
+                        char* const text = calls_read(err_log);
+                        const bool has_obj = access(dst_obj, F_OK) == 0;
+                        u->no_object[half] |= (uint32_t)1 << side;
+                        if (st > 128)
+                        {
+                            size_t len = 0;
+                            const char* const line = calls_error_line(text, &len);
+                            verdict->refused[half] |= (uint32_t)1 << side;
+                            calls_say(verdict, "    %s's %s: above limit %s crashed (status %d)\n", calls_side_name(config, side), calls_halves[half], e->name, st);
+                            if (obs != NULL)
+                            {
+                                ok = calls_obs_refusal(obs, side, half, 0, st, line, len);
+                            }
+                        }
+                        else if (st == 1 && !has_obj && text != NULL && strstr(text, e->diag) != NULL)
+                        {
+                            verdict->expected_refused[half] |= (uint32_t)1 << side;
+                        }
+                        else
+                        {
+                            verdict->expected_refused[half] |= (uint32_t)1 << side;
+                            above_bad_sides |= (uint32_t)1 << side;
+                            if (st == 0)
+                            {
+                                snprintf(above_reason[side], sizeof(above_reason[side]), "accepted above limit %s (%u > %u)", e->name, c->limit->count, e->at);
+                            }
+                            else if (st != 1)
+                            {
+                                snprintf(above_reason[side], sizeof(above_reason[side]), "above limit %s (%u): exited %d instead of 1", e->name, c->limit->count, st);
+                            }
+                            else if (has_obj)
+                            {
+                                snprintf(above_reason[side], sizeof(above_reason[side]), "above limit %s (%u): emitted object despite refusal", e->name, c->limit->count);
+                            }
+                            else
+                            {
+                                size_t len = 0;
+                                const char* const line = calls_error_line(text, &len);
+                                snprintf(above_reason[side], sizeof(above_reason[side]), "above limit %s (%u): missing '%s', got '%.*s'", e->name, c->limit->count, e->diag, (int)(len < 70 ? len : 70), line);
+                            }
+                        }
+                        free(text);
+                    }
+                }
+            }
+        }
+        for (uint32_t pair = 0; ok && pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1)
+        {
+            const uint32_t caller = pair / BUSTER_CALLS_SIDES;
+            const uint32_t callee = pair % BUSTER_CALLS_SIDES;
+            if ((pairs >> pair & 1u) != 0 && calls_has_side(cfg, caller) && calls_has_side(cfg, callee))
+            {
+                ok = calls_run_pair(u, caller, callee);
+            }
+        }
+        for (uint32_t pair = 0; ok && pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1)
+        {
+            const uint32_t caller = pair / BUSTER_CALLS_SIDES;
+            const uint32_t callee = pair % BUSTER_CALLS_SIDES;
+            const uint32_t side = active_half == 0 ? caller : callee;
+            const uint32_t other = active_half == 0 ? callee : caller;
+            const bool active_pair = ((pairs >> pair) & 1) != 0 && calls_has_side(cfg, caller) && calls_has_side(cfg, callee);
+            const bool other_refused = ((verdict->refused[1 - active_half] >> other) & 1) != 0;
+            if (active_pair && !other_refused && ((above_bad_sides >> side) & 1) != 0)
+            {
+                verdict->wrong |= BUSTER_CALLS_PAIR(caller, callee);
+                calls_say(verdict, "    %s>%s: %s\n", calls_side_name(config, caller), calls_side_name(config, callee), above_reason[side]);
+                if (obs != NULL && obs->pair_diag[pair] == NULL)
+                {
+                    ok = calls_obs_pair(obs, caller, callee, 0, above_reason[side]);
+                }
+            }
+        }
+    }
+    calls_delete(c);
+    free(u);
+    return ok;
+}
+
+static bool calls_judge_limit(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts, CallsObs* obs)
+{
+    bool ok = count <= BUSTER_CALLS_UNIT;
+    for (uint32_t i = 0; ok && i < count; i += 1)
+    {
+        ok = calls_judge_limit_one(cfg, config, dir, pairs, &tapes[i], &verdicts[i], obs != NULL ? &obs[i] : NULL);
+    }
+    return ok;
+}
+
 // Judges COUNT tapes in one unit, by the pairings PAIRS. False when a step that has to work failed.
 static bool calls_judge_ex(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, uint32_t unit_first, uint32_t unit_last, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts, CallsObs* obs)
 {
@@ -2666,6 +2981,10 @@ static bool calls_judge_ex(const CallsCfg* cfg, CallsConfig config, const char* 
     if (count > 0 && tapes[0].grammar == CALLS_BATCH_V1)
     {
         ok = calls_judge_batch(cfg, config, dir, pairs, unit_first, unit_last, tapes, count, verdicts, obs);
+    }
+    else if (count > 0 && tapes[0].grammar == CALLS_LIMIT_V1)
+    {
+        ok = calls_judge_limit(cfg, config, dir, pairs, tapes, count, verdicts, obs);
     }
     else
     {
@@ -3115,7 +3434,8 @@ static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint3
     char dir[PATH_MAX];
     snprintf(dir, sizeof(dir), "%s/job%u", cfg->dir, job);
     bool ok = mkdir(dir, 0755) == 0 || errno == EEXIST;
-    const uint32_t total = failures != NULL ? failure_count : (cfg->last - cfg->first) / BUSTER_CALLS_UNIT + 1u;
+    const uint32_t unit = cfg->mode == CALLS_LIMIT_V1 ? 1 : BUSTER_CALLS_UNIT;
+    const uint32_t total = failures != NULL ? failure_count : (cfg->last - cfg->first) / unit + 1;
     CallsTape* const tapes = malloc(BUSTER_CALLS_UNIT * sizeof(CallsTape));
     CallsVerdict* const verdicts = malloc(BUSTER_CALLS_UNIT * sizeof(CallsVerdict));
     const bool stream_events = failures == NULL && cfg->search.output != NULL && cfg->shrink == 0;
@@ -3136,9 +3456,9 @@ static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint3
         }
         else
         {
-            const uint32_t begin = at * BUSTER_CALLS_UNIT;
-            const uint32_t left = cfg->last - cfg->first + 1u - begin;
-            const uint32_t count = left < BUSTER_CALLS_UNIT ? left : BUSTER_CALLS_UNIT;
+            const uint32_t begin = at * unit;
+            const uint32_t left = cfg->last - cfg->first + 1 - begin;
+            const uint32_t count = left < unit ? left : unit;
             for (uint32_t i = 0u; i < count; i += 1u)
             {
                 const uint32_t number = cfg->first + begin + i;
@@ -3223,6 +3543,11 @@ static void calls_print_case(CallsConfig config, const CallsTape* tape)
     if (c != NULL && calls_draw(c, config, &copy, 0u))
     {
         const size_t types = c->types.length;
+        if (tape->grammar == CALLS_LIMIT_V1 && c->limit != NULL)
+        {
+            static const char* const pos_names[GEN_LIMIT_POSITIONS] = { "below", "at", "above" };
+            printf("    limit:  %s (%s=%u)\n", gen_limit_registry[c->limit->entry].name, pos_names[c->limit->pos], c->limit->count);
+        }
         printf("    types:  %s\n    caller: %s\n    callee: %s\n", c->types.text, c->caller.text + types, c->callee.text + types);
     }
     calls_delete(c);
@@ -3235,7 +3560,9 @@ static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t c
     const char* const mode = cfg->mode == CALLS_ABI_V1 ? "/abi-v1" :
                              cfg->mode == CALLS_SCOPE_V1 ? "/scope-v1" :
                              cfg->mode == CALLS_PP_V1 ? "/pp-v1" :
-                             cfg->mode == CALLS_BATCH_V1 ? "/batch-v1" : "";
+                             cfg->mode == CALLS_BATCH_V1 ? "/batch-v1" :
+                             cfg->mode == CALLS_NUM_V1 ? "/num-v1" :
+                             cfg->mode == CALLS_LIMIT_V1 ? "/limit-v1" : "";
     uint32_t right = 0u;
     uint32_t listed = 0u;
     uint32_t splits = 0u;
@@ -3244,6 +3571,8 @@ static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t c
     uint32_t wrong = 0u;
     uint32_t by_caller[BUSTER_CALLS_SIDES] = { 0u };
     uint32_t by_callee[BUSTER_CALLS_SIDES] = { 0u };
+    uint32_t expected_refused_caller[BUSTER_CALLS_SIDES] = { 0 };
+    uint32_t expected_refused_callee[BUSTER_CALLS_SIDES] = { 0 };
     bool enough = true;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
@@ -3260,6 +3589,8 @@ static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t c
         {
             by_caller[side] += (v->ran >> (side * BUSTER_CALLS_SIDES) & 0xfu) != 0u ? 1u : 0u;
             by_callee[side] += (v->ran >> side & 0x1111u) != 0u ? 1u : 0u;
+            expected_refused_caller[side] += ((v->expected_refused[0] >> side) & 1) != 0 ? 1 : 0;
+            expected_refused_callee[side] += ((v->expected_refused[1] >> side) & 1) != 0 ? 1 : 0;
         }
         const bool as_listed = k != NULL && calls_as_listed(k, result, v);
         if (k != NULL)
@@ -3338,8 +3669,10 @@ static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t c
     {
         if (calls_has_side(cfg, side))
         {
+            const uint32_t runnable_caller = count - expected_refused_caller[side];
+            const uint32_t runnable_callee = count - expected_refused_callee[side];
             printf(" %s %u %u", calls_side_name(cfg->config, side), by_caller[side], by_callee[side]);
-            enough = enough && by_caller[side] >= (count + 1u) / 2u && by_callee[side] >= (count + 1u) / 2u;
+            enough = enough && by_caller[side] >= (runnable_caller + 1) / 2 && by_callee[side] >= (runnable_callee + 1) / 2;
         }
     }
     printf("\nwf_calls %s%s: %u right, %u as listed, %u unexpected; clang and gcc differ on %u; %u refusals listed\n", calls_config_names[cfg->config], mode, right, listed, unexpected, splits, refusals);
@@ -3523,6 +3856,17 @@ static const CallsFault calls_faults[] = {
     { "batch-pack", false, NULL, NULL, 24, 5, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, CALLS_BATCH_V1, 193 },
     { "batch-flag", false, NULL, NULL, 24, 2, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_BATCH_V1, 1 },
     { "batch-obj", false, NULL, NULL, 24, 1, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_BATCH_V1, 1 },
+    { "sound", false, NULL, NULL, GEN_NUM_CASES, 0, NULL, BUSTER_CALLS_WITH_CC | BUSTER_CALLS_PAIR(2u, 2u), false, CALLS_NUM_V1, 1 },
+    { "num-int-obo", false, "-2147483647 - 1", "-2147483647", 112, 2, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_NUM_V1, 1 },
+    { "num-fp-mid", false, "0x1.000001p0f", "0x1.000002p0f", 112, 5, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, CALLS_NUM_V1, 449 },
+    { "num-dec-mid", false, "1.00000000000000011102230246251565404236316680908203125;", "1.0000000000000002220446049250313080847263336181640625;", 112, 2, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_NUM_V1, 1 },
+    { "num-rt-obo", false, "volatile long nb = 2147483647L; T nv = nb + 1L;", "volatile long nb = 2147483647L; T nv = nb;", 112, 5, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, CALLS_NUM_V1, 561 },
+    { "num-hash-col", false, "static const T nc = (unsigned short)1;", "static const T nc = (unsigned short)33536;", 112, 2, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_NUM_V1, 1 },
+    { "limit-obo-tight", false, NULL, NULL, 3, 2, "cc>-", BUSTER_CALLS_CALLED(2), false, CALLS_LIMIT_V1, 35 },
+    { "limit-obo-loose", false, NULL, NULL, 3, 2, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_LIMIT_V1, 65 },
+    { "limit-obo-cli", false, NULL, NULL, 3, 4, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, CALLS_LIMIT_V1, 283 },
+    { "limit-obo-diag", false, NULL, NULL, 3, 2, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_LIMIT_V1, 75 },
+    { "limit-obo-wrap", false, NULL, NULL, 3, 4, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, CALLS_LIMIT_V1, 233 },
 };
 
 // Writes TEXT to PATH with FIND replaced.
@@ -3547,7 +3891,104 @@ static bool calls_write_replaced(const char* path, const char* text, const Calls
 static bool calls_faulty_takes_operand(const char* a)
 {
     return strcmp(a, "-I") == 0 || strcmp(a, "-iquote") == 0 || strcmp(a, "-isystem") == 0 ||
-           strcmp(a, "-idirafter") == 0 || strcmp(a, "-include") == 0 || strcmp(a, "-o") == 0;
+           strcmp(a, "-idirafter") == 0 || strcmp(a, "-include") == 0 || strcmp(a, "-o") == 0 ||
+           strcmp(a, "-MT") == 0 || strcmp(a, "-D") == 0 || strcmp(a, "-U") == 0;
+}
+
+static int calls_faulty_limit_cc(int argc, char** argv)
+{
+    const char* const name = argv[2];
+    const char* const clang = argv[3];
+    char* flags[384];
+    uint32_t flag_count = 0;
+    const char* in_path = NULL;
+    const char* out_path = NULL;
+    for (int i = 4; i < argc; i += 1)
+    {
+        const char* const a = argv[i];
+        if (strcmp(a, "-c") != 0 && strcmp(a, "--opt-report") != 0)
+        {
+            if (strcmp(a, "-o") == 0 && i + 1 < argc)
+            {
+                out_path = argv[i + 1];
+                i += 1;
+            }
+            else if (calls_faulty_takes_operand(a) && i + 1 < argc && flag_count + 2 < BUSTER_CALLS_COUNT(flags))
+            {
+                flags[flag_count++] = argv[i];
+                flags[flag_count++] = argv[i + 1];
+                i += 1;
+            }
+            else if (a[0] == '-' && flag_count + 1 < BUSTER_CALLS_COUNT(flags))
+            {
+                flags[flag_count++] = argv[i];
+            }
+            else if (a[0] != '-' && in_path == NULL)
+            {
+                in_path = a;
+            }
+        }
+    }
+    int status = 2;
+    char diag[256] = "";
+    bool wrap_brace = false;
+    if (in_path != NULL && out_path != NULL)
+    {
+        if (gen_limit_standin_check(name, argc - 4, argv + 4, in_path, diag, sizeof(diag), &wrap_brace))
+        {
+            fprintf(stderr, "%s:1:1: %s\n", in_path, diag);
+            status = 1;
+        }
+        else
+        {
+            char tmp_path[PATH_MAX];
+            const char* compile_in = in_path;
+            bool ok = true;
+            if (wrap_brace)
+            {
+                char* const text = calls_read(in_path);
+                const char* const hit = text != NULL ? strstr(text, "a += 1;") : NULL;
+                snprintf(tmp_path, sizeof(tmp_path), "%s.fault.c", out_path);
+                FILE* const f = hit != NULL ? fopen(tmp_path, "w") : NULL;
+                ok = f != NULL;
+                if (ok)
+                {
+                    (void)fwrite(text, 1, (size_t)(hit - text), f);
+                    fputs("a += 0;", f);
+                    fputs(hit + 7, f);
+                    ok = fclose(f) == 0;
+                    compile_in = tmp_path;
+                }
+                free(text);
+            }
+            if (ok)
+            {
+                char* cmd[400];
+                uint32_t n = 0;
+                cmd[n++] = (char*)clang;
+                cmd[n++] = "-std=gnu17";
+                cmd[n++] = "-O0";
+                cmd[n++] = "-w";
+                cmd[n++] = "-fno-strict-aliasing";
+                cmd[n++] = "-DHOW=";
+                for (uint32_t i = 0; i < flag_count; i += 1)
+                {
+                    cmd[n++] = flags[i];
+                }
+                cmd[n++] = "-c";
+                cmd[n++] = (char*)compile_in;
+                cmd[n++] = "-o";
+                cmd[n++] = (char*)out_path;
+                cmd[n] = NULL;
+                status = calls_exec(cmd, "/dev/null", "/dev/null");
+            }
+            else
+            {
+                status = 1;
+            }
+        }
+    }
+    return status;
 }
 
 static int calls_faulty_batch_cc(int argc, char** argv)
@@ -3750,7 +4191,11 @@ static int calls_faulty_batch_cc(int argc, char** argv)
 static int calls_faulty_cc(int argc, char** argv)
 {
     int status = 2;
-    if (argc >= 5 && (strncmp(argv[2], "batch-", 6) == 0 || (strcmp(argv[2], "sound") == 0 && argc != 8)))
+    if (argc >= 5 && strncmp(argv[2], "limit-", 6) == 0)
+    {
+        status = calls_faulty_limit_cc(argc, argv);
+    }
+    else if (argc >= 5 && (strncmp(argv[2], "batch-", 6) == 0 || (strcmp(argv[2], "sound") == 0 && argc != 8)))
     {
         status = calls_faulty_batch_cc(argc, argv);
     }
@@ -3906,6 +4351,78 @@ static bool calls_check_fault(CallsCfg cfg, uint32_t index)
             }
         }
     }
+    else if (fault->mode == CALLS_NUM_V1 || fault->mode == CALLS_LIMIT_V1)
+    {
+        if (fault->some == NULL)
+        {
+            ok = ok && passed;
+        }
+        else
+        {
+            const bool is_num = fault->mode == CALLS_NUM_V1;
+            const char* const want_tok = strcmp(fault->name, "num-int-obo") == 0 ? "base:num-v1:03" :
+                                         strcmp(fault->name, "num-fp-mid") == 0 ? "base:num-v1:90001" :
+                                         strcmp(fault->name, "num-dec-mid") == 0 ? "base:num-v1:a3" :
+                                         strcmp(fault->name, "num-rt-obo") == 0 ? "base:num-v1:17101" :
+                                         strcmp(fault->name, "num-hash-col") == 0 ? "base:num-v1:71" :
+                                         strcmp(fault->name, "limit-obo-tight") == 0 ? "base:limit-v1:31" :
+                                         strcmp(fault->name, "limit-obo-loose") == 0 ? "base:limit-v1:02" :
+                                         strcmp(fault->name, "limit-obo-cli") == 0 ? "base:limit-v1:r201" :
+                                         strcmp(fault->name, "limit-obo-diag") == 0 ? "base:limit-v1:b2" : "base:limit-v1:9101";
+            const char* const nonmin_tok = strcmp(fault->name, "num-int-obo") == 0 ? "base:num-v1:030105" :
+                                           strcmp(fault->name, "num-fp-mid") == 0 ? "base:num-v1:900115" :
+                                           strcmp(fault->name, "num-dec-mid") == 0 ? "base:num-v1:a30105" :
+                                           strcmp(fault->name, "num-rt-obo") == 0 ? "base:num-v1:171115" :
+                                           strcmp(fault->name, "num-hash-col") == 0 ? "base:num-v1:710105" :
+                                           strcmp(fault->name, "limit-obo-tight") == 0 ? "base:limit-v1:31105" :
+                                           strcmp(fault->name, "limit-obo-loose") == 0 ? "base:limit-v1:02105" :
+                                           strcmp(fault->name, "limit-obo-cli") == 0 ? "base:limit-v1:r2115" :
+                                           strcmp(fault->name, "limit-obo-diag") == 0 ? "base:limit-v1:b2105" : "base:limit-v1:91115";
+            ok = ok && !passed && some == 1;
+            const CallsVerdict* hit_verdict = NULL;
+            for (uint32_t i = 0; ok && i < count; i += 1)
+            {
+                const CallsCase* const c = &cases[i];
+                ok = c->tape.grammar == fault->mode && (calls_right(&c->verdict) || (c->small.wrong == c->verdict.wrong && c->small.refused[0] == c->verdict.refused[0] && c->small.refused[1] == c->verdict.refused[1]));
+                if (ok && !calls_right(&c->verdict))
+                {
+                    char tok[BUSTER_CALLS_TOKEN];
+                    calls_token(CALLS_BASE, &c->tape, tok);
+                    ok = strcmp(tok, want_tok) == 0;
+                    hit_verdict = &c->verdict;
+                }
+            }
+            if (ok && hit_verdict != NULL)
+            {
+                CallsTape nonmin;
+                CallsConfig parsed_cfg = CALLS_BASE;
+                char shrunk_tok[BUSTER_CALLS_TOKEN];
+                ok = calls_parse_token(nonmin_tok, &parsed_cfg, &nonmin) && parsed_cfg == CALLS_BASE && nonmin.grammar == fault->mode;
+                if (ok)
+                {
+                    calls_shrink(&cfg, cfg.dir, &nonmin, hit_verdict);
+                    calls_token(CALLS_BASE, &nonmin, shrunk_tok);
+                    ok = strcmp(shrunk_tok, want_tok) == 0;
+                }
+                CallsCfg rep = cfg;
+                rep.token = want_tok;
+                rep.replay_shrink = false;
+                ok = ok && !calls_replay(&rep);
+                if (ok && !is_num)
+                {
+                    const char* const neighbor_tok = strcmp(fault->name, "limit-obo-tight") == 0 ? "base:limit-v1:3" :
+                                                     strcmp(fault->name, "limit-obo-loose") == 0 ? "base:limit-v1:01" :
+                                                     strcmp(fault->name, "limit-obo-cli") == 0 ? "base:limit-v1:r101" :
+                                                     strcmp(fault->name, "limit-obo-diag") == 0 ? "base:limit-v1:b1" : "base:limit-v1:9001";
+                    rep.token = neighbor_tok;
+                    ok = calls_replay(&rep);
+                    rep.token = want_tok;
+                }
+                rep.cc_args[1] = is_num ? "sound" : "limit-sound";
+                ok = ok && calls_replay(&rep);
+            }
+        }
+    }
     printf("  %s: %u of %u cases show it, %u pairings that it can't touch are wrong: %s\n", fault->name, some, count, never, ok ? "PASS" : "FAIL");
 
     // With every failure listed a run passes. With a right case listed, or another result, it doesn't.
@@ -3968,7 +4485,7 @@ static bool calls_check_rows(void)
     return ok;
 }
 
-// G1 at 886c9a140, abi-v1 at 3725e507f, scope-v1 at dc328c55f and pp-v1 at 6db27d655, including the observers and positions in units of 50.
+// G1 at 886c9a140, abi-v1 at 3725e507f, scope-v1 at dc328c55f, pp-v1 at 6db27d655 and batch-v1 at 7e222ee5a, including the observers and positions in units of 50.
 static bool calls_check_frozen(Calls* c)
 {
     static const struct
@@ -3993,6 +4510,10 @@ static bool calls_check_frozen(Calls* c)
         { CALLS_V3, CALLS_PP_V1, 576, UINT64_C(0x4c177c4f98c9aa50) },
         { CALLS_V4, CALLS_PP_V1, 576, UINT64_C(0x29e195dbffbdd760) },
         { CALLS_AARCH64, CALLS_PP_V1, 576, UINT64_C(0x5db40573078a3ee2) },
+        { CALLS_BASE, CALLS_BATCH_V1, 384, UINT64_C(0x6392eb7018da1d52) },
+        { CALLS_V3, CALLS_BATCH_V1, 384, UINT64_C(0x89dff3ad0931084a) },
+        { CALLS_V4, CALLS_BATCH_V1, 384, UINT64_C(0x38e75f6fe150dd3b) },
+        { CALLS_AARCH64, CALLS_BATCH_V1, 384, UINT64_C(0xcebaf044e414ecbc) },
     };
     bool ok = true;
     for (uint32_t m = 0; m < BUSTER_CALLS_COUNT(frozen); m += 1)
@@ -4018,7 +4539,8 @@ static bool calls_check_frozen(Calls* c)
         {
             const char* const name = frozen[m].mode == CALLS_ABI_V1 ? "/abi-v1" :
                                      frozen[m].mode == CALLS_SCOPE_V1 ? "/scope-v1" :
-                                     frozen[m].mode == CALLS_PP_V1 ? "/pp-v1" : "";
+                                     frozen[m].mode == CALLS_PP_V1 ? "/pp-v1" :
+                                     frozen[m].mode == CALLS_BATCH_V1 ? "/batch-v1" : "";
             fprintf(stderr, "wf_calls: frozen %s%s tokens or signatures changed\n", calls_config_names[frozen[m].config], name);
             ok = false;
         }
@@ -4041,14 +4563,15 @@ static bool calls_check_abi(const Calls* c, uint32_t number)
 static bool calls_check_mode(Calls* a, Calls* b, CallsMode mode, uint32_t count)
 {
     bool ok = true;
+    const uint32_t configs = mode == CALLS_NUM_V1 ? CALLS_AARCH64 : CALLS_CONFIGS;
     for (uint32_t i = 0; ok && i < count; i += 1)
     {
         CallsTape tape;
         CallsTape again;
         CallsConfig config = CALLS_BASE;
         char token[BUSTER_CALLS_TOKEN];
-        const CallsConfig want = (CallsConfig)(i % CALLS_CONFIGS);
-        const uint32_t number = mode == CALLS_RANDOM ? i : 1 + i / CALLS_CONFIGS;
+        const CallsConfig want = (CallsConfig)(i % configs);
+        const uint32_t number = mode == CALLS_RANDOM ? i : 1 + i / configs;
         calls_seed_mode(&tape, want, mode, number, mode == CALLS_RANDOM ? 0 : 5715);
         const bool fits = calls_draw(a, want, &tape, 0);
         if (mode == CALLS_SCOPE_V1)
@@ -4066,6 +4589,18 @@ static bool calls_check_mode(Calls* a, Calls* b, CallsMode mode, uint32_t count)
             const bool argument = number <= GEN_BATCH_CASES / 2;
             ok = fits && tape.grammar == CALLS_BATCH_V1 && a->count == (argument ? 1 : 0) && strstr(argument ? a->caller.text : a->callee.text, a->batch.text) != NULL;
         }
+        else if (mode == CALLS_NUM_V1)
+        {
+            const bool argument = number <= GEN_NUM_CASES / 2;
+            ok = fits && tape.grammar == CALLS_NUM_V1 && a->count == (argument ? 1 : 0) && strstr(argument ? a->caller.text : a->callee.text, a->num.text) != NULL;
+        }
+        else if (mode == CALLS_LIMIT_V1)
+        {
+            const bool argument = number <= GEN_LIMIT_CASES / 2;
+            ok = fits && tape.grammar == CALLS_LIMIT_V1 && a->limit != NULL && a->count == (argument ? 1 : 0) &&
+                 strstr(argument ? a->caller.text : a->callee.text, a->limit->body) != NULL &&
+                 strstr(a->limit->prologue, "lim_run(void)") != NULL;
+        }
         else if (mode == CALLS_ABI_V1)
         {
             ok = fits && calls_check_abi(a, number);
@@ -4075,7 +4610,8 @@ static bool calls_check_mode(Calls* a, Calls* b, CallsMode mode, uint32_t count)
             calls_token(want, &tape, token);
             ok = calls_parse_token(token, &config, &again) && config == want && again.grammar == tape.grammar && calls_draw(b, config, &again, 0) &&
                  strcmp(a->caller.text, b->caller.text) == 0 && strcmp(a->callee.text, b->callee.text) == 0 &&
-                 strcmp(a->around.text, b->around.text) == 0 && calls_order(&tape, &again) == 0;
+                 strcmp(a->around.text, b->around.text) == 0 && calls_order(&tape, &again) == 0 &&
+                 (mode != CALLS_LIMIT_V1 || (b->limit != NULL && strcmp(a->limit->prologue, b->limit->prologue) == 0));
         }
     }
     return ok;
@@ -4091,11 +4627,16 @@ static bool calls_check_tokens(void)
     ok = ok && calls_check_mode(a, b, CALLS_SCOPE_V1, CALLS_CONFIGS * GEN_SCOPE_CASES);
     ok = ok && calls_check_mode(a, b, CALLS_PP_V1, CALLS_CONFIGS * GEN_PP_CASES);
     ok = ok && calls_check_mode(a, b, CALLS_BATCH_V1, CALLS_CONFIGS * GEN_BATCH_CASES);
+    ok = ok && calls_check_mode(a, b, CALLS_NUM_V1, CALLS_AARCH64 * GEN_NUM_CASES);
+    ok = ok && calls_check_mode(a, b, CALLS_LIMIT_V1, CALLS_CONFIGS * GEN_LIMIT_CASES);
     CallsConfig config = CALLS_BASE;
     CallsTape rejected;
     ok = ok && !calls_parse_token("base:scope-v1:!", &config, &rejected) && !calls_parse_token("base:scope-v1x:0", &config, &rejected) &&
          !calls_parse_token("base:pp-v1:!", &config, &rejected) && !calls_parse_token("base:pp-v1x:0", &config, &rejected) &&
-         !calls_parse_token("base:batch-v1:!", &config, &rejected) && !calls_parse_token("base:batch-v1x:0", &config, &rejected);
+         !calls_parse_token("base:batch-v1:!", &config, &rejected) && !calls_parse_token("base:batch-v1x:0", &config, &rejected) &&
+         !calls_parse_token("base:num-v1:!", &config, &rejected) && !calls_parse_token("base:num-v1x:0", &config, &rejected) &&
+         !calls_parse_token("aarch64:num-v1:0", &config, &rejected) && !calls_parse_token("aarch64:num-v1:d", &config, &rejected) &&
+         !calls_parse_token("base:limit-v1:!", &config, &rejected) && !calls_parse_token("base:limit-v1x:0", &config, &rejected);
     printf("  tokens replay their cases: %s\n", ok ? "PASS" : "FAIL");
     calls_delete(a);
     calls_delete(b);
@@ -4351,6 +4892,281 @@ static bool calls_check_batch_groups(CallsCfg cfg)
     return ok;
 }
 
+// Verifies limit-v1 executed pairing counts (separate from expected refusals), bad-diagnostic attribution,
+// full 4-compiler 384-case cycle totals (5,120 pairings), and up-front aarch64+num-v1 CLI rejection.
+static bool calls_check_limit_counts(CallsCfg cfg)
+{
+    bool ok = true;
+    CallsCase* const cases = calloc(GEN_LIMIT_CASES, sizeof(CallsCase));
+    char modes_path[PATH_MAX];
+    char events_path[PATH_MAX];
+    char out_log[PATH_MAX];
+    char err_log[PATH_MAX];
+    snprintf(out_log, sizeof(out_log), "%s/cli_reject.out", cfg.dir);
+    snprintf(err_log, sizeof(err_log), "%s/cli_reject.err", cfg.dir);
+    ok = cases != NULL;
+    // 1. Single above-limit cases (caller active=65, callee active=257) with 3 sides: exactly 6 pairings execute.
+    if (ok)
+    {
+        static const struct
+        {
+            uint32_t number;
+            uint32_t active_half;
+        } single_checks[2] = {
+            { 65, 0 },
+            { 257, 1 },
+        };
+        for (uint32_t k = 0; ok && k < 2; k += 1)
+        {
+            CallsCfg c = cfg;
+            c.jobs = 1;
+            c.cc = c.self;
+            c.cc_args[0] = "fault";
+            c.cc_args[1] = "limit-sound";
+            c.cc_args[2] = c.clang;
+            c.cc_arg_count = 3;
+            c.opt = NULL;
+            c.config = CALLS_BASE;
+            c.mode = CALLS_LIMIT_V1;
+            c.first = single_checks[k].number;
+            c.last = single_checks[k].number;
+            c.known = NULL;
+            c.quiet = true;
+            c.shrink = 0;
+            ok = (size_t)snprintf(c.dir, sizeof(c.dir), "%s/lim_one_%u", cfg.dir, k) < sizeof(c.dir) && mkdir(c.dir, 0755) == 0;
+            memset(cases, 0, sizeof(CallsCase));
+            const bool passed = ok && calls_run(&c, cases);
+            const CallsVerdict* const v = &cases[0].verdict;
+            const uint32_t cc_caller = ((v->ran >> (2 * BUSTER_CALLS_SIDES)) & 0xf) != 0 ? 1 : 0;
+            const uint32_t cc_callee = ((v->ran >> 2) & 0x1111) != 0 ? 1 : 0;
+            ok = ok && passed && (uint32_t)__builtin_popcount(v->ran) == 6 && v->wrong == 0 &&
+                 v->expected_refused[single_checks[k].active_half] == ((uint32_t)1 << 2) &&
+                 v->expected_refused[1 - single_checks[k].active_half] == 0 &&
+                 cc_caller == (single_checks[k].active_half == 0 ? 0 : 1) &&
+                 cc_callee == (single_checks[k].active_half == 1 ? 0 : 1);
+        }
+        printf("  limit-v1 single above-limit pairing counts (6/9 executed): %s\n", ok ? "PASS" : "FAIL");
+    }
+    // 2. Single above-limit bad diagnostic: still only 6 pairings run, while wrong and events preserve attribution.
+    if (ok)
+    {
+        CallsCfg c = cfg;
+        snprintf(events_path, sizeof(events_path), "%s/lim_diag_events.tsv", cfg.dir);
+        c.jobs = 1;
+        c.cc = c.self;
+        c.cc_args[0] = "fault";
+        c.cc_args[1] = "limit-obo-diag";
+        c.cc_args[2] = c.clang;
+        c.cc_arg_count = 3;
+        c.opt = NULL;
+        c.config = CALLS_BASE;
+        c.mode = CALLS_LIMIT_V1;
+        c.first = 76;
+        c.last = 76;
+        c.known = NULL;
+        c.quiet = true;
+        c.shrink = 0;
+        c.search.events = events_path;
+        ok = (size_t)snprintf(c.dir, sizeof(c.dir), "%s/lim_bad_diag", cfg.dir) < sizeof(c.dir) && mkdir(c.dir, 0755) == 0;
+        memset(cases, 0, sizeof(CallsCase));
+        const bool opened = ok && wf_search_open(&c.search, 0);
+        const bool passed = opened && calls_run(&c, cases);
+        const bool closed = opened && wf_search_close(&c.search);
+        char* const etext = closed ? calls_read(events_path) : NULL;
+        const CallsVerdict* const v = &cases[0].verdict;
+        ok = closed && !passed && (uint32_t)__builtin_popcount(v->ran) == 6 &&
+             v->wrong == (BUSTER_CALLS_CALLS(2) | BUSTER_CALLS_PAIR(2, 2)) &&
+             v->expected_refused[0] == ((uint32_t)1 << 2) && v->expected_refused[1] == 0 &&
+             ((v->ran >> (2 * BUSTER_CALLS_SIDES)) & 0xf) == 0 &&
+             strstr(v->reason, "missing 'preprocessor #if nesting depth exceeded'") != NULL &&
+             etext != NULL &&
+             strstr(etext, "\twrong\tO0>clang\t") != NULL &&
+             strstr(etext, "\twrong\tO0>gcc\t") != NULL &&
+             strstr(etext, "\twrong\tO0>O0\t") != NULL &&
+             strstr(etext, "missing 'preprocessor #if nesting depth exceeded'") != NULL &&
+             strstr(etext, "\ntotal\t1\t1\n") != NULL;
+        free(etext);
+        printf("  limit-v1 bad-diagnostic attribution without inflating ran: %s\n", ok ? "PASS" : "FAIL");
+    }
+    // 3. Live 4-compiler limit-sound across all 32 limits x 3 positions (1..96) + callee halves +
+    //    exact 384-case full-cycle calls_report assertion (5,120 pairings, 320/320 buster, threshold 160 vs 159).
+    if (ok)
+    {
+        CallsCfg c = cfg;
+        c.cc = NULL;
+        c.opt = NULL;
+        c.config = CALLS_BASE;
+        c.mode = CALLS_LIMIT_V1;
+        c.first = 1;
+        c.last = GEN_LIMIT_COUNT * GEN_LIMIT_POSITIONS;
+        c.known = NULL;
+        c.quiet = true;
+        c.shrink = 0;
+        ok = (size_t)snprintf(c.dir, sizeof(c.dir), "%s/lim_full", cfg.dir) < sizeof(c.dir) && mkdir(c.dir, 0755) == 0 &&
+             (size_t)snprintf(modes_path, sizeof(modes_path), "%s/modes.tsv", c.dir) < sizeof(modes_path);
+        if (ok)
+        {
+            FILE* const mf = fopen(modes_path, "w");
+            ok = mf != NULL;
+            if (mf != NULL)
+            {
+                fprintf(mf, "vector/base/plain\tO0\t%s\tfault\tlimit-sound\t%s\n", c.self, c.clang);
+                fprintf(mf, "vector/base/plain\tO1\t%s\tfault\tlimit-sound\t%s\n", c.self, c.clang);
+                fprintf(mf, "vector/base/plain\tO2\t%s\tfault\tlimit-sound\t%s\n", c.self, c.clang);
+                fprintf(mf, "vector/base/plain\tO3\t%s\tfault\tlimit-sound\t%s\n", c.self, c.clang);
+                ok = fclose(mf) == 0;
+            }
+        }
+        c.search.modes = modes_path;
+        c.search.profile = "vector/base/plain";
+        memset(cases, 0, GEN_LIMIT_CASES * sizeof(CallsCase));
+        const bool opened = ok && wf_search_open(&c.search, 5);
+        const bool passed = opened && calls_run(&c, cases);
+        CallsCase sample_below = cases[0];
+        CallsCase sample_at = cases[GEN_LIMIT_COUNT];
+        CallsCase sample_above_caller = cases[2 * GEN_LIMIT_COUNT];
+        CallsCase sample_above_callee = { 0 };
+        uint32_t pairings = 0;
+        uint32_t by_caller[BUSTER_CALLS_SIDES] = { 0 };
+        uint32_t by_callee[BUSTER_CALLS_SIDES] = { 0 };
+        uint32_t exp_caller[BUSTER_CALLS_SIDES] = { 0 };
+        uint32_t exp_callee[BUSTER_CALLS_SIDES] = { 0 };
+        ok = opened && passed;
+        for (uint32_t i = 0; ok && i < GEN_LIMIT_COUNT * GEN_LIMIT_POSITIONS; i += 1)
+        {
+            const CallsVerdict* const v = &cases[i].verdict;
+            const uint32_t pos = i / GEN_LIMIT_COUNT;
+            const uint32_t want_ran = pos == 2 ? 8 : 16;
+            const uint32_t want_exp = pos == 2 ? (((uint32_t)1 << 2) | ((uint32_t)1 << 3)) : 0;
+            ok = calls_right(v) && (uint32_t)__builtin_popcount(v->ran) == want_ran &&
+                 v->expected_refused[0] == want_exp && v->expected_refused[1] == 0;
+            pairings += (uint32_t)__builtin_popcount(v->ran);
+            for (uint32_t side = 0; side < BUSTER_CALLS_SIDES; side += 1)
+            {
+                by_caller[side] += ((v->ran >> (side * BUSTER_CALLS_SIDES)) & 0xf) != 0 ? 1 : 0;
+                by_callee[side] += ((v->ran >> side) & 0x1111) != 0 ? 1 : 0;
+                exp_caller[side] += ((v->expected_refused[0] >> side) & 1) != 0 ? 1 : 0;
+                exp_callee[side] += ((v->expected_refused[1] >> side) & 1) != 0 ? 1 : 0;
+            }
+        }
+        ok = ok && pairings == 1280 &&
+             by_caller[0] == 96 && by_callee[0] == 96 && by_caller[1] == 96 && by_callee[1] == 96 &&
+             by_caller[2] == 64 && by_callee[2] == 96 && by_caller[3] == 64 && by_callee[3] == 96 &&
+             exp_caller[2] == 32 && exp_callee[2] == 0 && exp_caller[3] == 32 && exp_callee[3] == 0;
+        static const struct
+        {
+            uint32_t number;
+            uint32_t want_ran;
+            uint32_t want_exp;
+        } callee_checks[] = {
+            { 224, 16, 0 },
+            { 256, 16, 0 },
+            { 257, 8, ((uint32_t)1 << 2) | ((uint32_t)1 << 3) },
+            { 353, 8, ((uint32_t)1 << 2) | ((uint32_t)1 << 3) },
+        };
+        for (uint32_t k = 0; ok && k < BUSTER_CALLS_COUNT(callee_checks); k += 1)
+        {
+            CallsCfg cc_one = c;
+            cc_one.jobs = 1;
+            cc_one.first = callee_checks[k].number;
+            cc_one.last = callee_checks[k].number;
+            CallsCase one = { 0 };
+            ok = (size_t)snprintf(cc_one.dir, sizeof(cc_one.dir), "%s/lim_cal_%u", cfg.dir, k) < sizeof(cc_one.dir) && mkdir(cc_one.dir, 0755) == 0 &&
+                 calls_run(&cc_one, &one) && calls_right(&one.verdict) &&
+                 (uint32_t)__builtin_popcount(one.verdict.ran) == callee_checks[k].want_ran &&
+                 one.verdict.expected_refused[0] == 0 &&
+                 one.verdict.expected_refused[1] == callee_checks[k].want_exp;
+            if (ok && callee_checks[k].number == 257)
+            {
+                sample_above_callee = one;
+            }
+        }
+        if (ok)
+        {
+            for (uint32_t i = 0; i < GEN_LIMIT_CASES; i += 1)
+            {
+                uint8_t draws[GEN_LIMIT_DRAWS] = { 0 };
+                (void)gen_limit_prefix(draws, i + 1);
+                const uint32_t pos = draws[GEN_LIMIT_POS];
+                const uint32_t active_half = draws[GEN_LIMIT_PLACE] == 0 ? 0 : 1;
+                cases[i] = pos == 0 ? sample_below : pos == 1 ? sample_at : active_half == 0 ? sample_above_caller : sample_above_callee;
+            }
+            CallsRefusals empty_ref = { 0 };
+            CallsList empty_list = { 0 };
+            CallsCfg rep_cfg = c;
+            rep_cfg.first = 1;
+            rep_cfg.last = GEN_LIMIT_CASES;
+            rep_cfg.refusals = &empty_ref;
+            char rep_log[PATH_MAX];
+            snprintf(rep_log, sizeof(rep_log), "%s/lim_full_report.log", cfg.dir);
+            (void)fflush(NULL);
+            const pid_t pid = fork();
+            if (pid == 0)
+            {
+                const int fd = open(rep_log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                bool rep_ok = fd >= 0 && dup2(fd, STDOUT_FILENO) >= 0 && dup2(fd, STDERR_FILENO) >= 0;
+                if (fd >= 0)
+                {
+                    (void)close(fd);
+                }
+                rep_ok = rep_ok && calls_report(&rep_cfg, cases, GEN_LIMIT_CASES, &empty_list);
+                // Threshold check on runnable cases (320): 160 passes, 159 fails.
+                uint32_t dropped = 0;
+                for (uint32_t i = 0; rep_ok && i < GEN_LIMIT_CASES && dropped < 160; i += 1)
+                {
+                    if (cases[i].verdict.expected_refused[0] == 0 && ((cases[i].verdict.ran >> (2 * BUSTER_CALLS_SIDES)) & 0xf) != 0)
+                    {
+                        cases[i].verdict.ran &= ~((uint32_t)0xf << (2 * BUSTER_CALLS_SIDES));
+                        dropped += 1;
+                    }
+                }
+                rep_ok = rep_ok && calls_report(&rep_cfg, cases, GEN_LIMIT_CASES, &empty_list);
+                bool dropped_one = false;
+                for (uint32_t i = 0; rep_ok && !dropped_one && i < GEN_LIMIT_CASES; i += 1)
+                {
+                    if (cases[i].verdict.expected_refused[0] == 0 && ((cases[i].verdict.ran >> (2 * BUSTER_CALLS_SIDES)) & 0xf) != 0)
+                    {
+                        cases[i].verdict.ran &= ~((uint32_t)0xf << (2 * BUSTER_CALLS_SIDES));
+                        dropped_one = true;
+                    }
+                }
+                rep_ok = rep_ok && dropped_one && !calls_report(&rep_cfg, cases, GEN_LIMIT_CASES, &empty_list);
+                (void)fflush(NULL);
+                _exit(rep_ok ? 0 : 1);
+            }
+            int st = 0;
+            ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+            char* const rtext = ok ? calls_read(rep_log) : NULL;
+            ok = rtext != NULL &&
+                 strstr(rtext, "wf_calls base/limit-v1: 384 signatures, 5120 pairings run, 0 wrong; the cases that ran, as caller and callee: clang 384 384 gcc 384 384 cc 320 320 opt 320 320") != NULL &&
+                 strstr(rtext, "took part in fewer than half") != NULL;
+            free(rtext);
+        }
+        if (opened)
+        {
+            (void)wf_search_close(&c.search);
+        }
+        printf("  limit-v1 4-compiler 32-limit run + full 384-case cycle report (5,120 pairings, 320/320 buster): %s\n", ok ? "PASS" : "FAIL");
+    }
+    // 4. Reject aarch64 + num-v1 up front for both run and replay.
+    if (ok)
+    {
+        char* const run_argv[] = { cfg.self, "run", "--config", "aarch64", "--mode", "num-v1", "--cases", "14..14", NULL };
+        char* const rep_argv[] = { cfg.self, "replay", "aarch64:num-v1:d", NULL };
+        const int st_run = calls_exec(run_argv, out_log, err_log);
+        char* const run_err = calls_read(err_log);
+        const int st_rep = calls_exec(rep_argv, out_log, err_log);
+        char* const rep_err = calls_read(err_log);
+        ok = st_run == 2 && run_err != NULL && strstr(run_err, "not supported for --config aarch64") != NULL &&
+             st_rep == 2 && rep_err != NULL && strstr(rep_err, "not supported for --config aarch64") != NULL;
+        free(run_err);
+        free(rep_err);
+        printf("  num-v1 rejects aarch64 on run and replay: %s\n", ok ? "PASS" : "FAIL");
+    }
+    free(cases);
+    return ok;
+}
+
 static bool calls_self_test(const CallsCfg* cfg)
 {
     bool ok = calls_check_tokens();
@@ -4376,6 +5192,7 @@ static bool calls_self_test(const CallsCfg* cfg)
         ok = WIFEXITED(status) && WEXITSTATUS(status) == 0 && ok;
     }
     ok = calls_check_batch_groups(*cfg) && ok;
+    ok = calls_check_limit_counts(*cfg) && ok;
     printf("wf_calls self-test: %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
@@ -4409,7 +5226,9 @@ static bool calls_option(CallsCfg* cfg, const char* name, const char* value)
         const CallsMode next = strcmp(value, "abi-v1") == 0 ? CALLS_ABI_V1 :
                                strcmp(value, "scope-v1") == 0 ? CALLS_SCOPE_V1 :
                                strcmp(value, "pp-v1") == 0 ? CALLS_PP_V1 :
-                               strcmp(value, "batch-v1") == 0 ? CALLS_BATCH_V1 : CALLS_RANDOM;
+                               strcmp(value, "batch-v1") == 0 ? CALLS_BATCH_V1 :
+                               strcmp(value, "num-v1") == 0 ? CALLS_NUM_V1 :
+                               strcmp(value, "limit-v1") == 0 ? CALLS_LIMIT_V1 : CALLS_RANDOM;
         ok = cfg->mode == CALLS_RANDOM && next != CALLS_RANDOM;
         if (ok)
         {
@@ -4514,8 +5333,10 @@ int main(int argc, char** argv)
         const bool has_seed = cfg.search.seed != 0;
         const CallsConfig active_config = replay ? token_config : cfg.config;
         const bool aarch64 = active_config == CALLS_AARCH64;
+        const bool aarch64_num = (run && cfg.config == CALLS_AARCH64 && cfg.mode == CALLS_NUM_V1) ||
+                                 (replay && argc > 2 && strncmp(argv[2], "aarch64:num-v1:", sizeof("aarch64:num-v1:") - 1) == 0);
         const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
-        ok = ok && length > 0 && (!run || (cfg.has_config && cfg.has_cases));
+        ok = ok && !aarch64_num && length > 0 && (!run || (cfg.has_config && cfg.has_cases));
         ok = ok && (cfg.mode == CALLS_RANDOM || (run && cfg.known == NULL));
         ok = ok && (!cfg.replay_shrink || replay);
         ok = ok && (!replay || !cfg.has_config || cfg.config == token_config);
@@ -4537,7 +5358,11 @@ int main(int argc, char** argv)
         }
         if (!ok)
         {
-            fprintf(stderr, "usage: wf_calls run --config base|v3|v4|aarch64 [--mode abi-v1|scope-v1|pp-v1|batch-v1] --cases A..B | replay TOKEN | self-test\n"
+            if (aarch64_num)
+            {
+                fprintf(stderr, "wf_calls: num-v1 expects x86-64 x87 long double layout and is not supported for --config aarch64\n");
+            }
+            fprintf(stderr, "usage: wf_calls run --config base|v3|v4|aarch64 [--mode abi-v1|scope-v1|pp-v1|batch-v1|num-v1|limit-v1] --cases A..B | replay TOKEN | self-test\n"
                             "       [--cc BIN] [--opt BIN] [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n"
                             "       [--modes FILE --profile HOST/TARGET/RELOCATION] [--seed N] [--events FILE]\n");
         }

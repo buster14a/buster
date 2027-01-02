@@ -428,6 +428,165 @@ alone-vs-batch object-byte comparison in `wf_gen`, `wf_calls` (`base:batch-v1:5`
 group reproducer (range, seed and configuration) both when isolated cases pass and alongside an
 unrelated singleton refusal or optimizer fallback.
 
+## Numbers (#5715, G2)
+
+In `num-v1` each case constructs an exact numeric boundary value (compile-time `static const` or
+runtime via `volatile`), copies its representation bytes (`memcpy` of `sizeof(T)` bytes, or the 10
+value bytes of x87 `long double` so the 6 unspecified padding bytes are excluded), compares every
+copied byte directly against the shared table's exact byte array (`nb_exp`), and folds matching
+bytes with base 131 modulo `1000000007` plus the tape's scale factor `step` (1–7). Any byte mismatch
+propagates a distinct out-of-range value (`1000000007 + (((k + 1) << 8) | got)`) independently of
+the hash, so hash collisions cannot mask a wrong representation. Because the `long double` table
+models x86-64's 80-bit x87 representation (10 value bytes), `wf_calls` rejects `--config aarch64
+--mode num-v1` and `aarch64:num-v1:...` up front. Every bit of an integer endpoint, sign-bit
+neighbor, IEEE-754 tie-to-even midpoint, subnormal boundary or integer-to-float rounding boundary
+is verified directly against the shared table's exact byte pattern across `clang`, `gcc`,
+`buster-cc` and `buster-opt`.
+
+The [shared tables](../../src/tests/compiler/gen_model.h) draw 896 cases per cycle, crossing all 14
+shared scalar types (`BUSTER_GEN_ABI_TYPES`) with 8 boundary points per type, 2 evaluation modes
+(compile-time constant vs runtime), 2 operand forms (direct vs pointer read) and 2 call positions
+(argument vs return).
+
+| Group | Types | 8 boundary points per type |
+| --- | --- | --- |
+| Signed integers | `int`, `long`, `signed char`, `short`, `__int128` | `0`, `1`, `-1`, `MIN`, `MIN + 1`, `MAX - 1`, `MAX`, width-transition neighbor (`-32769`, `2147483648L`, `-2`, `-129`, `1 << 63`) |
+| Unsigned integers | `unsigned`, `unsigned long`, `unsigned char`, `unsigned short`, `unsigned __int128` | `0`, `1`, narrower-width wrap (`65536U`, `4294967296UL`, `2`, `256`, `1 << 64`), `SIGN_BIT - 1`, `SIGN_BIT`, `SIGN_BIT + 1`, `MAX - 1`, `MAX` |
+| Boolean | `_Bool` | `0`, `1`, `2`, `-1`, `256`, `4294967296UL`, `0.5`, `-0.0` |
+| Floating-point | `float`, `double`, `long double` | Hex tie-to-even down and up, hex half + sticky bit, decimal exact tie-to-even down and up, decimal half + sticky, subnormal boundary (`0x1.000001p-150f`, `0x1.000001p-1075`, `0x1.000001p-16446L`), integer-to-float tie-to-even midpoint |
+
+Cases 1–112 cover all 14 types × 8 points at compile time (direct, argument); 113–224 repeat them at
+runtime. Cases 225–448 repeat 1–224 through a pointer read (`*npv`). Cases 1–448 pass `trace` as an
+argument; cases 449–896 return it from the callee. For example, case 43 tests `INT_MIN`
+(`-2147483647 - 1`, bytes `00 00 00 80`, scale-1 hash **579506154**); case 53 tests the exact
+53-bit `double` decimal midpoint `1.00000000000000011102230246251565404236316680908203125`
+(rounding ties-to-even to `1.0`, scale-1 hash **912348447**).
+
+```sh
+modes=src/samples/compiler/search/modes.tsv
+build/wf_gen run --mode num-v1 --cases 1..896 --seed 5715 --modes "$modes" --profile vector/base/plain --level O2
+build/wf_calls run --config base --mode num-v1 --cases 1..896 --seed 5715 --modes "$modes" --profile vector/base/plain
+build/wf_gen replay num-v1:030004 --modes "$modes" --profile vector/base/plain --level O2
+build/wf_calls replay base:num-v1:03000021 --modes "$modes" --profile vector/base/plain
+build/wf_sema --unit num-v1 43 > build/num.c
+clang -std=c17 -pedantic-errors -Wall -Wextra -Werror build/num.c -o build/num && build/num
+```
+
+To see planted numeric off-by-one and hash-collision faults caught, shrunk and replayed across
+`wf_gen`, `wf_calls` and `wf_sema`, run:
+
+```sh
+build/wf_gen replay num-v1:030115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg num-int-obo --wf-arg clang
+build/wf_gen replay num-v1:900115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg num-fp-mid --wf-arg clang
+build/wf_gen replay num-v1:a30115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg num-dec-mid --wf-arg clang
+build/wf_gen replay num-v1:171115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg num-rt-obo --wf-arg clang
+build/wf_gen replay num-v1:710115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg num-hash-col --wf-arg clang
+```
+
+They shrink to `num-v1:03` (`INT_MIN` off by one), `num-v1:9` (`float` hex midpoint), `num-v1:a3`
+(`double` decimal midpoint), `num-v1:171` (runtime `2147483648L` off by one) and `num-v1:71`
+(case 22 `(unsigned short)1` -> `33536`, bytes `01 00` vs `00 83`, which collide at base-131 hash
+`2265253` and are caught by the direct byte comparison); `wf_calls self-test` plants all five across
+caller and callee sides (`base:num-v1:03`, `base:num-v1:90001`, `base:num-v1:a3`,
+`base:num-v1:17101`, `base:num-v1:71`) and `wf_sema --self-test` verifies all five as `wrong value`.
+
+## Limits (#5715, G2)
+
+In `limit-v1` each of the 32 registered Wavefront compiler limits in
+[`gen_limit_registry`](../../src/tests/compiler/gen_model.h) is exercised in isolation just below
+(`below`), at (`at`) and just above (`above`) its documented bound across direct vs pointer reads and
+argument vs return call positions (32 × 3 × 2 × 2 = **384** cases per cycle). Every `below`, `at` and
+`above` case is valid C17 that `clang` and `gcc` must compile, link and execute to the predicted
+value. The compiler under test must:
+
+- **`below` and `at`**: exit 0, emit a valid ELF object, link, execute and match the predicted value
+  (in `wf_calls`, `--opt-report` checks only the numbered `c0`/`f0`/`g0` call-boundary wrappers, not
+  the `lim_run`/`lim_*` probe helpers; on `buster-opt -O2`, 62 of 64 `below`/`at` probes have zero
+  fallbacks inside `lim_*` and only `cleanups` emits `'lim_run' takes -O0's code: a local
+  declaration's attribute`);
+- **`above`**: exit **1** (never 0, never crash), emit **no** object file, and print a diagnostic
+  containing the registry's exact message (`entry.diag`). In `wf_calls`, expected above-limit
+  refusals are tracked separately from executed pairings (`ran`), so a sound four-compiler 384-case
+  cycle executes **5,120** pairings (`256 × 16 + 128 × 8`, with `cc` and `opt` participating in 320
+  cases as caller and 320 as callee).
+
+| Cases (below / at / above) | Registered limit | Bounds (`below` / `at` / `above`) |
+| --- | --- | --- |
+| 1 / 33 / 65 | `fn-params` (`BUSTER_WF_MAX_PARAMS`) | 127 / 128 / 129 |
+| 2 / 34 / 66 | `call-args` (`BUSTER_WF_MAX_PARAMS`) | 127 / 128 / 129 |
+| 3 / 35 / 67 | `pp-params` (`BUSTER_WF_PP_MAX_PARAMS`) | 127 / 128 / 129 |
+| 4 / 36 / 68 | `array-dims-row` (`BUSTER_WF_MAX_DIMS`) | 15 / 16 / 17 |
+| 5 / 37 / 69 | `array-dims-total` (`BUSTER_WF_DECL_DIMS`) | 63 / 64 / 65 |
+| 6 / 38 / 70 | `qualified-stars` (`BUSTER_WF_QUALIFIED_STARS`) | 15 / 16 / 17 |
+| 7 / 39 / 71 | `decl-parens` (`BUSTER_WF_DECL_LEVELS - 1`) | 62 / 63 / 64 |
+| 8 / 40 / 72 | `struct-nest` (`BUSTER_WF_STRUCT_NEST_MAX`) | 63 / 64 / 65 |
+| 9 / 41 / 73 | `paren-depth` (`BUSTER_WF_PLACE_DEPTHS - 1`) | 254 / 255 / 256 |
+| 10 / 42 / 74 | `brace-depth` (`BUSTER_WF_PLACE_DEPTHS - 2`) | 252 / 253 / 254 |
+| 11 / 43 / 75 | `expr-stack` (`BUSTER_WF_EXPR_OSP_LIMIT + 1`) | 62 / 63 / 64 |
+| 12 / 44 / 76 | `pp-if-depth` (`pp_if_stack`, `#if 0`/`#elif 1`) | 63 / 64 / 65 |
+| 13 / 45 / 77 | `include-depth` (`BUSTER_WF_MAX_INC_DEPTH - 1`) | 62 / 63 / 64 |
+| 14 / 46 / 78 | `pragma-pack-stack` (`pragma_pack_stk`) | 15 / 16 / 17 |
+| 15 / 47 / 79 | `pragma-vis-stack` (`pragma_visibility_stk`) | 15 / 16 / 17 |
+| 16 / 48 / 80 | `push-macro-stack` (`BUSTER_WF_MAX_PUSH_MACROS`) | 127 / 128 / 129 |
+| 17 / 49 / 81 | `pragma-weak` (`BUSTER_WF_MAX_PRAGMA_WEAK`) | 63 / 64 / 65 |
+| 18 / 50 / 82 | `init-fns` (`BUSTER_WF_MAX_INIT_FNS`) | 63 / 64 / 65 |
+| 19 / 51 / 83 | `extra-sections` (`BUSTER_WF_MAX_EXTRA_SECS`) | 31 / 32 / 33 |
+| 20 / 52 / 84 | `section-objs` (`BUSTER_WF_MAX_SEC_OBJS`) | 255 / 256 / 257 |
+| 21 / 53 / 85 | `align-bytes` (`wf_req_align_check_cold`) | 2048 / 4096 / 8192 |
+| 22 / 54 / 86 | `vector-bytes` (`BUSTER_WF_MAX_VECTOR`) | 2048 / 4096 / 8192 |
+| 23 / 55 / 87 | `offsetof-dyn` (`wf_offsetof_dyn_subscripts`) | 7 / 8 / 9 |
+| 24 / 56 / 88 | `desig-ranges` (`BUSTER_WF_INIT_RANGES`) | 2 / 3 / 4 |
+| 25 / 57 / 89 | `cleanups` (`BUSTER_WF_MAX_CLEANUPS`) | 511 / 512 / 513 |
+| 26 / 58 / 90 | `sym-aliases` (`BUSTER_WF_MAX_SYM_ALIASES`) | 255 / 256 / 257 |
+| 27 / 59 / 91 | `fn-aligns` (`BUSTER_WF_MAX_FN_ALIGNS`) | 1023 / 1024 / 1025 |
+| 28 / 60 / 92 | `cli-inc-dirs` (`BUSTER_WF_MAX_INC_DIRS`, `-I`) | 63 / 64 / 65 |
+| 29 / 61 / 93 | `cli-undefs` (`BUSTER_WF_CLI_MAX_UNDEFS`, `-U`) | 63 / 64 / 65 |
+| 30 / 62 / 94 | `cli-includes` (`BUSTER_WF_CLI_MAX_INCLUDES`, `-include`) | 15 / 16 / 17 |
+| 31 / 63 / 95 | `cli-dep-targets` (`BUSTER_WF_CLI_MAX_TARGETS`, `-MD -MT`) | 15 / 16 / 17 |
+| 32 / 64 / 96 | `cli-defines` (`BUSTER_WF_MAX_CLI_DEFS`, `-D`) | 253 / 254 / 255 |
+
+Cases 97–192 repeat 1–96 reading `lim_v` through a pointer (`*lim_p`). Cases 1–192 pass `trace` as
+an argument; cases 193–384 return it from the callee. High-count entries (`init-fns`, `section-objs`,
+`cleanups`, `sym-aliases`, `fn-aligns`) expand through a compact macro ladder and observe both the
+first and last items so silent truncation is caught.
+
+```sh
+modes=src/samples/compiler/search/modes.tsv
+build/wf_gen run --mode limit-v1 --cases 1..384 --seed 5715 --modes "$modes" --profile vector/base/plain --level O2
+build/wf_calls run --config base --mode limit-v1 --cases 1..384 --seed 5715 --modes "$modes" --profile vector/base/plain
+build/wf_gen replay limit-v1:02002 --modes "$modes" --profile vector/base/plain --level O2
+build/wf_calls replay base:limit-v1:0200311 --modes "$modes" --profile vector/base/plain
+build/wf_sema --unit limit-v1 65
+build/wf_sema --limits build/vector/buster-opt clang 1..384 -- -O2 --opt-verify
+```
+
+The three self-tests fingerprint G1 (`886c9a140`), `abi-v1` (`3725e507f`), `scope-v1` (`dc328c55f`),
+`pp-v1` (`6db27d655`) and `batch-v1` (`7e222ee5a`). The new modes stay outside the frozen semantic
+matrices, numbered known lists and scheduled modes.
+
+To see planted limit off-by-ones caught, shrunk and replayed (via structural checking in
+`gen_limit_standin_check`, with no magic comments), run:
+
+```sh
+build/wf_gen replay limit-v1:31115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg limit-obo-tight --wf-arg clang
+build/wf_gen replay limit-v1:02115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg limit-obo-loose --wf-arg clang
+build/wf_gen replay limit-v1:r2115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg limit-obo-cli --wf-arg clang
+build/wf_gen replay limit-v1:b2115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg limit-obo-diag --wf-arg clang
+build/wf_gen replay limit-v1:91115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg limit-obo-wrap --wf-arg clang
+build/wf_sema --limits build/wf_sema clang 36 -- --fault-limit limit-obo-tight clang
+```
+
+`limit-obo-tight` refuses `array-dims-row` at 16 (`at`) and shrinks to `limit-v1:31` (`refused`).
+`limit-obo-loose` accepts `fn-params` at 129 (`above`) and shrinks to `limit-v1:02` (`wrong`).
+`limit-obo-cli` accepts 65 `-I` directories (`above`) and shrinks to `limit-v1:r2` (`wrong`).
+`limit-obo-diag` refuses `pp-if-depth` at 65 with `#endif without #if` instead of the registered
+diagnostic and shrinks to `limit-v1:b2` (`wrong`). `limit-obo-wrap` silently miscompiles
+`brace-depth` at 253 (`at`) and shrinks to `limit-v1:91` (`wrong`). `wf_calls self-test` plants all
+five across caller and callee sides (`base:limit-v1:31`, `base:limit-v1:02`, `base:limit-v1:r201`,
+`base:limit-v1:b2`, `base:limit-v1:9101`) alongside a passing `limit-sound` control on both halves,
+and `wf_sema --self-test` verifies `limit-sound` across all 96 `(limit, pos)` pairs and all five
+planted faults.
+
 ## Fixtures and planted-fault proof
 
 ```sh

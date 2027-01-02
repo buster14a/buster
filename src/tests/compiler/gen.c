@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Generated C expressions and initializers, from a compiler under test against clang and gcc (#5638).
 //
-//   wf_gen run --mode init|expr|wide|abi-v1|scope-v1|pp-v1|batch-v1 --cases A..B [options]    cases A to B, shrinking each failure
+//   wf_gen run --mode init|expr|wide|abi-v1|scope-v1|pp-v1|batch-v1|num-v1|limit-v1 --cases A..B [options]    cases A to B, shrinking each failure
 //   wf_gen replay TOKEN [options]                         one program, and what each compiler makes of it
 //   wf_gen self-test [options]                            a sound compiler passes, and planted faults are found and shrunk
 //
@@ -26,6 +26,8 @@
 //   scope-v1 the sequence of values read across block entries and exits, as an argument or result.
 //   pp-v1 C17 macro rescanning, token pasting and stringification, as an argument or result.
 //   batch-v1 object-byte and value isolation after another unit with different macros, headers or flags.
+//   num-v1 integer endpoints and neighbors and floating-point midpoints, compile-time and runtime, as an argument or result.
+//   limit-v1 each registered compiler limit just below, at and above its bound, as an argument or result.
 //
 // The judge (gen_judge) puts many cases in a unit. clang and gcc drop the lines that they refuse. The compiler under test must
 // accept the rest: a unit that it refuses is halved until the cases at fault are alone. One program prints every case's bytes,
@@ -94,13 +96,15 @@ enum GenMode
     GEN_SCOPE_V1,
     GEN_PP_V1,
     GEN_BATCH_V1,
+    GEN_NUM_V1,
+    GEN_LIMIT_V1,
 };
 
-static const char* const gen_mode_names[] = { "init", "expr", "wide", "abi-v1", "scope-v1", "pp-v1", "batch-v1" };
+static const char* const gen_mode_names[] = { "init", "expr", "wide", "abi-v1", "scope-v1", "pp-v1", "batch-v1", "num-v1", "limit-v1" };
 
 static bool gen_shared_mode(GenMode mode)
 {
-    return mode == GEN_ABI_V1 || mode == GEN_SCOPE_V1 || mode == GEN_PP_V1 || mode == GEN_BATCH_V1;
+    return mode == GEN_ABI_V1 || mode == GEN_SCOPE_V1 || mode == GEN_PP_V1 || mode == GEN_BATCH_V1 || mode == GEN_NUM_V1 || mode == GEN_LIMIT_V1;
 }
 
 typedef struct GenCfg GenCfg;
@@ -344,6 +348,14 @@ static void gen_seed(GenTape* tape, GenMode mode, uint32_t number)
     else if (mode == GEN_BATCH_V1)
     {
         tape->count = gen_batch_prefix(tape->draws, number);
+    }
+    else if (mode == GEN_NUM_V1)
+    {
+        tape->count = gen_num_prefix(tape->draws, number);
+    }
+    else if (mode == GEN_LIMIT_V1)
+    {
+        tape->count = gen_limit_prefix(tape->draws, number);
     }
 }
 
@@ -2119,6 +2131,53 @@ static void gen_batch_expression(Gen* g)
     }
 }
 
+static void gen_num_expression(Gen* g)
+{
+    for (uint32_t i = 0; i < GEN_NUM_DRAWS; i += 1)
+    {
+        (void)gen_pick(g, gen_num_limits[i]);
+    }
+    GenNumCase row;
+    if (gen_num_case(&row, g->tape->draws))
+    {
+        gen_put(g, g->locals, &g->locals_length, "%s", row.text);
+        const GenValue e = {
+            .text = "trace",
+            .type = GEN_T_ULONG,
+            .i = row.expected,
+        };
+        gen_in_place(g, gen_abi_places[g->tape->draws[GEN_NUM_PLACE]].context, e.type, e);
+    }
+    else
+    {
+        g->overflow = true;
+    }
+}
+
+static void gen_limit_expression(Gen* g)
+{
+    for (uint32_t i = 0; i < GEN_LIMIT_DRAWS; i += 1)
+    {
+        (void)gen_pick(g, gen_limit_limits[i]);
+    }
+    GenLimitCase* const row = malloc(sizeof(GenLimitCase));
+    if (row != NULL && gen_limit_case(row, g->tape->draws))
+    {
+        gen_put(g, g->locals, &g->locals_length, "%s", row->body);
+        const GenValue e = {
+            .text = "trace",
+            .type = GEN_T_ULONG,
+            .i = row->expected,
+        };
+        gen_in_place(g, gen_abi_places[g->tape->draws[GEN_LIMIT_PLACE]].context, e.type, e);
+    }
+    else
+    {
+        g->overflow = true;
+    }
+    free(row);
+}
+
 // ---------------------------------------------------------------------------
 // 5. Programs
 // ---------------------------------------------------------------------------
@@ -2197,6 +2256,14 @@ static bool gen_program(Gen* g, GenMode mode, GenTape* tape, uint32_t id)
     else if (mode == GEN_BATCH_V1)
     {
         gen_batch_expression(g);
+    }
+    else if (mode == GEN_NUM_V1)
+    {
+        gen_num_expression(g);
+    }
+    else if (mode == GEN_LIMIT_V1)
+    {
+        gen_limit_expression(g);
     }
     else if (mode == GEN_WIDE && gen_pick(g, 5u) == 4u)
     {
@@ -2802,7 +2869,7 @@ static void gen_batch_clean_out(const char* dir)
     }
 }
 
-static uint32_t gen_test_base_argv(const GenCfg* cfg, char* argv[BUSTER_GEN_ARGS + BUSTER_SEARCH_ARGS + 32])
+static uint32_t gen_test_base_argv(const GenCfg* cfg, char** argv)
 {
     uint32_t n = 0;
     if (cfg->search.modes != NULL)
@@ -3255,6 +3322,294 @@ static bool gen_judge_batch(const GenCfg* cfg, const char* dir, bool quick, uint
     return ok;
 }
 
+static int gen_limit_run_driver(const GenCfg* cfg, const char* cwd, uint32_t entry, uint32_t pos, const char* src_dir, const char* source, const char* object, const char* out_log, const char* err_log)
+{
+    char* argv[BUSTER_GEN_ARGS + BUSTER_SEARCH_ARGS + 360];
+    char flag_buf[260][64];
+    char* flag_args[320];
+    uint32_t n = gen_test_base_argv(cfg, argv);
+    const uint32_t fn = gen_limit_flags_argv(entry, pos, src_dir, flag_buf, flag_args);
+    for (uint32_t i = 0; i < fn; i += 1)
+    {
+        argv[n++] = flag_args[i];
+    }
+    argv[n++] = "-c";
+    argv[n++] = (char*)source;
+    argv[n++] = "-o";
+    argv[n++] = (char*)object;
+    argv[n] = NULL;
+    return gen_exec_in(cwd, argv, out_log, err_log, BUSTER_GEN_SECONDS);
+}
+
+static int gen_limit_run_ref(const char* compiler, bool is_clang, const char* cwd, uint32_t entry, uint32_t pos, const char* src_dir, const char* source, const char* object, const char* out_log, const char* err_log)
+{
+    char* argv[384];
+    char flag_buf[260][64];
+    char* flag_args[320];
+    uint32_t n = 0;
+    argv[n++] = (char*)compiler;
+    argv[n++] = "-std=gnu17";
+    argv[n++] = "-O0";
+    argv[n++] = "-fno-pie";
+    if (is_clang)
+    {
+        argv[n++] = "-ferror-limit=0";
+        argv[n++] = "-fno-caret-diagnostics";
+        argv[n++] = "-Wno-everything";
+        argv[n++] = "-Werror=excess-initializers";
+    }
+    else
+    {
+        argv[n++] = "-fno-diagnostics-show-caret";
+        argv[n++] = "-w";
+    }
+    const uint32_t fn = gen_limit_flags_argv(entry, pos, src_dir, flag_buf, flag_args);
+    for (uint32_t i = 0; i < fn; i += 1)
+    {
+        argv[n++] = flag_args[i];
+    }
+    argv[n++] = "-c";
+    argv[n++] = (char*)source;
+    argv[n++] = "-o";
+    argv[n++] = (char*)object;
+    argv[n] = NULL;
+    return gen_exec_in(cwd, argv, out_log, err_log, BUSTER_GEN_SECONDS);
+}
+
+static bool gen_judge_limit_one(const GenCfg* cfg, const char* dir, bool quick, GenTape* tape, GenVerdict* verdict)
+{
+    Gen* const g = gen_new();
+    GenUnit* const u = calloc(1, sizeof(GenUnit));
+    GenAnswers* const answers = calloc(3, sizeof(GenAnswers));
+    GenLimitCase* const row = calloc(1, sizeof(GenLimitCase));
+    char src_dir[PATH_MAX];
+    char out_dir[PATH_MAX];
+    char target_c[PATH_MAX];
+    char clang_o[PATH_MAX];
+    char gcc_o[PATH_MAX];
+    char test_o[PATH_MAX];
+    char clang_d[PATH_MAX];
+    char gcc_d[PATH_MAX];
+    char test_d[PATH_MAX];
+    char out_log[PATH_MAX];
+    char err_log[PATH_MAX];
+    snprintf(src_dir, sizeof(src_dir), "%s/lim_src", dir);
+    snprintf(out_dir, sizeof(out_dir), "%s/lim_out", dir);
+    snprintf(target_c, sizeof(target_c), "%s/target.c", src_dir);
+    snprintf(clang_o, sizeof(clang_o), "%s/clang.o", dir);
+    snprintf(gcc_o, sizeof(gcc_o), "%s/gcc.o", dir);
+    snprintf(test_o, sizeof(test_o), "%s/test.o", dir);
+    snprintf(clang_d, sizeof(clang_d), "%s/clang.d", dir);
+    snprintf(gcc_d, sizeof(gcc_d), "%s/gcc.d", dir);
+    snprintf(test_d, sizeof(test_d), "%s/test.d", dir);
+    snprintf(out_log, sizeof(out_log), "%s/lim.out", dir);
+    snprintf(err_log, sizeof(err_log), "%s/lim.log", dir);
+    *verdict = (GenVerdict){
+        .result = GEN_RIGHT,
+    };
+    bool ok = u != NULL && answers != NULL && row != NULL;
+    if (ok)
+    {
+        u->cfg = cfg;
+        u->mode = GEN_LIMIT_V1;
+        u->dir = dir;
+        u->count = 1;
+        u->verdicts = verdict;
+        const bool fits = gen_program(g, GEN_LIMIT_V1, tape, 0) && gen_limit_case(row, tape->draws);
+        u->lines[0] = strdup(g->text);
+        u->expect[0] = malloc(sizeof(g->expect));
+        ok = u->lines[0] != NULL && u->expect[0] != NULL;
+        if (ok)
+        {
+            memcpy(u->expect[0], g->expect, sizeof(g->expect));
+            u->expect_count[0] = g->expect_count;
+            u->in_reference[0] = fits;
+            u->in_test[0] = fits;
+        }
+        if (ok && !fits)
+        {
+            verdict->result = GEN_INVALID;
+            snprintf(verdict->reason, BUSTER_GEN_REASON, "too large");
+        }
+    }
+    if (ok && u->in_reference[0])
+    {
+        gen_remove_dir(src_dir, 2);
+        (void)unlink(clang_o);
+        (void)unlink(gcc_o);
+        (void)unlink(test_o);
+        (void)unlink(clang_d);
+        (void)unlink(gcc_d);
+        (void)unlink(test_d);
+        ok = gen_main_object(u) && gen_limit_write_files(src_dir, row->entry, row->pos) && gen_batch_mkdir(out_dir) &&
+             gen_write_unit_ex(u, row->prologue, u->in_reference, 0, 1, target_c, u->line_begin, u->line_end);
+        if (ok && !quick)
+        {
+            const int st_c = gen_limit_run_ref(cfg->clang, true, out_dir, row->entry, row->pos, "../lim_src", "../lim_src/target.c", "../clang.o", out_log, err_log);
+            if (st_c == 127 || st_c < 0)
+            {
+                ok = false;
+            }
+            else if (st_c != 0)
+            {
+                verdict->result = GEN_INVALID;
+                verdict->ref_crash = st_c > 128;
+                snprintf(verdict->reason, BUSTER_GEN_REASON, "clang failed on limit %s (status %d)", gen_limit_registry[row->entry].name, st_c);
+            }
+            else
+            {
+                const int st_g = gen_limit_run_ref(cfg->gcc, false, out_dir, row->entry, row->pos, "../lim_src", "../lim_src/target.c", "../gcc.o", out_log, err_log);
+                if (st_g == 127 || st_g < 0)
+                {
+                    ok = false;
+                }
+                else if (st_g != 0)
+                {
+                    verdict->result = GEN_INVALID;
+                    verdict->ref_crash = st_g > 128;
+                    snprintf(verdict->reason, BUSTER_GEN_REASON, "gcc failed on limit %s (status %d)", gen_limit_registry[row->entry].name, st_g);
+                }
+                else
+                {
+                    ok = gen_answers(u, "clang", "165", &answers[0]) && gen_answers(u, "gcc", "90", &answers[1]);
+                    if (ok && (answers[0].status != 0 || answers[1].status != 0))
+                    {
+                        fprintf(stderr, "wf_gen: a reference program ended with status %d or %d\n", answers[0].status, answers[1].status);
+                        ok = false;
+                    }
+                    else if (ok && row->pos == 2)
+                    {
+                        const int32_t sz = answers[0].size[0];
+                        if (sz < 0 || answers[1].size[0] != sz || memcmp(answers[0].data + answers[0].offset[0], answers[1].data + answers[1].offset[0], (size_t)sz) != 0)
+                        {
+                            verdict->result = GEN_DISAGREE;
+                            snprintf(verdict->reason, BUSTER_GEN_REASON, "clang and gcc differ on above limit %s", gen_limit_registry[row->entry].name);
+                        }
+                        else if ((uint32_t)sz != u->expect_count[0] * 8 || memcmp(answers[0].data + answers[0].offset[0], u->expect[0], (size_t)sz) != 0)
+                        {
+                            verdict->result = GEN_MODEL;
+                            snprintf(verdict->reason, BUSTER_GEN_REASON, "clang and gcc agree on another value than the generator's");
+                        }
+                    }
+                }
+            }
+        }
+        if (ok && verdict->result == GEN_RIGHT)
+        {
+            const GenLimitEntry* const e = &gen_limit_registry[row->entry];
+            const int st = gen_limit_run_driver(cfg, out_dir, row->entry, row->pos, "../lim_src", "../lim_src/target.c", "../test.o", out_log, err_log);
+            if (st == 127 || st < 0)
+            {
+                ok = false;
+            }
+            else if (row->pos < 2)
+            {
+                if (st != 0)
+                {
+                    size_t bytes = 0;
+                    char* const text = gen_read(err_log, &bytes);
+                    if (text != NULL)
+                    {
+                        text[strcspn(text, "\n")] = '\0';
+                    }
+                    const char* const place = text != NULL ? strstr(text, "): ") : NULL;
+                    verdict->result = st > 128 ? GEN_CRASH : GEN_REFUSED;
+                    snprintf(verdict->reason, BUSTER_GEN_REASON, "compiler's status %d: %.150s", st, place != NULL ? place + 3 : text != NULL ? text : "");
+                    free(text);
+                }
+                else if (!gen_batch_check_object(test_o, "object", verdict->reason, sizeof(verdict->reason)))
+                {
+                    verdict->result = GEN_WRONG;
+                }
+                else
+                {
+                    ok = gen_answers(u, "test", "195", &answers[2]);
+                    if (ok && quick)
+                    {
+                        ok = gen_expected(u, &answers[0]) && gen_expected(u, &answers[1]);
+                    }
+                    if (ok)
+                    {
+                        gen_compare(u, 0, &answers[0], &answers[1], &answers[2]);
+                        if (answers[2].size[0] != -2 && answers[2].status != 0)
+                        {
+                            if (verdict->result == GEN_RIGHT)
+                            {
+                                verdict->result = GEN_CRASH;
+                                snprintf(verdict->reason, BUSTER_GEN_REASON, "every case is answered, and the program ends with status %d", answers[2].status);
+                            }
+                            else
+                            {
+                                verdict->unit_status = answers[2].status;
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                size_t bytes = 0;
+                char* const text = gen_read(err_log, &bytes);
+                const bool has_obj = access(test_o, F_OK) == 0;
+                if (st > 128)
+                {
+                    verdict->result = GEN_CRASH;
+                    snprintf(verdict->reason, BUSTER_GEN_REASON, "above limit %s (%u): compiler crashed (status %d)", e->name, row->count, st);
+                }
+                else if (st == 0)
+                {
+                    verdict->result = GEN_WRONG;
+                    snprintf(verdict->reason, BUSTER_GEN_REASON, "above limit %s (%u > %u): compiler accepted instead of refusing", e->name, row->count, e->at);
+                }
+                else if (st != 1)
+                {
+                    verdict->result = GEN_WRONG;
+                    snprintf(verdict->reason, BUSTER_GEN_REASON, "above limit %s (%u): compiler exited %d instead of 1", e->name, row->count, st);
+                }
+                else if (has_obj)
+                {
+                    verdict->result = GEN_WRONG;
+                    snprintf(verdict->reason, BUSTER_GEN_REASON, "above limit %s (%u): compiler emitted object despite refusal", e->name, row->count);
+                }
+                else if (text == NULL || strstr(text, e->diag) == NULL)
+                {
+                    if (text != NULL)
+                    {
+                        text[strcspn(text, "\n")] = '\0';
+                    }
+                    verdict->result = GEN_WRONG;
+                    snprintf(verdict->reason, BUSTER_GEN_REASON, "above limit %s (%u): missing '%s', got '%.70s'", e->name, row->count, e->diag, text != NULL ? text : "");
+                }
+                free(text);
+            }
+        }
+    }
+    if (u != NULL)
+    {
+        free(u->lines[0]);
+        free(u->expect[0]);
+    }
+    for (uint32_t i = 0; answers != NULL && i < 3; i += 1)
+    {
+        free(answers[i].data);
+    }
+    free(row);
+    free(answers);
+    free(u);
+    gen_delete(g);
+    return ok;
+}
+
+static bool gen_judge_limit(const GenCfg* cfg, const char* dir, bool quick, GenTape* tapes, uint32_t count, GenVerdict* verdicts)
+{
+    bool ok = count <= BUSTER_GEN_UNIT;
+    for (uint32_t i = 0; ok && i < count; i += 1)
+    {
+        ok = gen_judge_limit_one(cfg, dir, quick, &tapes[i], &verdicts[i]);
+    }
+    return ok;
+}
+
 // Judges COUNT tapes in one unit. False when a step that has to work failed. QUICK is for candidates that are judged again: without
 // gcc, and an expression without clang too, since the generator has its value.
 static bool gen_judge_ex(const GenCfg* cfg, GenMode mode, const char* dir, bool quick, uint32_t unit_first, uint32_t unit_last, GenTape* tapes, uint32_t count, GenVerdict* verdicts)
@@ -3263,6 +3618,10 @@ static bool gen_judge_ex(const GenCfg* cfg, GenMode mode, const char* dir, bool 
     if (mode == GEN_BATCH_V1)
     {
         ok = gen_judge_batch(cfg, dir, quick, unit_first, unit_last, tapes, count, verdicts);
+    }
+    else if (mode == GEN_LIMIT_V1)
+    {
+        ok = gen_judge_limit(cfg, dir, quick, tapes, count, verdicts);
     }
     else
     {
@@ -3611,7 +3970,8 @@ static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* n
     char dir[PATH_MAX];
     snprintf(dir, sizeof(dir), "%s/job%u", cfg->dir, job);
     bool ok = mkdir(dir, 0755) == 0 || errno == EEXIST;
-    const uint32_t total = failures != NULL ? failure_count : (cfg->last - cfg->first) / BUSTER_GEN_UNIT + 1u;
+    const uint32_t unit = cfg->mode == GEN_LIMIT_V1 ? 1 : BUSTER_GEN_UNIT;
+    const uint32_t total = failures != NULL ? failure_count : (cfg->last - cfg->first) / unit + 1;
     GenTape* const tapes = malloc(BUSTER_GEN_UNIT * sizeof(GenTape));
     GenVerdict* const verdicts = malloc(BUSTER_GEN_UNIT * sizeof(GenVerdict));
     ok = ok && tapes != NULL && verdicts != NULL;
@@ -3625,9 +3985,9 @@ static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* n
         }
         else
         {
-            const uint32_t begin = at * BUSTER_GEN_UNIT;
-            const uint32_t left = cfg->last - cfg->first + 1u - begin;
-            const uint32_t count = left < BUSTER_GEN_UNIT ? left : BUSTER_GEN_UNIT;
+            const uint32_t begin = at * unit;
+            const uint32_t left = cfg->last - cfg->first + 1 - begin;
+            const uint32_t count = left < unit ? left : unit;
             for (uint32_t i = 0u; i < count; i += 1u)
             {
                 gen_seed(&tapes[i], cfg->mode, cfg->first + begin + i);
@@ -3639,7 +3999,7 @@ static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* n
                 GenCase* const c = &cases[begin + i];
                 c->verdict = verdicts[i];
                 c->tape = tapes[i];
-                if (gen_failed(verdicts[i].result) && verdicts[i].result != GEN_REFUSED)
+                if (gen_failed(verdicts[i].result) && verdicts[i].result != GEN_REFUSED && cfg->mode != GEN_LIMIT_V1)
                 {
                     const int unit_status = verdicts[i].unit_status;
                     char saved_group[sizeof(verdicts[i].group_reason)];
@@ -3698,6 +4058,13 @@ static void gen_print_program(GenMode mode, const GenTape* tape)
     Gen* const g = gen_new();
     GenTape copy = *tape;
     (void)gen_program(g, mode, &copy, 0u);
+    if (mode == GEN_LIMIT_V1)
+    {
+        static const char* const pos_names[GEN_LIMIT_POSITIONS] = { "below", "at", "above" };
+        const uint32_t entry = copy.draws[GEN_LIMIT_ENTRY] % GEN_LIMIT_COUNT;
+        const uint32_t pos = copy.draws[GEN_LIMIT_POS] % GEN_LIMIT_POSITIONS;
+        printf("    limit: %s (%s=%u)\n", gen_limit_registry[entry].name, pos_names[pos], gen_limit_count_for(entry, pos));
+    }
     printf("    %s\n", g->text);
     gen_delete(g);
 }
@@ -3707,7 +4074,11 @@ static const char* gen_clean_reason(const char* reason)
 {
     const char* out = reason;
     const char* const error = strstr(reason, ": error: ");
-    const char* const path = strstr(reason, "test.c:");
+    const char* path = strstr(reason, "test.c:");
+    if (path == NULL)
+    {
+        path = strstr(reason, "target.c:");
+    }
     if (error != NULL && path != NULL && path < error)
     {
         out = error + 9;
@@ -3940,51 +4311,160 @@ struct GenFault
     bool lists; // also run with a list of known failures
     bool batch; // planted only in a unit of several cases
     bool unlistable; // the run fails with each failure listed too
+    uint32_t first; // 0 means 1
 };
 
 static const GenFault gen_faults[] = {
-    { "sound", GEN_INIT, NULL, NULL, GEN_RIGHT, 0u, 200u, false, false, false },
-    { "sound", GEN_EXPR, NULL, NULL, GEN_RIGHT, 0u, 200u, false, false, false },
-    { "character", GEN_INIT, "'a'", "'b'", GEN_WRONG, 20u, 30u, true, false, false },
-    { "string", GEN_INIT, "\"x\" \"yz\"", NULL, GEN_REFUSED, 20u, 40u, false, false, false },
-    { "or", GEN_EXPR, " | ", " & ", GEN_WRONG, 20u, 100u, false, false, false },
-    { "sound", GEN_WIDE, NULL, NULL, GEN_RIGHT, 0u, 400u, false, false, false },
-    { "sound", GEN_SCOPE_V1, NULL, NULL, GEN_RIGHT, 0, GEN_SCOPE_CASES, false, false, false },
-    { "outer", GEN_SCOPE_V1, "T x = 3 * step; trace = trace * 10 + x;", "T x = 3 * step; trace = trace * 10 + *outer;", GEN_WRONG, 1, 4, false, false, false },
-    { "restart", GEN_SCOPE_V1, "n += 2 * step;", "n = 2 * step;", GEN_WRONG, 2, 16, false, false, false },
-    { "sound", GEN_PP_V1, NULL, NULL, GEN_RIGHT, 0, GEN_PP_CASES, false, false, false },
-    { "pp-rescan", GEN_PP_V1, "PP_H(PP_H(", "PP_H((", GEN_WRONG, 1, 9, false, false, false },
-    { "pp-paste", GEN_PP_V1, "PP_CAT(v_, PP_RAW)", "PP_CAT(v_, PP_EXP)", GEN_WRONG, 1, 9, false, false, false },
-    { "pp-space", GEN_PP_V1, "/**/", "", GEN_WRONG, 1, 9, false, false, false },
-    { "sound", GEN_BATCH_V1, NULL, NULL, GEN_RIGHT, 0, GEN_BATCH_CASES, false, false, false },
-    { "batch-noop", GEN_BATCH_V1, NULL, NULL, GEN_RIGHT, 0, 24, false, false, false },
-    { "batch-last-only", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
-    { "batch-macro", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
-    { "batch-hdr", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
-    { "batch-pack", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
-    { "batch-flag", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 2, 24, false, false, false },
-    { "batch-obj", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
-    { "wide and", GEN_WIDE, " & ", " | ", GEN_WRONG, 24u, 200u, false, false, false },
-    { "trap", GEN_EXPR, " ^ ", " ^ *(volatile int *)0 ^ ", GEN_CRASH, 20u, 40u, false, false, false },
-    { "batch", GEN_INIT, "'a'", "'b'", GEN_BESIDE, 0u, 30u, true, true, false },
-    { "exit", GEN_EXPR, "unsigned long f0(", "void _exit(int); __attribute__((destructor)) static void ends(void) { _exit(3); } unsigned long f0(", GEN_CRASH, 0u, 4u, false, false, false },
+    { "sound", GEN_INIT, NULL, NULL, GEN_RIGHT, 0u, 200u, false, false, false, 1 },
+    { "sound", GEN_EXPR, NULL, NULL, GEN_RIGHT, 0u, 200u, false, false, false, 1 },
+    { "character", GEN_INIT, "'a'", "'b'", GEN_WRONG, 20u, 30u, true, false, false, 1 },
+    { "string", GEN_INIT, "\"x\" \"yz\"", NULL, GEN_REFUSED, 20u, 40u, false, false, false, 1 },
+    { "or", GEN_EXPR, " | ", " & ", GEN_WRONG, 20u, 100u, false, false, false, 1 },
+    { "sound", GEN_WIDE, NULL, NULL, GEN_RIGHT, 0u, 400u, false, false, false, 1 },
+    { "sound", GEN_SCOPE_V1, NULL, NULL, GEN_RIGHT, 0, GEN_SCOPE_CASES, false, false, false, 1 },
+    { "outer", GEN_SCOPE_V1, "T x = 3 * step; trace = trace * 10 + x;", "T x = 3 * step; trace = trace * 10 + *outer;", GEN_WRONG, 1, 4, false, false, false, 1 },
+    { "restart", GEN_SCOPE_V1, "n += 2 * step;", "n = 2 * step;", GEN_WRONG, 2, 16, false, false, false, 1 },
+    { "sound", GEN_PP_V1, NULL, NULL, GEN_RIGHT, 0, GEN_PP_CASES, false, false, false, 1 },
+    { "pp-rescan", GEN_PP_V1, "PP_H(PP_H(", "PP_H((", GEN_WRONG, 1, 9, false, false, false, 1 },
+    { "pp-paste", GEN_PP_V1, "PP_CAT(v_, PP_RAW)", "PP_CAT(v_, PP_EXP)", GEN_WRONG, 1, 9, false, false, false, 1 },
+    { "pp-space", GEN_PP_V1, "/**/", "", GEN_WRONG, 1, 9, false, false, false, 1 },
+    { "sound", GEN_BATCH_V1, NULL, NULL, GEN_RIGHT, 0, GEN_BATCH_CASES, false, false, false, 1 },
+    { "batch-noop", GEN_BATCH_V1, NULL, NULL, GEN_RIGHT, 0, 24, false, false, false, 1 },
+    { "batch-last-only", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false, 1 },
+    { "batch-macro", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false, 1 },
+    { "batch-hdr", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false, 1 },
+    { "batch-pack", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false, 1 },
+    { "batch-flag", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 2, 24, false, false, false, 1 },
+    { "batch-obj", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false, 1 },
+    { "sound", GEN_NUM_V1, NULL, NULL, GEN_RIGHT, 0, GEN_NUM_CASES, false, false, false, 1 },
+    { "num-int-obo", GEN_NUM_V1, "-2147483647 - 1", "-2147483647", GEN_WRONG, 2, 112, false, false, false, 1 },
+    { "num-fp-mid", GEN_NUM_V1, "0x1.000001p0f", "0x1.000002p0f", GEN_WRONG, 1, 112, false, false, false, 1 },
+    { "num-dec-mid", GEN_NUM_V1, "1.00000000000000011102230246251565404236316680908203125;", "1.0000000000000002220446049250313080847263336181640625;", GEN_WRONG, 2, 112, false, false, false, 1 },
+    { "num-rt-obo", GEN_NUM_V1, "volatile long nb = 2147483647L; T nv = nb + 1L;", "volatile long nb = 2147483647L; T nv = nb;", GEN_WRONG, 3, 224, false, false, false, 1 },
+    { "num-hash-col", GEN_NUM_V1, "static const T nc = (unsigned short)1;", "static const T nc = (unsigned short)33536;", GEN_WRONG, 2, 112, false, false, false, 1 },
+    { "limit-sound", GEN_LIMIT_V1, NULL, NULL, GEN_RIGHT, 0, GEN_LIMIT_COUNT * GEN_LIMIT_POSITIONS, false, false, false, 1 },
+    { "limit-obo-tight", GEN_LIMIT_V1, NULL, NULL, GEN_REFUSED, 2, 3, false, false, false, 35 },
+    { "limit-obo-loose", GEN_LIMIT_V1, NULL, NULL, GEN_WRONG, 2, 3, false, false, false, 65 },
+    { "limit-obo-cli", GEN_LIMIT_V1, NULL, NULL, GEN_WRONG, 2, 3, false, false, false, 91 },
+    { "limit-obo-diag", GEN_LIMIT_V1, NULL, NULL, GEN_WRONG, 2, 3, false, false, false, 75 },
+    { "limit-obo-wrap", GEN_LIMIT_V1, NULL, NULL, GEN_WRONG, 2, 3, false, false, false, 41 },
+    { "wide and", GEN_WIDE, " & ", " | ", GEN_WRONG, 24u, 200u, false, false, false, 1 },
+    { "trap", GEN_EXPR, " ^ ", " ^ *(volatile int *)0 ^ ", GEN_CRASH, 20u, 40u, false, false, false, 1 },
+    { "batch", GEN_INIT, "'a'", "'b'", GEN_BESIDE, 0u, 30u, true, true, false, 1 },
+    { "exit", GEN_EXPR, "unsigned long f0(", "void _exit(int); __attribute__((destructor)) static void ends(void) { _exit(3); } unsigned long f0(", GEN_CRASH, 0u, 4u, false, false, false, 1 },
     // Its only case is wrong, and the program ends with 3.
     { "wrong and exit", GEN_EXPR, "unsigned long f0(unsigned char *out) {",
       "void _exit(int); __attribute__((destructor)) static void ends(void) { _exit(3); } static void *wrong(void *o, const void *p, size_t n) { memcpy(o, p, n); *(char *)o ^= 1; return o; } "
       "unsigned long f0(unsigned char *out) { void *(*memcpy)(void *, const void *, size_t) = wrong;",
-      GEN_WRONG, 0u, 1u, true, false, true },
+      GEN_WRONG, 0u, 1u, true, false, true, 1 },
     // The first of two cases is wrong, and the program ends with 3 only where that case is alone.
     { "wrong, and exit alone", GEN_EXPR, "unsigned long f0(unsigned char *out) {",
       "void _exit(int); extern __attribute__((weak)) unsigned long f1(unsigned char *); __attribute__((destructor)) static void ends(void) { if (!f1) _exit(3); } static void *wrong(void *o, const void *p, size_t n) { memcpy(o, p, n); *(char *)o ^= 1; return o; } "
       "unsigned long f0(unsigned char *out) { void *(*memcpy)(void *, const void *, size_t) = wrong;",
-      GEN_WRONG, 0u, 2u, true, false, true },
-    { "everything", GEN_EXPR, "f", NULL, GEN_REFUSED, 0u, 8u, false, false, false }, // the run must fail for want of results
+      GEN_WRONG, 0u, 2u, true, false, true, 1 },
+    { "everything", GEN_EXPR, "f", NULL, GEN_REFUSED, 0u, 8u, false, false, false, 1 }, // the run must fail for want of results
 };
 
 static bool gen_faulty_takes_operand(const char* a)
 {
     return strcmp(a, "-I") == 0 || strcmp(a, "-iquote") == 0 || strcmp(a, "-isystem") == 0 ||
-           strcmp(a, "-idirafter") == 0 || strcmp(a, "-include") == 0 || strcmp(a, "-o") == 0;
+           strcmp(a, "-idirafter") == 0 || strcmp(a, "-include") == 0 || strcmp(a, "-o") == 0 ||
+           strcmp(a, "-MT") == 0 || strcmp(a, "-D") == 0 || strcmp(a, "-U") == 0;
+}
+
+// Stand-in compiler for limit-v1: enforces the 32 registered limits structurally via gen_limit_standin_check.
+static int gen_faulty_limit_cc(int argc, char** argv)
+{
+    const char* const name = argv[2];
+    const char* const clang = argv[3];
+    char* flags[384];
+    uint32_t flag_count = 0;
+    const char* in_path = NULL;
+    const char* out_path = NULL;
+    for (int i = 4; i < argc; i += 1)
+    {
+        const char* const a = argv[i];
+        if (strcmp(a, "-c") != 0)
+        {
+            if (strcmp(a, "-o") == 0 && i + 1 < argc)
+            {
+                out_path = argv[i + 1];
+                i += 1;
+            }
+            else if (gen_faulty_takes_operand(a) && i + 1 < argc && flag_count + 2 < BUSTER_GEN_COUNT(flags))
+            {
+                flags[flag_count++] = argv[i];
+                flags[flag_count++] = argv[i + 1];
+                i += 1;
+            }
+            else if (a[0] == '-' && flag_count + 1 < BUSTER_GEN_COUNT(flags))
+            {
+                flags[flag_count++] = argv[i];
+            }
+            else if (a[0] != '-' && in_path == NULL)
+            {
+                in_path = a;
+            }
+        }
+    }
+    int status = 2;
+    char diag[256] = "";
+    bool wrap_brace = false;
+    if (in_path != NULL && out_path != NULL)
+    {
+        if (gen_limit_standin_check(name, argc - 4, argv + 4, in_path, diag, sizeof(diag), &wrap_brace))
+        {
+            fprintf(stderr, "%s:1:1: %s\n", in_path, diag);
+            status = 1;
+        }
+        else
+        {
+            char tmp_path[PATH_MAX];
+            const char* compile_in = in_path;
+            bool ok = true;
+            if (wrap_brace)
+            {
+                size_t bytes = 0;
+                char* const text = gen_read(in_path, &bytes);
+                const char* const hit = text != NULL ? strstr(text, "a += 1;") : NULL;
+                snprintf(tmp_path, sizeof(tmp_path), "%s.fault.c", out_path);
+                FILE* const f = hit != NULL ? fopen(tmp_path, "w") : NULL;
+                ok = f != NULL;
+                if (ok)
+                {
+                    (void)fwrite(text, 1, (size_t)(hit - text), f);
+                    fputs("a += 0;", f);
+                    fputs(hit + 7, f);
+                    ok = fclose(f) == 0;
+                    compile_in = tmp_path;
+                }
+                free(text);
+            }
+            if (ok)
+            {
+                char* cmd[400];
+                uint32_t n = 0;
+                cmd[n++] = (char*)clang;
+                cmd[n++] = "-std=gnu17";
+                cmd[n++] = "-w";
+                for (uint32_t i = 0; i < flag_count; i += 1)
+                {
+                    cmd[n++] = flags[i];
+                }
+                cmd[n++] = "-c";
+                cmd[n++] = (char*)compile_in;
+                cmd[n++] = "-o";
+                cmd[n++] = (char*)out_path;
+                cmd[n] = NULL;
+                status = gen_exec(cmd, "/dev/null", "/dev/null", BUSTER_GEN_SECONDS);
+            }
+            else
+            {
+                status = 1;
+            }
+        }
+    }
+    return status;
 }
 
 // Stand-in compiler for batch-v1: compiles alone unmodified, and leaks state only after a predecessor unit.
@@ -4173,7 +4653,11 @@ static int gen_faulty_batch_cc(int argc, char** argv)
 static int gen_faulty_cc(int argc, char** argv)
 {
     int status = 2;
-    if (argc >= 5 && (strncmp(argv[2], "batch-", 6) == 0 || (strcmp(argv[2], "sound") == 0 && argc != 8)))
+    if (argc >= 5 && strncmp(argv[2], "limit-", 6) == 0)
+    {
+        status = gen_faulty_limit_cc(argc, argv);
+    }
+    else if (argc >= 5 && (strncmp(argv[2], "batch-", 6) == 0 || (strcmp(argv[2], "sound") == 0 && argc != 8)))
     {
         status = gen_faulty_batch_cc(argc, argv);
     }
@@ -4238,8 +4722,8 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
     cfg.wf_args[2] = cfg.clang;
     cfg.wf_arg_count = 3u;
     cfg.mode = fault->mode;
-    cfg.first = 1u;
-    cfg.last = count;
+    cfg.first = fault->first != 0 ? fault->first : 1;
+    cfg.last = cfg.first + count - 1;
     cfg.known = NULL;
     cfg.quiet = true;
     cfg.shrink = fault->longest > 0u ? 3u : 0u;
@@ -4302,6 +4786,71 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
             rep.replay_shrink = false;
             ok = ok && !gen_replay(&rep);
             rep.wf_args[1] = "sound";
+            ok = ok && gen_replay(&rep);
+        }
+    }
+    else if ((fault->mode == GEN_NUM_V1 || fault->mode == GEN_LIMIT_V1) && fault->result != GEN_RIGHT)
+    {
+        const bool is_num = fault->mode == GEN_NUM_V1;
+        const char* const want_tok = strcmp(fault->name, "num-int-obo") == 0 ? "num-v1:03" :
+                                     strcmp(fault->name, "num-fp-mid") == 0 ? "num-v1:9" :
+                                     strcmp(fault->name, "num-dec-mid") == 0 ? "num-v1:a3" :
+                                     strcmp(fault->name, "num-rt-obo") == 0 ? "num-v1:171" :
+                                     strcmp(fault->name, "num-hash-col") == 0 ? "num-v1:71" :
+                                     strcmp(fault->name, "limit-obo-tight") == 0 ? "limit-v1:31" :
+                                     strcmp(fault->name, "limit-obo-loose") == 0 ? "limit-v1:02" :
+                                     strcmp(fault->name, "limit-obo-cli") == 0 ? "limit-v1:r2" :
+                                     strcmp(fault->name, "limit-obo-diag") == 0 ? "limit-v1:b2" : "limit-v1:91";
+        const char* const nonmin_tok = strcmp(fault->name, "num-int-obo") == 0 ? "num-v1:030115" :
+                                       strcmp(fault->name, "num-fp-mid") == 0 ? "num-v1:900115" :
+                                       strcmp(fault->name, "num-dec-mid") == 0 ? "num-v1:a30115" :
+                                       strcmp(fault->name, "num-rt-obo") == 0 ? "num-v1:171115" :
+                                       strcmp(fault->name, "num-hash-col") == 0 ? "num-v1:710115" :
+                                       strcmp(fault->name, "limit-obo-tight") == 0 ? "limit-v1:31115" :
+                                       strcmp(fault->name, "limit-obo-loose") == 0 ? "limit-v1:02115" :
+                                       strcmp(fault->name, "limit-obo-cli") == 0 ? "limit-v1:r2115" :
+                                       strcmp(fault->name, "limit-obo-diag") == 0 ? "limit-v1:b2115" : "limit-v1:91115";
+        ok = ok && found == 1;
+        for (uint32_t i = 0; ok && i < count; i += 1)
+        {
+            const GenResult result = cases[i].verdict.result;
+            ok = result == GEN_RIGHT || result == fault->result;
+            if (ok && result == fault->result)
+            {
+                char tok[BUSTER_GEN_TOKEN];
+                gen_token(fault->mode, &cases[i].tape, tok);
+                ok = strcmp(tok, want_tok) == 0;
+            }
+        }
+        if (ok)
+        {
+            // Prove a non-minimal token shrinks to WANT_TOK, fails under the planted fault, and passes under sound.
+            GenTape nonmin;
+            GenMode parsed_mode = GEN_INIT;
+            char shrunk_tok[BUSTER_GEN_TOKEN];
+            char reason[BUSTER_GEN_REASON] = "";
+            ok = gen_parse_token(nonmin_tok, &parsed_mode, &nonmin) && parsed_mode == fault->mode;
+            if (ok)
+            {
+                (void)gen_shrink(&cfg, fault->mode, cfg.dir, &nonmin, fault->result, reason);
+                gen_token(fault->mode, &nonmin, shrunk_tok);
+                ok = strcmp(shrunk_tok, want_tok) == 0;
+            }
+            GenCfg rep = cfg;
+            rep.token = want_tok;
+            rep.replay_shrink = false;
+            ok = ok && !gen_replay(&rep);
+            if (ok && !is_num)
+            {
+                const char* const neighbor_tok = strcmp(fault->name, "limit-obo-tight") == 0 ? "limit-v1:3" :
+                                                 strcmp(fault->name, "limit-obo-loose") == 0 ? "limit-v1:01" :
+                                                 strcmp(fault->name, "limit-obo-cli") == 0 ? "limit-v1:r1" :
+                                                 strcmp(fault->name, "limit-obo-diag") == 0 ? "limit-v1:b1" : "limit-v1:9";
+                rep.token = neighbor_tok;
+                ok = gen_replay(&rep);
+                rep.token = want_tok;
+            }
+            rep.wf_args[1] = is_num ? "sound" : "limit-sound";
             ok = ok && gen_replay(&rep);
         }
     }
@@ -4408,7 +4957,7 @@ static bool gen_check_dropped(GenCfg cfg)
     return ok;
 }
 
-// G1 at 886c9a140, abi-v1 at 3725e507f, scope-v1 at dc328c55f and pp-v1 at 6db27d655, including positions in units of 200.
+// G1 at 886c9a140, abi-v1 at 3725e507f, scope-v1 at dc328c55f, pp-v1 at 6db27d655 and batch-v1 at 7e222ee5a, including positions in units of 200.
 // No compiler or known verdict participates in these digests: a compiler fix may change the verdict while
 // the input stays frozen.
 static bool gen_check_frozen(Gen* g)
@@ -4424,6 +4973,7 @@ static bool gen_check_frozen(Gen* g)
         [GEN_ABI_V1] = { 56, UINT64_C(0xe0d3d29461f4bee6) },
         [GEN_SCOPE_V1] = { 320, UINT64_C(0x93283a954cf60567) },
         [GEN_PP_V1] = { 576, UINT64_C(0xb14d08cb2fd14584) },
+        [GEN_BATCH_V1] = { 384, UINT64_C(0x422a4e2383d05833) },
     };
     bool ok = true;
     for (uint32_t m = 0; m < BUSTER_GEN_COUNT(frozen); m += 1)
@@ -4544,6 +5094,45 @@ static bool gen_check_batch(const Gen* g, uint32_t number)
            strstr(g->text, markers[scenario]) != NULL && strstr(g->text, types[type]) != NULL && form_ok && strstr(g->text, use) != NULL;
 }
 
+// Check which type, boundary point, eval mode, form and place were drawn, independently of the
+// tape round trip.
+static bool gen_check_num(const Gen* g, uint32_t number)
+{
+    const uint32_t i = number == 0 ? GEN_NUM_CASES - 1 : (number - 1) % GEN_NUM_CASES;
+    const uint32_t type = i % GEN_ABI_TYPES;
+    const uint32_t point = i / GEN_ABI_TYPES % GEN_NUM_POINTS;
+    const uint32_t eval = i / (GEN_ABI_TYPES * GEN_NUM_POINTS) % GEN_NUM_EVALS;
+    const uint32_t form = i / (GEN_ABI_TYPES * GEN_NUM_POINTS * GEN_NUM_EVALS) % GEN_ABI_FORMS;
+    const uint32_t step = 1 + g->tape->draws[GEN_NUM_SCALE];
+    const GenNumPoint* const pt = &gen_num_points[type][point];
+    char tdef[64];
+    snprintf(tdef, sizeof(tdef), "typedef %s T;", gen_abi_types[type].spelling);
+    const bool eval_ok = eval == 0 ? (strstr(g->text, "static const T nc = ") != NULL && strstr(g->text, pt->const_expr) != NULL)
+                                   : (strstr(g->text, pt->rt_setup) != NULL && strstr(g->text, pt->rt_expr) != NULL);
+    const bool form_ok = form == 0 ? strstr(g->text, "*npv") == NULL : strstr(g->text, "*npv") != NULL;
+    const char* const use = i < GEN_NUM_CASES / 2 ? "id3(trace)" : "return trace;";
+    return g->expect_count == 1 && g->expect[0] == gen_num_expected(type, point, step) &&
+           strstr(g->text, tdef) != NULL && strstr(g->text, "nb_exp[") != NULL && eval_ok && form_ok && strstr(g->text, use) != NULL;
+}
+
+// Check which registered limit, position, form and place were drawn, independently of the tape round trip.
+static bool gen_check_limit(const Gen* g, uint32_t number)
+{
+    const uint32_t i = number == 0 ? GEN_LIMIT_CASES - 1 : (number - 1) % GEN_LIMIT_CASES;
+    const uint32_t entry = i % GEN_LIMIT_COUNT;
+    const uint32_t pos = i / GEN_LIMIT_COUNT % GEN_LIMIT_POSITIONS;
+    const uint32_t form = i / (GEN_LIMIT_COUNT * GEN_LIMIT_POSITIONS) % GEN_ABI_FORMS;
+    const uint32_t step = 1 + g->tape->draws[GEN_LIMIT_SCALE];
+    const bool form_ok = form == 0 ? strstr(g->text, "*lim_p") == NULL : strstr(g->text, "*lim_p") != NULL;
+    const char* const use = i < GEN_LIMIT_CASES / 2 ? "id3(trace)" : "return trace;";
+    GenLimitCase* const row = malloc(sizeof(GenLimitCase));
+    const bool row_ok = row != NULL && gen_limit_case(row, g->tape->draws) && row->entry == entry && row->pos == pos &&
+                        row->count == gen_limit_count_for(entry, pos) && strstr(row->prologue, "lim_run(void)") != NULL;
+    free(row);
+    return row_ok && g->expect_count == 1 && g->expect[0] == gen_limit_expected(entry, pos, step) &&
+           strstr(g->text, "lim_run()") != NULL && form_ok && strstr(g->text, use) != NULL;
+}
+
 // A token must give its tape back, and a tape its program, whatever its choices were.
 static bool gen_check_tokens(void)
 {
@@ -4565,6 +5154,8 @@ static bool gen_check_tokens(void)
             ok = ok && (want != GEN_SCOPE_V1 || (fits && gen_check_scope(a, i)));
             ok = ok && (want != GEN_PP_V1 || (fits && gen_check_pp(a, i)));
             ok = ok && (want != GEN_BATCH_V1 || (fits && gen_check_batch(a, i)));
+            ok = ok && (want != GEN_NUM_V1 || (fits && gen_check_num(a, i)));
+            ok = ok && (want != GEN_LIMIT_V1 || (fits && gen_check_limit(a, i)));
             if (ok && fits)
             {
                 gen_token(want, &tape, token);
@@ -4586,7 +5177,9 @@ static bool gen_check_tokens(void)
              !gen_parse_token("wide:~1", &mode, &rejected) && !gen_parse_token("wide:~00", &mode, &rejected) && !gen_parse_token("wide:~48", &mode, &rejected) &&
              !gen_parse_token("scope-v1:!", &mode, &rejected) && !gen_parse_token("scope-v1x:0", &mode, &rejected) &&
              !gen_parse_token("pp-v1:!", &mode, &rejected) && !gen_parse_token("pp-v1x:0", &mode, &rejected) &&
-             !gen_parse_token("batch-v1:!", &mode, &rejected) && !gen_parse_token("batch-v1x:0", &mode, &rejected);
+             !gen_parse_token("batch-v1:!", &mode, &rejected) && !gen_parse_token("batch-v1x:0", &mode, &rejected) &&
+             !gen_parse_token("num-v1:!", &mode, &rejected) && !gen_parse_token("num-v1x:0", &mode, &rejected) &&
+             !gen_parse_token("limit-v1:!", &mode, &rejected) && !gen_parse_token("limit-v1x:0", &mode, &rejected);
     }
     printf("  tokens replay their programs: %s\n", ok ? "PASS" : "FAIL");
     gen_delete(a);
@@ -5051,7 +5644,7 @@ int main(int argc, char** argv)
         ok = ok && length > 0 && modes_ok && level_ok && seed_ok && events_ok && shrink_ok && (!run || (cfg.has_mode && cfg.has_cases));
         if (!ok)
         {
-            fprintf(stderr, "usage: wf_gen run --mode init|expr|wide|abi-v1|scope-v1|pp-v1|batch-v1 --cases A..B | replay TOKEN | self-test\n"
+            fprintf(stderr, "usage: wf_gen run --mode init|expr|wide|abi-v1|scope-v1|pp-v1|batch-v1|num-v1|limit-v1 --cases A..B | replay TOKEN | self-test\n"
                             "       [--wf-cc BIN] [--wf-arg ARG]... [--modes FILE --profile NAME --level O0..O3]\n"
                             "       [--seed N] [--events FILE] [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n");
         }
