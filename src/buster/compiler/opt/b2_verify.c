@@ -1173,6 +1173,14 @@ struct WfB2vSum
     bool ok;
 };
 
+// The shift that makes a product by constant V a sum, x + (x << shift), for 3, 5 or 9, or 0.
+static uint32_t wf_b2v_lea_mul_shift(const WfB2vCtx* c, uint32_t v)
+{
+    int32_t by = 0;
+    const bool ok = wf_b2v_const_i32(c, v, &by);
+    return !ok ? 0 : by == 3 ? 1 : by == 5 ? 2 : by == 9 ? 3 : 0;
+}
+
 // Expand V through the rows that make it until only BASE and INDEX << SCALE, what the operation reads in registers, are
 // left. Each stands for one term: in c + c with a constant c, the operation may read one c and have the other as its
 // displacement. WIDTH bytes of the result are used, so a row at least that wide may be split; a narrower index would need
@@ -1253,16 +1261,31 @@ static WfB2vSum wf_b2v_sum(const WfB2vCtx* c, uint32_t v, bool whole, uint32_t b
             todo_shift[top] = sh + (uint32_t)by;
             top += 1u;
         }
-        else if (ins->op == WF_IR_OP_MUL && wide && (wf_b2v_const_i32(c, ins->op1, &by) || wf_b2v_const_i32(c, ins->op0, &by)) && (by == 3 || by == 5 || by == 9) &&
-                 top + 2 <= BUSTER_WF_B2V_TERMS)
+        else if (ins->op == WF_IR_OP_MUL && wide && top + 2 <= BUSTER_WF_B2V_TERMS)
         {
             // Three, five or nine times a value is the value and two, four or eight times it.
-            const uint32_t of = ins->op1 < fn->inst_count && fn->insts[ins->op1].op == WF_IR_OP_ICONST ? ins->op0 : ins->op1;
-            todo[top] = of;
-            todo_shift[top] = sh + (by == 3 ? 1 : by == 5 ? 2 : 3);
-            todo[top + 1] = of;
-            todo_shift[top + 1] = sh;
-            top += 2;
+            // When both operands are such constants, expand the one the operation reads as base or index.
+            const uint32_t sh0 = wf_b2v_lea_mul_shift(c, ins->op0);
+            const uint32_t sh1 = wf_b2v_lea_mul_shift(c, ins->op1);
+            const bool ok0 = sh0 != 0 && sh + sh0 <= 3;
+            const bool ok1 = sh1 != 0 && sh + sh1 <= 3;
+            const bool want_op1 = (base_left && ins->op1 == base) || (index_left && ins->op1 == index);
+            const bool want_op0 = (base_left && ins->op0 == base) || (index_left && ins->op0 == index);
+            const bool use0 = ok0 && (!ok1 || (want_op1 && !want_op0));
+            const uint32_t mul_sh = use0 ? sh0 : sh1;
+            const uint32_t of = use0 ? ins->op1 : ins->op0;
+            if (ok0 || ok1)
+            {
+                todo[top] = of;
+                todo_shift[top] = sh + mul_sh;
+                todo[top + 1] = of;
+                todo_shift[top + 1] = sh;
+                top += 2;
+            }
+            else
+            {
+                s.ok = false;
+            }
         }
         else if (ins->op == WF_IR_OP_SYMADDR && sh == 0u && s.symaddr == BUSTER_WF_IR_VAL_NONE)
         {

@@ -6976,12 +6976,12 @@ static bool wf_opt_code(const char* src, const char* dis, uint32_t* checked)
     return ok;
 }
 
-// The samples of the passes in front of B2, whose functions are there twice (samples/compiler/opt/exec/pairs.h): buster-opt's do what clang's do, for three builds, and
+// The samples of the passes in front of B2, whose functions are there twice (samples/compiler/opt/exec/pairs.h): buster-opt's do what clang's do, for four builds, and
 // -O2's look as the sample says.
 static bool wf_opt_pairs(const WfGateCfg* cfg)
 {
     static const char* const names[] = { "reuse", "choose", "turns", "lea" };
-    static const char* const levels[][2] = { { "-O2", "-g0" }, { "-O1", "-g0" }, { "-O2", "-march=x86-64-v3" } };
+    static const char* const levels[][2] = { { "-O2", "-g0" }, { "-O1", "-g0" }, { "-O3", "-g0" }, { "-O2", "-march=x86-64-v3" } };
     bool all = true;
     uint32_t checked = 0;
     for (uint32_t i = 0; i < sizeof(names) / sizeof(names[0]); i += 1)
@@ -7012,7 +7012,7 @@ static bool wf_opt_pairs(const WfGateCfg* cfg)
     }
     if (all)
     {
-        printf("  [self] values that are there already, conditional moves, loops and lea (#7020, #7029, #7030, #7032, #7063, #6076): 4 samples at 3 levels as clang's, and %u numbers about their code PASS\n", checked);
+        printf("  [self] values that are there already, conditional moves, loops and lea (#7020, #7029, #7030, #7032, #7063, #6076, #7260): 4 samples at 4 builds as clang's, and %u numbers about their code PASS\n", checked);
     }
     return all;
 }

@@ -6007,6 +6007,305 @@ static bool b2_run_chained_addr_and_rot2(bool quiet)
     return ok;
 }
 
+typedef struct B2LeaConstCase B2LeaConstCase;
+struct B2LeaConstCase
+{
+    const char* name;
+    uint8_t scale;
+    int32_t disp;
+    uint32_t src;
+    uint32_t alt_src;
+    bool check_alt_factor;
+    uint8_t alt_scale;
+};
+
+// K-Match LEA verification when both MUL operands are constants, e.g. after a dead branch (#7260):
+// confirms the valid LEA is selected and accepted, while wrong scales, wrong displacements and mixed
+// operands are still rejected by wf_b2_verify_match.
+static bool b2_run_lea_const_mul_checker(bool quiet)
+{
+    static const char ir[] =
+        // 0: exact #7260 shape: base = 3; if (0) { base + 1; } return base * 3 + 2;
+        "fn @dead_if_3x3_p2() -> i32 [auto] {\n"
+        "bb0:\n  %0:i32 = iconst 3\n  br bb2#0\n"
+        "bb1:\n  %2:i32 = iconst 1\n  %3:i32 = add %0, %2\n  br bb2#1\n"
+        "bb2:\n  %5:i32 = iconst 3\n  %6:i32 = mul %0, %5\n  %7:i32 = iconst 2\n  %8:i32 = add %6, %7\n  ret %8\n}\n"
+        // 1: distinct {3, 5, 9} pair: 3 * 5 + 2 (both factorizations 5 + 5*2 + 2 and 3 + 3*4 + 2 are valid)
+        "fn @const_3x5_p2() -> i32 [auto] {\n"
+        "bb0:\n  %0:i32 = iconst 3\n  br bb2#0\n"
+        "bb1:\n  %2:i32 = iconst 1\n  %3:i32 = add %0, %2\n  br bb2#1\n"
+        "bb2:\n  %5:i32 = iconst 5\n  %6:i32 = mul %0, %5\n  %7:i32 = iconst 2\n  %8:i32 = add %6, %7\n  ret %8\n}\n"
+        // 2: distinct pair with subtraction: 5 * 3 - 2
+        "fn @const_5x3_m2() -> i32 [auto] {\n"
+        "bb0:\n  %0:i32 = iconst 5\n  br bb2#0\n"
+        "bb1:\n  %2:i32 = iconst 1\n  %3:i32 = add %0, %2\n  br bb2#1\n"
+        "bb2:\n  %5:i32 = iconst 3\n  %6:i32 = mul %0, %5\n  %7:i32 = iconst 2\n  %8:i32 = sub %6, %7\n  ret %8\n}\n"
+        // 3: scale 3 (x9) with disp outside signed i8: 9 * 5 + 200
+        "fn @const_9x5_p200() -> i32 [auto] {\n"
+        "bb0:\n  %0:i32 = iconst 9\n  br bb2#0\n"
+        "bb1:\n  %2:i32 = iconst 1\n  %3:i32 = add %0, %2\n  br bb2#1\n"
+        "bb2:\n  %5:i32 = iconst 5\n  %6:i32 = mul %0, %5\n  %7:i32 = iconst 200\n  %8:i32 = add %6, %7\n  ret %8\n}\n"
+        // 4: one {3,5,9} constant with non-{3,5,9} constant: 3 * 7 + 2
+        "fn @const_3x7_p2() -> i32 [auto] {\n"
+        "bb0:\n  %0:i32 = iconst 3\n  br bb2#0\n"
+        "bb1:\n  %2:i32 = iconst 1\n  %3:i32 = add %0, %2\n  br bb2#1\n"
+        "bb2:\n  %5:i32 = iconst 7\n  %6:i32 = mul %0, %5\n  %7:i32 = iconst 2\n  %8:i32 = add %6, %7\n  ret %8\n}\n"
+        // 5: zero operand: wrong scale must still be rejected even when runtime value is 0
+        "fn @const_3x0_p2() -> i32 [auto] {\n"
+        "bb0:\n  %0:i32 = iconst 3\n  br bb2#0\n"
+        "bb1:\n  %2:i32 = iconst 1\n  %3:i32 = add %0, %2\n  br bb2#1\n"
+        "bb2:\n  %5:i32 = iconst 0\n  %6:i32 = mul %0, %5\n  %7:i32 = iconst 2\n  %8:i32 = add %6, %7\n  ret %8\n}\n"
+        // 6: 64-bit standalone mul with >32-bit second constant: 3 * 0x100000003
+        "fn @const_3xbig64() -> i64 [auto] {\n"
+        "bb0:\n  %0:i64 = iconst 3\n  br bb2#0\n"
+        "bb1:\n  %2:i64 = iconst 1\n  %3:i64 = add %0, %2\n  br bb2#1\n"
+        "bb2:\n  %5:i64 = iconst 4294967299\n  %6:i64 = mul %0, %5\n  ret %6\n}\n"
+        // 7: standalone mul picking op0 as base/index: 7 * 3
+        "fn @const_7x3_nodisp() -> i32 [auto] {\n"
+        "bb0:\n  %0:i32 = iconst 7\n  br bb2#0\n"
+        "bb1:\n  %2:i32 = iconst 1\n  %3:i32 = add %0, %2\n  br bb2#1\n"
+        "bb2:\n  %5:i32 = iconst 3\n  %6:i32 = mul %0, %5\n  ret %6\n}\n";
+    static const B2LeaConstCase cases[8] = {
+        { "dead_if_3x3_p2", 1, 2, 5, 0, false, 0 },
+        { "const_3x5_p2", 1, 2, 5, 0, true, 2 },
+        { "const_5x3_m2", 2, -2, 5, 0, true, 1 },
+        { "const_9x5_p200", 3, 200, 5, 0, true, 2 },
+        { "const_3x7_p2", 1, 2, 5, 0, false, 0 },
+        { "const_3x0_p2", 1, 2, 5, 0, false, 0 },
+        { "const_3xbig64", 1, 0, 5, 0, false, 0 },
+        { "const_7x3_nodisp", 1, 0, 0, 5, false, 0 },
+    };
+    char why[256] = "out of memory";
+    WfOptModule mod;
+    WfOptSoAModule soa;
+    WfOptIrArena scratch;
+    WfOptB2Work work;
+    memset(&mod, 0, sizeof(mod));
+    memset(&soa, 0, sizeof(soa));
+    memset(&scratch, 0, sizeof(scratch));
+    memset(&work, 0, sizeof(work));
+    WfOptVerifyResult vr = { 0 };
+    vr.ok = true;
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(8) << 20) &&
+              wf_b2_work_init(&work, UINT64_C(8) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1, &mod, why, sizeof(why)) && mod.func_count == 8;
+    if (ok)
+    {
+        vr = wf_opt_verify_module(&scratch, &mod);
+        ok = vr.ok && wf_b2_soa_build_from_mod(&mod, &soa, UINT64_C(8) << 20);
+    }
+    const char* bad = ok ? NULL : (!vr.ok ? vr.msg : why);
+    uint32_t bad_fi = 0;
+    for (uint32_t fi = 0; ok && fi < mod.func_count; fi += 1)
+    {
+        const WfOptFunc* const fn = &mod.funcs[fi];
+        const B2LeaConstCase tc = cases[fi];
+        const uint32_t lea_row = fn->inst_count - 2;
+        WfOptB2FuncOut out;
+        memset(&out, 0, sizeof(out));
+        WfOptB2VerifyErr err;
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        wf_opt_ir_arena_reset(&scratch);
+        ok = wf_b2_soa_run_func(&work, &soa.funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
+             wf_b2_verify_live_dce(&scratch, fn, fi, &out, &err) &&
+             wf_b2_verify_match(&scratch, fn, fi, &out, &err) &&
+             wf_b2_verify_ra(&scratch, fn, fi, &out, &err);
+        uint32_t lea_mi = UINT32_MAX;
+        for (uint32_t m = 0; ok && m < out.vmop_count; m += 1)
+        {
+            if (out.vmops[m].ir_id == lea_row && out.vmops[m].op == WF_MOP2_LEA_SIB)
+            {
+                lea_mi = m;
+            }
+        }
+        if (!ok || lea_mi == UINT32_MAX)
+        {
+            if (!err.ok && err.msg[0] != '\0')
+            {
+                snprintf(why, sizeof(why), "%s", err.msg);
+                bad = why;
+            }
+            else
+            {
+                bad = "valid constant-mul LEA was not selected or failed verification";
+            }
+            bad_fi = fi;
+            ok = false;
+        }
+        if (ok)
+        {
+            const WfOptMop orig = out.vmops[lea_mi];
+            const uint8_t got_scale = wf_b2_unpack_scale(orig.cc_scale);
+            if (got_scale != tc.scale || orig.disp != tc.disp || orig.v_src0 != tc.src || orig.v_src1 != tc.src)
+            {
+                bad = "selected LEA_SIB scale, disp or operands differed from expected";
+                bad_fi = fi;
+                ok = false;
+            }
+            // Every wrong scale in 0..3 must be rejected by K-Match.
+            for (uint8_t s = 0; ok && s < 4; s += 1)
+            {
+                if (s == tc.scale)
+                {
+                    continue;
+                }
+                out.vmops[lea_mi] = orig;
+                out.vmops[lea_mi].cc_scale = wf_b2_pack_cc_scale(0, s, wf_b2_fits_i8(orig.disp));
+                WfOptB2VerifyErr nerr;
+                memset(&nerr, 0, sizeof(nerr));
+                nerr.ok = true;
+                wf_opt_ir_arena_reset(&scratch);
+                if (wf_b2_verify_match(&scratch, fn, fi, &out, &nerr) && nerr.ok)
+                {
+                    bad = "K-Match accepted a wrong LEA scale";
+                    bad_fi = fi;
+                    ok = false;
+                }
+                else if (nerr.item_idx != lea_row)
+                {
+                    bad = "wrong LEA scale failed on unexpected IR item";
+                    bad_fi = fi;
+                    ok = false;
+                }
+            }
+            // Every wrong displacement (with matching fits_i8 bit) must be rejected by K-Match.
+            const int32_t bad_disps[3] = { orig.disp + 1, orig.disp - 1, orig.disp ^ 8 };
+            for (uint32_t di = 0; ok && di < 3; di += 1)
+            {
+                out.vmops[lea_mi] = orig;
+                out.vmops[lea_mi].disp = bad_disps[di];
+                out.vmops[lea_mi].cc_scale = wf_b2_pack_cc_scale(0, tc.scale, wf_b2_fits_i8(bad_disps[di]));
+                WfOptB2VerifyErr nerr;
+                memset(&nerr, 0, sizeof(nerr));
+                nerr.ok = true;
+                wf_opt_ir_arena_reset(&scratch);
+                if (wf_b2_verify_match(&scratch, fn, fi, &out, &nerr) && nerr.ok)
+                {
+                    bad = "K-Match accepted a wrong LEA displacement";
+                    bad_fi = fi;
+                    ok = false;
+                }
+                else if (nerr.item_idx != lea_row)
+                {
+                    bad = "wrong LEA displacement failed on unexpected IR item";
+                    bad_fi = fi;
+                    ok = false;
+                }
+            }
+            // Mixing the two distinct constant operands (v_src0 != v_src1) must be rejected by K-Match.
+            if (ok)
+            {
+                out.vmops[lea_mi] = orig;
+                out.vmops[lea_mi].v_src0 = tc.alt_src;
+                WfOptB2VerifyErr nerr;
+                memset(&nerr, 0, sizeof(nerr));
+                nerr.ok = true;
+                wf_opt_ir_arena_reset(&scratch);
+                if (wf_b2_verify_match(&scratch, fn, fi, &out, &nerr) && nerr.ok)
+                {
+                    bad = "K-Match accepted mixed constant operands on LEA_SIB";
+                    bad_fi = fi;
+                    ok = false;
+                }
+            }
+            // When both operands are {3,5,9}, the alternate valid factorization must pass while its wrong scale/disp fail.
+            if (ok && tc.check_alt_factor)
+            {
+                out.vmops[lea_mi] = orig;
+                out.vmops[lea_mi].v_src0 = tc.alt_src;
+                out.vmops[lea_mi].v_src1 = tc.alt_src;
+                out.vmops[lea_mi].cc_scale = wf_b2_pack_cc_scale(0, tc.alt_scale, wf_b2_fits_i8(orig.disp));
+                WfOptB2VerifyErr aerr;
+                memset(&aerr, 0, sizeof(aerr));
+                aerr.ok = true;
+                wf_opt_ir_arena_reset(&scratch);
+                if (!wf_b2_verify_match(&scratch, fn, fi, &out, &aerr) || !aerr.ok)
+                {
+                    if (!aerr.ok && aerr.msg[0] != '\0')
+                    {
+                        snprintf(why, sizeof(why), "%s", aerr.msg);
+                        bad = why;
+                    }
+                    else
+                    {
+                        bad = "K-Match rejected valid alternate constant-mul LEA";
+                    }
+                    bad_fi = fi;
+                    ok = false;
+                }
+                for (uint8_t s = 0; ok && s < 4; s += 1)
+                {
+                    if (s == tc.alt_scale)
+                    {
+                        continue;
+                    }
+                    out.vmops[lea_mi].cc_scale = wf_b2_pack_cc_scale(0, s, wf_b2_fits_i8(orig.disp));
+                    memset(&aerr, 0, sizeof(aerr));
+                    aerr.ok = true;
+                    wf_opt_ir_arena_reset(&scratch);
+                    if (wf_b2_verify_match(&scratch, fn, fi, &out, &aerr) && aerr.ok)
+                    {
+                        bad = "K-Match accepted wrong scale on alternate constant-mul LEA";
+                        bad_fi = fi;
+                        ok = false;
+                    }
+                }
+                if (ok)
+                {
+                    out.vmops[lea_mi].cc_scale = wf_b2_pack_cc_scale(0, tc.alt_scale, wf_b2_fits_i8(orig.disp + 1));
+                    out.vmops[lea_mi].disp = orig.disp + 1;
+                    memset(&aerr, 0, sizeof(aerr));
+                    aerr.ok = true;
+                    wf_opt_ir_arena_reset(&scratch);
+                    if (wf_b2_verify_match(&scratch, fn, fi, &out, &aerr) && aerr.ok)
+                    {
+                        bad = "K-Match accepted wrong displacement on alternate constant-mul LEA";
+                        bad_fi = fi;
+                        ok = false;
+                    }
+                }
+            }
+            out.vmops[lea_mi] = orig;
+            if (ok)
+            {
+                WfOptB2VerifyErr rerr;
+                memset(&rerr, 0, sizeof(rerr));
+                rerr.ok = true;
+                wf_opt_ir_arena_reset(&scratch);
+                if (!wf_b2_verify_match(&scratch, fn, fi, &out, &rerr) || !rerr.ok)
+                {
+                    if (!rerr.ok && rerr.msg[0] != '\0')
+                    {
+                        snprintf(why, sizeof(why), "%s", rerr.msg);
+                        bad = why;
+                    }
+                    else
+                    {
+                        bad = "restored LEA_SIB failed K-Match re-verification";
+                    }
+                    bad_fi = fi;
+                    ok = false;
+                }
+            }
+        }
+    }
+    wf_b2_work_destroy(&work);
+    wf_opt_ir_arena_destroy(&soa.arena);
+    wf_opt_ir_arena_destroy(&scratch);
+    wf_opt_mod_destroy(&mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [lea_const_mul_checker] (%s): %s\n", cases[bad_fi].name,
+                bad != NULL ? bad : "unknown");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: constant-mul LEA verification accepts valid forms and rejects wrong scale/disp (#7260)\n");
+    }
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     int rc = 1;
@@ -6223,7 +6522,7 @@ int main(int argc, char** argv)
               b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_branch_slots(quiet) && b2_run_home_match(quiet) && b2_run_vec_shift_imm(quiet) &&
               b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_chained_addr_and_rot2(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
               b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet) && b2_run_agg_undef_ret_checker(quiet) &&
-              b2_run_agg_unpack_and_tables(quiet)) ? 0 : 1;
+              b2_run_agg_unpack_and_tables(quiet) && b2_run_lea_const_mul_checker(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
