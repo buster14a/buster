@@ -46,6 +46,14 @@ base/modules
   today    correctness.tests: Check the base's modules, each alone
   today    9700x.yml analyze: Check the base's modules and test each by itself
 
+build/ftlc
+  proves   ftlc builds the programs for AVX-512 and AVX2, and the AVX2 build needs no AVX-512
+  owner    ci
+  needs    x86-64 linux
+  today    ftlc.yml ftlc: Build the programs with ftlc for both targets
+  today    ftlc.yml ftlc: Test ftlc's AVX2 build on a CPU without AVX-512
+  today    ftlc.yml ftlc: Test ftlc's AVX-512 build where the runner can run it
+
 base/inflate
   proves   zlib streams decompress to what gzip compressed
   owner    runner
@@ -1283,6 +1291,9 @@ speed/generated-programs
 - hosted-correctness.yml draw-1: Write the vector item's evidence
 - hosted-correctness.yml collect-1: Assign the draw's vector items to its qualifying candidates by rank
 - hosted-correctness.yml verdict: Wait until the run's listing names the request ledgers the verdict requires
+
+# ftlc.yml
+- ftlc.yml ftlc: Install ftlc 0.6.3 and QEMU
 
 # hosted-inputs-drill.yml
 - hosted-inputs-drill.yml outage: Install the extraction tools

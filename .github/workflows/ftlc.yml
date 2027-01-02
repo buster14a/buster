@@ -1,0 +1,72 @@
+name: Build with ftlc
+
+# Whether ftlc (https://github.com/rysana-os/ftlc) still builds buster, for AVX-512 and for AVX2 (docs/commands/build.md, "With ftlc").
+# Nothing that ships is built with it, so no merge waits for this: it runs on main behind each merge, and on a pull request that changes the build itself.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ftlc.yml'
+      - 'build.sh'
+      - 'cmake/**'
+      - 'src/**'
+  pull_request:
+    paths:
+      - '.github/workflows/ftlc.yml'
+      - 'build.sh'
+      - 'src/buster/ftlc/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ftlc-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ftlc:
+    name: AVX-512 and AVX2 by ftlc
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUSTER_TOOLCHAIN: path
+      FTLC: ${{ github.workspace }}/../ftlc-bin/ftlc
+    steps:
+      - name: Check out triggering commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install ftlc 0.6.3 and QEMU
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$FTLC")"
+          curl -fsSL --retry 5 --retry-all-errors -o "$FTLC" https://github.com/rysana-os/ftlc/releases/download/0.6.3/ftlc-x64-linux
+          echo "85075f66bdfbdf12bdf1c301d0cebaf24a9856475c8fba9d4fbd73845e6e322a  $FTLC" | sha256sum --check --strict
+          chmod +x "$FTLC"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+
+      - name: Build the programs with ftlc for both targets
+        run: |
+          set -euo pipefail
+          BUSTER_HOST_ARCH=znver5 ./build.sh ftlc
+          BUSTER_HOST_ARCH=v3 ./build.sh ftlc
+
+      # ftlc compiles AVX-512's instructions for every target, so the AVX2 build proves itself on a CPU that has none (#7265).
+      - name: Test ftlc's AVX2 build on a CPU without AVX-512
+        run: qemu-x86_64 -cpu Haswell build/ftlc/v3/buster-wf --test
+
+      - name: Test ftlc's AVX-512 build where the runner can run it
+        run: |
+          set -euo pipefail
+          if grep -qw avx512_vbmi2 /proc/cpuinfo && grep -qw vaes /proc/cpuinfo && grep -qw gfni /proc/cpuinfo; then
+              build/ftlc/znver5/buster-wf --test
+          else
+              echo "::notice::This runner's CPU has no AVX-512 with VBMI2, VAES and GFNI: the AVX-512 build is built and not run."
+          fi

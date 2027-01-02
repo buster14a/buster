@@ -221,7 +221,7 @@ reason, and checks the selection with a stand-in release in a cache of its own.
 ## With ftlc
 
 `./build.sh ftlc` builds the programs with [ftlc](https://github.com/rysana-os/ftlc), another C compiler, in some
-seconds: 0.6.2 is the version that was tried. `FTLC=PATH` names one that isn't on `PATH`.
+seconds: 0.6.2 and 0.6.3 are the versions that were tried. `FTLC=PATH` names one that isn't on `PATH`.
 
 ```sh
 BUSTER_HOST_ARCH=znver5 FTLC=~/.ftlc/bin/ftlc ./build.sh ftlc
@@ -231,6 +231,9 @@ BUSTER_HOST_ARCH=v3 FTLC=~/.ftlc/bin/ftlc ./build.sh ftlc
 The target has to be named, as `znver5`, `vector` or `v3`; `native` is refused. The programs go to `build/ftlc/ARCH/`: `buster-cc`, `buster-opt`, `buster-cxx` and `buster-wf`, and for Zen 5 `buster-ld` and
 `compiler`. The linker has no AVX2 version with any compiler yet ([Host 2](../hosts.md)). Nothing that ships is built
 this way, and no timing of buster comes from it.
+
+`.github/workflows/ftlc.yml` builds both targets with 0.6.3 behind each merge to `main` and tests the AVX2 one on QEMU's Haswell. No
+merge waits for it. A newer ftlc takes its version and SHA-256 there.
 
 `src/buster/ftlc/` has what ftlc lacks: `compat.h`, which every file gets by `-include`, some system headers, and stand-ins
 for the benchmarks, which are left out as in Develop. Few places in the sources ask for `__FTLC__`:
