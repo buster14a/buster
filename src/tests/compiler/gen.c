@@ -4341,6 +4341,7 @@ static const GenFault gen_faults[] = {
     { "num-fp-mid", GEN_NUM_V1, "0x1.000001p0f", "0x1.000002p0f", GEN_WRONG, 1, 112, false, false, false, 1 },
     { "num-dec-mid", GEN_NUM_V1, "1.00000000000000011102230246251565404236316680908203125;", "1.0000000000000002220446049250313080847263336181640625;", GEN_WRONG, 2, 112, false, false, false, 1 },
     { "num-rt-obo", GEN_NUM_V1, "volatile long nb = 2147483647L; T nv = nb + 1L;", "volatile long nb = 2147483647L; T nv = nb;", GEN_WRONG, 3, 224, false, false, false, 1 },
+    { "num-hash-col", GEN_NUM_V1, "static const T nc = (unsigned short)1;", "static const T nc = (unsigned short)33536;", GEN_WRONG, 2, 112, false, false, false, 1 },
     { "limit-sound", GEN_LIMIT_V1, NULL, NULL, GEN_RIGHT, 0, GEN_LIMIT_COUNT * GEN_LIMIT_POSITIONS, false, false, false, 1 },
     { "limit-obo-tight", GEN_LIMIT_V1, NULL, NULL, GEN_REFUSED, 2, 3, false, false, false, 35 },
     { "limit-obo-loose", GEN_LIMIT_V1, NULL, NULL, GEN_WRONG, 2, 3, false, false, false, 65 },
@@ -4795,6 +4796,7 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
                                      strcmp(fault->name, "num-fp-mid") == 0 ? "num-v1:9" :
                                      strcmp(fault->name, "num-dec-mid") == 0 ? "num-v1:a3" :
                                      strcmp(fault->name, "num-rt-obo") == 0 ? "num-v1:171" :
+                                     strcmp(fault->name, "num-hash-col") == 0 ? "num-v1:71" :
                                      strcmp(fault->name, "limit-obo-tight") == 0 ? "limit-v1:31" :
                                      strcmp(fault->name, "limit-obo-loose") == 0 ? "limit-v1:02" :
                                      strcmp(fault->name, "limit-obo-cli") == 0 ? "limit-v1:r2" :
@@ -4803,6 +4805,7 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
                                        strcmp(fault->name, "num-fp-mid") == 0 ? "num-v1:900115" :
                                        strcmp(fault->name, "num-dec-mid") == 0 ? "num-v1:a30115" :
                                        strcmp(fault->name, "num-rt-obo") == 0 ? "num-v1:171115" :
+                                       strcmp(fault->name, "num-hash-col") == 0 ? "num-v1:710115" :
                                        strcmp(fault->name, "limit-obo-tight") == 0 ? "limit-v1:31115" :
                                        strcmp(fault->name, "limit-obo-loose") == 0 ? "limit-v1:02115" :
                                        strcmp(fault->name, "limit-obo-cli") == 0 ? "limit-v1:r2115" :
@@ -5109,7 +5112,7 @@ static bool gen_check_num(const Gen* g, uint32_t number)
     const bool form_ok = form == 0 ? strstr(g->text, "*npv") == NULL : strstr(g->text, "*npv") != NULL;
     const char* const use = i < GEN_NUM_CASES / 2 ? "id3(trace)" : "return trace;";
     return g->expect_count == 1 && g->expect[0] == gen_num_expected(type, point, step) &&
-           strstr(g->text, tdef) != NULL && eval_ok && form_ok && strstr(g->text, use) != NULL;
+           strstr(g->text, tdef) != NULL && strstr(g->text, "nb_exp[") != NULL && eval_ok && form_ok && strstr(g->text, use) != NULL;
 }
 
 // Check which registered limit, position, form and place were drawn, independently of the tape round trip.

@@ -1843,31 +1843,49 @@ static inline bool gen_num_case(GenNumCase* out, const uint8_t* draws)
     const char* const ext = (type == GEN_ABI_INT128 || type == GEN_ABI_UINT128) ? "__extension__ " : "";
     const uint32_t nb = gen_num_nbytes[type];
     const char* const read = form == 0 ? "T nr = nv;" : "T *npv = &nv; T nr = *npv;";
+    char exp_bytes[128];
+    size_t eb_len = 0;
+    bool eb_ok = true;
+    for (uint32_t k = 0; eb_ok && k < nb; k += 1)
+    {
+        const uint64_t word = k < 8 ? pt->lo : pt->hi;
+        const uint32_t byte = (uint32_t)((word >> (8 * (k & 7))) & 0xff);
+        const int bn = snprintf(exp_bytes + eb_len, sizeof(exp_bytes) - eb_len, "%s%u", k == 0 ? "" : ",", byte);
+        eb_ok = bn > 0 && (size_t)bn < sizeof(exp_bytes) - eb_len;
+        if (eb_ok)
+        {
+            eb_len += (size_t)bn;
+        }
+    }
     out->type = (uint8_t)type;
     out->point = (uint8_t)point;
     out->eval = (uint8_t)eval;
     out->slot = gen_abi_places[draws[GEN_NUM_PLACE]].slot;
     out->expected = gen_num_expected(type, point, step);
     int n = -1;
-    if (eval == 0)
+    if (eb_ok && eval == 0)
     {
         n = snprintf(out->text, sizeof(out->text),
                      "%stypedef %s T; static const T nc = %s; T nv = nc; %s "
-                     "unsigned char nb_arr[%u]; memcpy(nb_arr, &nr, %u); "
-                     "unsigned long h = 1; for (unsigned long k = 0; k < %u; k += 1) h = (h * 131 + nb_arr[k]) %% 1000000007; "
-                     "unsigned long trace = (h * 131 + %uUL) %% 1000000007; ",
-                     ext, spelling, pt->const_expr, read, nb, nb, nb, step);
+                     "static const unsigned char nb_exp[%u] = {%s}; unsigned char nb_arr[%u]; memcpy(nb_arr, &nr, %u); "
+                     "unsigned long h = 1; unsigned long nb_diff = 0; "
+                     "for (unsigned long k = 0; k < %u; k += 1) { h = (h * 131 + nb_arr[k]) %% 1000000007; "
+                     "if (nb_arr[k] != nb_exp[k] && nb_diff == 0) { nb_diff = ((k + 1UL) << 8) | nb_arr[k]; } } "
+                     "unsigned long trace = nb_diff != 0 ? 1000000007UL + nb_diff : (h * 131 + %uUL) %% 1000000007; ",
+                     ext, spelling, pt->const_expr, read, nb, exp_bytes, nb, nb, nb, step);
     }
-    else
+    else if (eb_ok)
     {
         n = snprintf(out->text, sizeof(out->text),
                      "%stypedef %s T; %s T nv = %s; %s "
-                     "unsigned char nb_arr[%u]; memcpy(nb_arr, &nr, %u); "
-                     "unsigned long h = 1; for (unsigned long k = 0; k < %u; k += 1) h = (h * 131 + nb_arr[k]) %% 1000000007; "
-                     "unsigned long trace = (h * 131 + %uUL) %% 1000000007; ",
-                     ext, spelling, pt->rt_setup, pt->rt_expr, read, nb, nb, nb, step);
+                     "static const unsigned char nb_exp[%u] = {%s}; unsigned char nb_arr[%u]; memcpy(nb_arr, &nr, %u); "
+                     "unsigned long h = 1; unsigned long nb_diff = 0; "
+                     "for (unsigned long k = 0; k < %u; k += 1) { h = (h * 131 + nb_arr[k]) %% 1000000007; "
+                     "if (nb_arr[k] != nb_exp[k] && nb_diff == 0) { nb_diff = ((k + 1UL) << 8) | nb_arr[k]; } } "
+                     "unsigned long trace = nb_diff != 0 ? 1000000007UL + nb_diff : (h * 131 + %uUL) %% 1000000007; ",
+                     ext, spelling, pt->rt_setup, pt->rt_expr, read, nb, exp_bytes, nb, nb, nb, step);
     }
-    return n > 0 && (size_t)n < sizeof(out->text);
+    return eb_ok && n > 0 && (size_t)n < sizeof(out->text);
 }
 
 // limit-v1. Shared registry of 32 Wavefront compiler limits, each exercised just below, at and

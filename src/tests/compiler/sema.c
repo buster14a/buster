@@ -3091,13 +3091,14 @@ static bool sema_test_batch(const char* self_path, const char* clang, const char
 
 static bool sema_test_num(const char* clang, const char* dir)
 {
-    static const uint32_t checks[] = { 1, 10, 43, 53, 98, 108, 112, 212, 224, 337, 449, 673, 896 };
+    static const uint32_t checks[] = { 1, 10, 22, 43, 53, 98, 108, 112, 212, 224, 337, 449, 673, 896 };
     static const struct
     {
         uint32_t number;
         const char* find;
         const char* replace;
     } planted[] = {
+        { 22, "static const T nc = (unsigned short)1;", "static const T nc = (unsigned short)33536;" },
         { 43, "-2147483647 - 1", "-2147483647" },
         { 10, "0x1.000001p0f", "0x1.000002p0f" },
         { 53, "1.00000000000000011102230246251565404236316680908203125;", "1.0000000000000002220446049250313080847263336181640625;" },
@@ -3111,6 +3112,7 @@ static bool sema_test_num(const char* clang, const char* dir)
     {
         ok = sema_num_unit(n, unit, sizeof(unit)) &&
              strstr(unit, "_Static_assert") != NULL &&
+             strstr(unit, "nb_exp[") != NULL &&
              strstr(unit, "memcpy(nb_arr, &nr,") != NULL;
     }
     for (uint32_t i = 0; ok && i < BUSTER_SEMA_COUNT(checks); i += 1)
@@ -3138,7 +3140,7 @@ static bool sema_test_num(const char* clang, const char* dir)
             ok = sema_outcome(want, got.bytes) == BUSTER_SEMA_WRONG_VALUE;
         }
     }
-    return sema_expect(ok, "num-v1 boundary hashes, planted off-by-ones and bounded unit");
+    return sema_expect(ok, "num-v1 byte-exact checks, hash-collision and off-by-one faults and bounded unit");
 }
 
 static bool sema_test_limits(const char* self_path, const char* clang, const char* dir)

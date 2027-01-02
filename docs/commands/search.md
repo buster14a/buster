@@ -432,11 +432,16 @@ unrelated singleton refusal or optimizer fallback.
 
 In `num-v1` each case constructs an exact numeric boundary value (compile-time `static const` or
 runtime via `volatile`), copies its representation bytes (`memcpy` of `sizeof(T)` bytes, or the 10
-value bytes of x87 `long double` so the 6 unspecified padding bytes are excluded), and folds those
-bytes with base 131 modulo `1000000007` plus the tape's scale factor `step` (1–7). Every bit of an
-integer endpoint, sign-bit neighbor, IEEE-754 tie-to-even midpoint, subnormal boundary or
-integer-to-float rounding boundary is verified directly against the shared table's exact byte
-pattern across `clang`, `gcc`, `buster-cc` and `buster-opt`.
+value bytes of x87 `long double` so the 6 unspecified padding bytes are excluded), compares every
+copied byte directly against the shared table's exact byte array (`nb_exp`), and folds matching
+bytes with base 131 modulo `1000000007` plus the tape's scale factor `step` (1–7). Any byte mismatch
+propagates a distinct out-of-range value (`1000000007 + (((k + 1) << 8) | got)`) independently of
+the hash, so hash collisions cannot mask a wrong representation. Because the `long double` table
+models x86-64's 80-bit x87 representation (10 value bytes), `wf_calls` rejects `--config aarch64
+--mode num-v1` and `aarch64:num-v1:...` up front. Every bit of an integer endpoint, sign-bit
+neighbor, IEEE-754 tie-to-even midpoint, subnormal boundary or integer-to-float rounding boundary
+is verified directly against the shared table's exact byte pattern across `clang`, `gcc`,
+`buster-cc` and `buster-opt`.
 
 The [shared tables](../../src/tests/compiler/gen_model.h) draw 896 cases per cycle, crossing all 14
 shared scalar types (`BUSTER_GEN_ABI_TYPES`) with 8 boundary points per type, 2 evaluation modes
@@ -467,20 +472,23 @@ build/wf_sema --unit num-v1 43 > build/num.c
 clang -std=c17 -pedantic-errors -Wall -Wextra -Werror build/num.c -o build/num && build/num
 ```
 
-To see planted off-by-one numeric faults caught, shrunk and replayed across `wf_gen`, `wf_calls` and
-`wf_sema`, run:
+To see planted numeric off-by-one and hash-collision faults caught, shrunk and replayed across
+`wf_gen`, `wf_calls` and `wf_sema`, run:
 
 ```sh
 build/wf_gen replay num-v1:030115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg num-int-obo --wf-arg clang
 build/wf_gen replay num-v1:900115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg num-fp-mid --wf-arg clang
 build/wf_gen replay num-v1:a30115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg num-dec-mid --wf-arg clang
 build/wf_gen replay num-v1:171115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg num-rt-obo --wf-arg clang
+build/wf_gen replay num-v1:710115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg num-hash-col --wf-arg clang
 ```
 
 They shrink to `num-v1:03` (`INT_MIN` off by one), `num-v1:9` (`float` hex midpoint), `num-v1:a3`
-(`double` decimal midpoint) and `num-v1:171` (runtime `2147483648L` off by one); `wf_calls self-test`
-plants all four across caller and callee sides (`base:num-v1:03`, `base:num-v1:90001`,
-`base:num-v1:a3`, `base:num-v1:17101`) and `wf_sema --self-test` verifies all four as `wrong value`.
+(`double` decimal midpoint), `num-v1:171` (runtime `2147483648L` off by one) and `num-v1:71`
+(case 22 `(unsigned short)1` -> `33536`, bytes `01 00` vs `00 83`, which collide at base-131 hash
+`2265253` and are caught by the direct byte comparison); `wf_calls self-test` plants all five across
+caller and callee sides (`base:num-v1:03`, `base:num-v1:90001`, `base:num-v1:a3`,
+`base:num-v1:17101`, `base:num-v1:71`) and `wf_sema --self-test` verifies all five as `wrong value`.
 
 ## Limits (#5715, G2)
 
@@ -492,9 +500,15 @@ argument vs return call positions (32 × 3 × 2 × 2 = **384** cases per cycle).
 value. The compiler under test must:
 
 - **`below` and `at`**: exit 0, emit a valid ELF object, link, execute and match the predicted value
-  (with zero optimizer fallbacks on `c0`/`f0`/`g0` in `wf_calls`);
+  (in `wf_calls`, `--opt-report` checks only the numbered `c0`/`f0`/`g0` call-boundary wrappers, not
+  the `lim_run`/`lim_*` probe helpers; on `buster-opt -O2`, 62 of 64 `below`/`at` probes have zero
+  fallbacks inside `lim_*` and only `cleanups` emits `'lim_run' takes -O0's code: a local
+  declaration's attribute`);
 - **`above`**: exit **1** (never 0, never crash), emit **no** object file, and print a diagnostic
-  containing the registry's exact message (`entry.diag`).
+  containing the registry's exact message (`entry.diag`). In `wf_calls`, expected above-limit
+  refusals are tracked separately from executed pairings (`ran`), so a sound four-compiler 384-case
+  cycle executes **5,120** pairings (`256 × 16 + 128 × 8`, with `cc` and `opt` participating in 320
+  cases as caller and 320 as callee).
 
 | Cases (below / at / above) | Registered limit | Bounds (`below` / `at` / `above`) |
 | --- | --- | --- |
