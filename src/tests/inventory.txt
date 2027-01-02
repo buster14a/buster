@@ -642,6 +642,16 @@ tools/fetch-suite
   owner    runner
   today    9700x.yml glue fixture: fetch-suite
 
+tools/bend-exec
+  proves   The pinned Bend hand-written and generated C workloads compare Clang and both Wavefront drivers separately, keep fallbacks, refusals, timeouts and wrong outputs distinct, and reject tampered checksums, failed processes and incomplete tables
+  owner    runner
+  today    bend-exec.yml bend: Check the harness's checksum, failure, fallback and refusal fixtures
+  today    bend-exec.yml bend: Build the pinned Wavefront drivers
+  today    bend-exec.yml bend: Fetch and verify the pinned Bend checkout
+  today    bend-exec.yml bend: Run the pinned Bend hand-written C workloads with Clang and both drivers
+  today    bend-exec.yml bend: Run the pinned Bend generated C workloads with Clang and both drivers
+  today    bend-exec.yml bend: Publish the Bend execution summary
+
 tools/gcc-torture
   proves   The pinned GCC torture slice keeps original and patched results for both drivers and refuses omitted or misclassified rows
   owner    runner
@@ -943,6 +953,7 @@ ci/hosted-tools
   today    prepare-hosted-tools.yml prepare: Check acquisition and installation failure fixtures
   today    publish-hosted-inputs.yml publish: Check acquisition, mirror and installation fixtures
   today    gcc-torture.yml torture: Install official Clang 23.1.4 and test tools
+  today    bend-exec.yml bend: Install official Clang 23.1.4 and test tools
   today    prepare-hosted-tools.yml prepare: Acquire missing inputs once and verify the complete set
   today    publish-hosted-inputs.yml publish: Acquire and verify the original inputs
   today    hosted-tools/action.yml: Verify handoff before any tool is extracted or executed
