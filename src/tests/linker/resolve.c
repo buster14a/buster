@@ -3895,8 +3895,11 @@ static ResolutionAnswer resolution_link(const char* directory, const char* token
     snprintf(leaf, sizeof(leaf), "%s.%s.err", token, linker);
     char* errors = foreign_test_path(directory, leaf, arena);
     const bool external = tool == RESOLUTION_BFD || tool == RESOLUTION_LLD;
+    // GNU ld translates the duplicate-definition diagnostic below. Pin only the reference links' locale.
+    // Start Buster directly so /proc/self/exe still names the test driver.
     char* arguments[] = {
-        (char*)"/proc/self/exe",
+        (char*)"/usr/bin/env",
+        (char*)(external ? "LC_ALL=C" : "/proc/self/exe"),
         (char*)(external ? linker : "link-foreign"),
         (char*)"-static",
         (char*)"-o",
@@ -3906,7 +3909,8 @@ static ResolutionAnswer resolution_link(const char* directory, const char* token
         layout->inputs[tool == RESOLUTION_PLANTED ? 1 : 2],
         0,
     };
-    const int linked = executable && errors ? test_run(arguments + external, "/dev/null", errors) : -1;
+    char** command = external ? arguments : arguments + 1;
+    const int linked = executable && errors ? test_run(command, "/dev/null", errors) : -1;
     ResolutionAnswer result = {
         .winner = "link-error",
         .status = -1,
