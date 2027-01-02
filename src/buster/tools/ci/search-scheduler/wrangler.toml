@@ -1,0 +1,21 @@
+# Free-tier Cloudflare Worker fallback scheduler for .github/workflows/search.yml (#5715, G1).
+# Do NOT put secrets in this file. Configure secrets with `wrangler secret put`:
+#   - GITHUB_APP_ID
+#   - GITHUB_APP_INSTALLATION_ID
+#   - GITHUB_APP_PRIVATE_KEY
+#
+# See docs/commands/search.md#hourly-search-scheduler-5715-g1 for setup and rollback.
+
+name = "buster-search-scheduler"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[triggers]
+crons = ["25 * * * *"]
+
+[vars]
+GITHUB_REPOSITORY = "buster14a/buster"
+GITHUB_WORKFLOW_FILE = "search.yml"
+GITHUB_REF = "main"
+GITHUB_API_BASE = "https://api.github.com"

@@ -15,9 +15,82 @@ and per-mode command lines.
 - `src/samples/compiler/search/known.tsv`: cause-and-message glob table (`TOOL<TAB>KIND<TAB>CAUSE_GLOB<TAB>MSG_GLOB<TAB>DISPOSITION<TAB>REF<TAB>NOTE`)
   without case numbers. Each observation in a case is classified independently so a known refusal or fallback never
   hides a wrong result in the same case.
-- `.github/workflows/search.yml`: hourly schedule (2 guaranteed 4-CPU, 30-minute slots plus up to 6 spare slots while
-  the `main` merge queue is empty), persistent `wf_fuzz` corpus cache, and a serialized `report` job (`issues: write`
-  confined to that job alone).
+- `.github/workflows/search.yml`: hourly schedule (GitHub `:11` cron plus fallback Cloudflare Worker at `:25` UTC; 2
+  guaranteed 4-CPU, 30-minute slots plus up to 6 spare slots while the `main` merge queue is empty), race-safe `guard`
+  job before fan-out, persistent `wf_fuzz` corpus cache, and a serialized `report` job (`issues: write` confined to
+  that job alone).
+- `src/buster/tools/ci/search-scheduler/`: zero-dependency free-tier Cloudflare Worker (`worker.mjs`, `wrangler.toml`),
+  shared scheduling/guard policy (`policy.mjs`) and GitHub Actions guard CLI (`guard.mjs`).
+
+## Hourly search scheduler (#5715, G1)
+
+GitHub Actions' `cron: '11 * * * *'` stays in `.github/workflows/search.yml` but can skip or delay hours. The
+free-tier Cloudflare Worker in `src/buster/tools/ci/search-scheduler/` runs at `25 * * * *` (UTC) and dispatches
+`search.yml` on `main` with workflow defaults (`{"ref":"main"}`) only when no full search on `main` is queued,
+waiting, requested, pending, `in_progress`, or already `completed`/`success` with confirmed `plan` and `report`
+execution for that UTC hour. It ignores PR fixtures, dry runs, manual replays (explicit `seed` or non-default
+`budget`/`guaranteed`/`spare`), guard-skipped runs, failed runs, and unrecognized `workflow_dispatch` titles. It
+fails closed on any API error, malformed/truncated payload, or pagination overflow, and never blindly retries
+`POST .../dispatches`. It exposes no HTTP trigger endpoint (`workers_dev = false`, `fetch` returns `404`).
+
+Both the Worker and the workflow's `guard` job import the same `policy.mjs`. In `search.yml`:
+
+- `run-name` tags PR fixtures, dry runs, manual replays, scheduled runs, bot hourly dispatches, and human default runs.
+- Workflow-level `concurrency` serializes only automated hourly runs on `main` (`schedule` and `[bot]` default
+  `workflow_dispatch`) under `hosted-search-hourly-main` (`cancel-in-progress: false`). PR fixtures keep
+  per-PR cancel-in-progress groups; dry runs, manual replays, human default runs, and non-`main` dispatches keep
+  isolated groups so they are never blocked, skipped, or evicted.
+- The `guard` job runs on every non-PR invocation on `main` before `test`, `plan`, `prepare`, and `search` fan-out
+  (`permissions: contents: read, actions: read`). For non-automated dispatches (dry runs, manual replays, and human
+  default runs) it bypasses checkout and API calls and exits `success` with `proceed=true` (`reason=manual_bypass`),
+  avoiding a skipped ancestor that would suppress `plan`, `prepare`, `search`, and `report`. For automated hourly runs
+  it excludes itself, ignores queued waiters behind its concurrency lock, checks its own `created_at` UTC hour
+  (handling cross-hour waits), skips duplicates when another full search is `in_progress` or already covered that hour,
+  and fails closed on API error or incomplete/short run listings.
+
+### Setup (not deployed by agents)
+
+1. Create a GitHub App owned by `buster14a` (no webhook needed):
+   - Repository permissions: **Actions: Read and write** (Metadata: Read is added automatically). Grant no other
+     permissions.
+   - Install the app with **Only select repositories** set to `buster14a/buster`.
+   - Record the numeric App ID, Installation ID, and download the PEM private key (PKCS#1 from GitHub and PKCS#8 are
+     both accepted by `worker.mjs`).
+   - On every run the Worker also explicitly downscopes the minted installation token to
+     `{"repositories":["buster"],"permissions":{"actions":"write"}}`.
+2. From `src/buster/tools/ci/search-scheduler/` on a machine logged into the target Cloudflare free-tier account:
+
+   ```sh
+   wrangler secret put GITHUB_APP_ID
+   wrangler secret put GITHUB_APP_INSTALLATION_ID
+   wrangler secret put GITHUB_APP_PRIVATE_KEY
+   wrangler deploy
+   ```
+
+   Do not commit secrets or put them in `wrangler.toml`. Keep `workers_dev = false` and `crons = ["25 * * * *"]`.
+3. Verify after the owner deploys:
+   - Cloudflare Workers dashboard shows one Cron Trigger `25 * * * *` (UTC) and no public `workers.dev` route.
+   - After an hour where GitHub's `:11` cron already ran or is running, the Worker logs `action: "skip"` and
+     `dispatched: false`.
+   - After an hour where GitHub's `:11` cron missed, the Worker logs `action: "dispatch"` and `dispatched: true`,
+     and the run appears as `Hosted compiler search (hourly dispatch)` on `main` with defaults.
+   - A manual `workflow_dispatch` with explicit `seed` or `dry_run: true` runs immediately in its own group and is not
+     suppressed or skipped.
+
+### Rollback
+
+The GitHub `:11` cron stays active throughout, so rolling back the Worker restores prior behavior immediately:
+
+1. Disable the cron trigger by deploying with `crons = []` (or remove the Worker entirely with
+   `wrangler delete buster-search-scheduler` from `src/buster/tools/ci/search-scheduler/`).
+2. Suspend or uninstall the GitHub App installation on `buster14a/buster` (and revoke its private key if retiring it).
+3. If needed, revert the `guard` job and `run-name`/`concurrency` changes in `.github/workflows/search.yml`.
+
+### Tests
+
+```sh
+node --test src/tests/tools/ci/search-scheduler.test.mjs
+```
 
 ## Commands
 

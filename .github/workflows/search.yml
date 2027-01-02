@@ -1,4 +1,13 @@
 name: Hosted compiler search
+run-name: >-
+  ${{
+    github.event_name == 'pull_request' && 'Hosted compiler search (PR fixtures)' ||
+    (github.event_name == 'workflow_dispatch' && inputs.dry_run) && 'Hosted compiler search (dry run)' ||
+    (github.event_name == 'workflow_dispatch' && ((inputs.seed || '') != '' || (inputs.budget || '1800') != '1800' || (inputs.guaranteed || '2') != '2' || (inputs.spare || '6') != '6')) && 'Hosted compiler search (manual replay)' ||
+    github.event_name == 'schedule' && 'Hosted compiler search (scheduled)' ||
+    (github.event_name == 'workflow_dispatch' && endsWith(github.actor, '[bot]')) && 'Hosted compiler search (hourly dispatch)' ||
+    'Hosted compiler search (manual full)'
+  }}
 
 # Version-0 continuous compiler correctness search (#5715, G1).
 # Runs two guaranteed 4-CPU, 30-minute hosted slots every hour on main, plus up to six spare slots
@@ -36,6 +45,7 @@ on:
     paths:
       - '.github/workflows/search.yml'
       - 'src/buster/tools/ci/search.c'
+      - 'src/buster/tools/ci/search-scheduler/**'
       - 'src/samples/compiler/search/**'
       - 'src/tests/compiler/search.h'
       - 'src/tests/compiler/gen_model.h'
@@ -47,6 +57,7 @@ on:
       - 'src/tests/tools/ci/search-modes.c'
       - 'src/tests/tools/ci/search-policy.c'
       - 'src/tests/tools/ci/search.c'
+      - 'src/tests/tools/ci/search-scheduler.test.mjs'
 
 permissions:
   contents: read
@@ -55,14 +66,91 @@ env:
   GIT_HTTP_LOW_SPEED_LIMIT: '200000'
   GIT_HTTP_LOW_SPEED_TIME: '10'
 
-# Superseded PR fixture runs may cancel; scheduled/manual runs keep distinct groups.
+# Superseded PR fixture runs may cancel. Hourly automated runs on main (schedule and bot default
+# dispatches) serialize before fan-out so late cron and duplicate dispatches cannot double-run.
+# Dry runs, manual replays, manual default runs and non-main dispatches keep isolated groups.
 concurrency:
-  group: hosted-search-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: >-
+    ${{
+      github.event_name == 'pull_request' && format('hosted-search-pr-{0}', github.event.pull_request.number) ||
+      github.ref != 'refs/heads/main' && format('hosted-search-ref-{0}', github.run_id) ||
+      (github.event_name == 'workflow_dispatch' && inputs.dry_run) && format('hosted-search-dry-{0}', github.run_id) ||
+      (github.event_name == 'workflow_dispatch' && (!endsWith(github.actor, '[bot]') || (inputs.seed || '') != '' || (inputs.budget || '1800') != '1800' || (inputs.guaranteed || '2') != '2' || (inputs.spare || '6') != '6')) && format('hosted-search-manual-{0}', github.run_id) ||
+      'hosted-search-hourly-main'
+    }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  guard:
+    name: Guard hourly search concurrency
+    # Run on every non-PR invocation on main so manual/dry-run bypass succeeds cleanly
+    # instead of introducing a skipped ancestor that suppresses plan/prepare/search/report.
+    if: github.event_name != 'pull_request' && github.repository_id == '1421805693' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      proceed: ${{ steps.guard.outputs.proceed }}
+      reason: ${{ steps.guard.outputs.reason }}
+      target_hour: ${{ steps.guard.outputs.target_hour }}
+      covering_run_id: ${{ steps.guard.outputs.covering_run_id }}
+    steps:
+      - name: Check out triggering commit
+        if: >-
+          github.event_name == 'schedule' ||
+          (
+            github.event_name == 'workflow_dispatch' &&
+            !inputs.dry_run &&
+            endsWith(github.actor, '[bot]') &&
+            (inputs.seed || '') == '' &&
+            (inputs.budget || '1800') == '1800' &&
+            (inputs.guaranteed || '2') == '2' &&
+            (inputs.spare || '6') == '6'
+          )
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check whether this hourly search should proceed
+        id: guard
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_WORKFLOW_FILE: search.yml
+          SEARCH_GUARD_REF: main
+          SEARCH_GUARD_ENFORCE: >-
+            ${{
+              (
+                github.event_name == 'schedule' ||
+                (
+                  github.event_name == 'workflow_dispatch' &&
+                  !inputs.dry_run &&
+                  endsWith(github.actor, '[bot]') &&
+                  (inputs.seed || '') == '' &&
+                  (inputs.budget || '1800') == '1800' &&
+                  (inputs.guaranteed || '2') == '2' &&
+                  (inputs.spare || '6') == '6'
+                )
+              ) && '1' || '0'
+            }}
+        run: |
+          set -euo pipefail
+          if [ "$SEARCH_GUARD_ENFORCE" = '1' ]; then
+            node src/buster/tools/ci/search-scheduler/guard.mjs
+          else
+            printf 'proceed=true\nreason=manual_bypass\ntarget_hour=\ncovering_run_id=\n' >> "$GITHUB_OUTPUT"
+            printf 'Hourly search guard bypassed for non-automated dispatch.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   test:
     name: Hosted search fixtures and planted-fault proof
+    needs: [guard]
+    if: >-
+      !cancelled() &&
+      (needs.guard.result == 'skipped' || (needs.guard.result == 'success' && needs.guard.outputs.proceed == 'true'))
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -85,6 +173,7 @@ jobs:
           "$RUNNER_TEMP/search-modes"
           "$RUNNER_TEMP/search-policy" "$RUNNER_TEMP/search"
           "$RUNNER_TEMP/test-search" --search "$RUNNER_TEMP/search" --wf-gen "$RUNNER_TEMP/wf_gen" --wf-tokfuzz "$RUNNER_TEMP/wf_tokfuzz"
+          node --test src/tests/tools/ci/search-scheduler.test.mjs
 
   plan:
     name: Plan scheduled search slots and seeds
