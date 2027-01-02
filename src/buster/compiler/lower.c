@@ -1744,7 +1744,8 @@ static inline __attribute__((always_inline)) WfPlaceNames wf_place_names(WfEngin
     const uint64_t opens = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACKET));
     const uint64_t closes = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RBRACKET));
     const uint64_t in = wf_place_in_brackets(opens | closes);
-    const uint32_t size = (uint32_t)_lzcnt_u64(~(names | dots | in | opens));
+    // A `[` that is still open stands in front of the operand, as in `y[x = 1]`.
+    const uint32_t size = (uint32_t)_lzcnt_u64(~(names | dots | in | opens) | (opens & in));
     const uint8_t before = at[-1 - (int32_t)size];
     const bool star = before == WF_TOK_STAR;
     const uint64_t here = size == 0u ? 0u : ~UINT64_C(0) << (64u - size);
@@ -1779,9 +1780,9 @@ static WfPlaceNames wf_place_groups_cold(WfEngine* eng, uint32_t end)
     const uint64_t addresses = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_AMP));
     const uint64_t prefixes = addresses | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_STAR));
     const uint64_t in = wf_place_in_brackets(opens | closes);
-    // It begins behind another token, or behind the `)` of `if (y) x` or `(T)x`.
+    // It begins behind another token, behind the `)` of `if (y) x` or `(T)x`, or behind a `[` that is still open.
     const uint64_t all = names | dots | opens | in | begins | ends | deeper;
-    const uint64_t behind = ends & ~deeper & (names | begins) >> 1;
+    const uint64_t behind = (ends & ~deeper & (names | begins) >> 1) | (opens & in);
     const uint32_t size = (uint32_t)_lzcnt_u64(~all | behind);
     const uint64_t here = size == 0u ? 0u : ~UINT64_C(0) << (64u - size);
     const uint8_t before = at[-1 - (int32_t)size];

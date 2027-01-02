@@ -2911,6 +2911,12 @@ place_member_array|an array cannot be assigned to||struct S { int arr[3]; }; int
 place_right_step|ok||void f(int *a, char **b) { *++a = 1; *(int*)++a = 2; *--a += 3; **++b = 1; ++*++a; ++*a; *(int*)++*b = 1; }
 place_stars|ok||void f(int *const *const *a, int i) { ***a = 1; **a[i] = 2; *a[i][i] = 3; }
 place_stars_const|a const object cannot be changed||void f(int *const *const *a, int i) { **a = 0; }
+place_store_in_index_of_index|a const object cannot be changed||int f(const int i, int *t, int *y) { return y[t[i = 1]]; }
+place_store_in_index_behind_index|a const object cannot be changed||int f(const int i, const int *t, int *y) { return y[(int)t[i *= 3]]; }
+place_store_in_index_group|a const object cannot be changed||int f(const int i, int *t, int *y) { return y[t[(i) += 1]]; }
+place_store_in_index_member|a const object cannot be changed||struct S { const int c; }; int f(struct S *s, int *t, int *y) { return y[t[s->c = 1]]; }
+place_store_in_const_index|ok||int f(const int *c, int *t, int i) { return c[t[i = 1]] + c[t[t[1] = 1]] + c[t[(*t) += 1]]; }
+place_store_in_index_first|ok||typedef unsigned u; u g(int a, unsigned char t[], long i, u b) { return (u)t[i & 15] * 17 + (u)a * 3 + (u)(i & 7) * 5 + b; } u f(int a, const unsigned char t[const static 16], long i, u b) { return (u)t[i = 15] * 37 + (u)a * 3; }
 #
 # What nobody evaluates and no type needs is checked all the same (#6202, T4; compiler/lower_unread.c): each with its valid neighbour. The ones in ISO C are
 # in clauses.txt.
