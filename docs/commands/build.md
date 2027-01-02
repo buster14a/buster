@@ -232,8 +232,8 @@ The target has to be named, as `znver5`, `vector` or `v3`; `native` is refused. 
 `compiler`. The linker has no AVX2 version with any compiler yet ([Host 2](../hosts.md)). Nothing that ships is built
 this way, and no timing of buster comes from it.
 
-`.github/workflows/ftlc.yml` builds both targets with 0.6.3 behind each merge to `main` and tests the AVX2 one on QEMU's Haswell. No
-merge waits for it. A newer ftlc takes its version and SHA-256 there.
+`.github/workflows/ftlc.yml` builds both targets with 0.6.3 for each candidate of the merge queue and runs the AVX2 `buster-wf --test` on
+QEMU's Haswell. It isn't a required check, so no merge waits for it. A newer ftlc takes its version and SHA-256 there.
 
 `src/buster/ftlc/` has what ftlc lacks: `compat.h`, which every file gets by `-include`, some system headers, and stand-ins
 for the benchmarks, which are left out as in Develop. Few places in the sources ask for `__FTLC__`:

@@ -47,7 +47,7 @@ base/modules
   today    9700x.yml analyze: Check the base's modules and test each by itself
 
 build/ftlc
-  proves   ftlc builds the programs for AVX-512 and AVX2, and the AVX2 build needs no AVX-512
+  proves   ftlc builds the programs for AVX-512 and AVX2, and the AVX2 buster-wf passes its self-test without AVX-512
   owner    ci
   needs    x86-64 linux
   today    ftlc.yml ftlc: Build the programs with ftlc for both targets
