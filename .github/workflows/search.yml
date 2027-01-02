@@ -83,21 +83,9 @@ concurrency:
 jobs:
   guard:
     name: Guard hourly search concurrency
-    if: >-
-      github.repository_id == '1421805693' &&
-      github.ref == 'refs/heads/main' &&
-      (
-        github.event_name == 'schedule' ||
-        (
-          github.event_name == 'workflow_dispatch' &&
-          !inputs.dry_run &&
-          endsWith(github.actor, '[bot]') &&
-          (inputs.seed || '') == '' &&
-          (inputs.budget || '1800') == '1800' &&
-          (inputs.guaranteed || '2') == '2' &&
-          (inputs.spare || '6') == '6'
-        )
-      )
+    # Run on every non-PR invocation on main so manual/dry-run bypass succeeds cleanly
+    # instead of introducing a skipped ancestor that suppresses plan/prepare/search/report.
+    if: github.event_name != 'pull_request' && github.repository_id == '1421805693' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -110,6 +98,17 @@ jobs:
       covering_run_id: ${{ steps.guard.outputs.covering_run_id }}
     steps:
       - name: Check out triggering commit
+        if: >-
+          github.event_name == 'schedule' ||
+          (
+            github.event_name == 'workflow_dispatch' &&
+            !inputs.dry_run &&
+            endsWith(github.actor, '[bot]') &&
+            (inputs.seed || '') == '' &&
+            (inputs.budget || '1800') == '1800' &&
+            (inputs.guaranteed || '2') == '2' &&
+            (inputs.spare || '6') == '6'
+          )
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           ref: ${{ github.sha }}
@@ -122,7 +121,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_WORKFLOW_FILE: search.yml
           SEARCH_GUARD_REF: main
-        run: node src/buster/tools/ci/search-scheduler/guard.mjs
+          SEARCH_GUARD_ENFORCE: >-
+            ${{
+              (
+                github.event_name == 'schedule' ||
+                (
+                  github.event_name == 'workflow_dispatch' &&
+                  !inputs.dry_run &&
+                  endsWith(github.actor, '[bot]') &&
+                  (inputs.seed || '') == '' &&
+                  (inputs.budget || '1800') == '1800' &&
+                  (inputs.guaranteed || '2') == '2' &&
+                  (inputs.spare || '6') == '6'
+                )
+              ) && '1' || '0'
+            }}
+        run: |
+          set -euo pipefail
+          if [ "$SEARCH_GUARD_ENFORCE" = '1' ]; then
+            node src/buster/tools/ci/search-scheduler/guard.mjs
+          else
+            printf 'proceed=true\nreason=manual_bypass\ntarget_hour=\ncovering_run_id=\n' >> "$GITHUB_OUTPUT"
+            printf 'Hourly search guard bypassed for non-automated dispatch.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   test:
     name: Hosted search fixtures and planted-fault proof

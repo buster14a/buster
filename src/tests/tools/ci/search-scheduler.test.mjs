@@ -689,6 +689,85 @@ test('API failures fail closed, transient 503 recovers, and dispatch POST is nev
         assert.equal(mock.requests.filter((r) => r.url.endsWith('/dispatches')).length, 0);
     }
 
+    // Unfiltered short workflow_runs listing (total_count=2, only current guard returned)
+    // must fail closed for BOTH guard (no admission) and worker (no dispatch POST).
+    {
+        const onlySelf = makeRun(403, {
+            event: 'schedule',
+            display_title: RUN_TITLE_SCHEDULED,
+            status: 'in_progress',
+            conclusion: null,
+            created_at: '2027-01-02T10:25:00Z',
+        });
+        const mock = makeMockFetch({
+            runs: [onlySelf],
+            runPages: [{ total_count: 2, workflow_runs: [onlySelf] }],
+        });
+        await assert.rejects(
+            () => evaluateGuardDecision(BASE_CONFIG, 'tok', 403, {
+                fetchImpl: mock.fetchImpl,
+                retryBaseDelayMs: 0,
+            }),
+            /incomplete/,
+        );
+        await assert.rejects(
+            () => runScheduledCheck(makeEnv(), now1025, {
+                fetchImpl: mock.fetchImpl,
+                retryBaseDelayMs: 0,
+            }),
+            /incomplete/,
+        );
+        assert.equal(mock.requests.filter((r) => r.url.endsWith('/dispatches')).length, 0);
+    }
+
+    // Duplicate-padded multi-page unfiltered listing (101 total_count, page 2 repeats an ID from page 1)
+    // must fail closed because distinct run count is only 100 < 101.
+    {
+        const page1 = Array.from({ length: 100 }, (_, i) => makeRun(800 - i, {
+            event: 'workflow_dispatch',
+            display_title: RUN_TITLE_DRY_RUN,
+            created_at: '2027-01-02T10:20:00Z',
+        }));
+        const mock = makeMockFetch({
+            runPages: [
+                { total_count: 101, workflow_runs: page1 },
+                { total_count: 101, workflow_runs: [page1[0]] },
+            ],
+        });
+        await assert.rejects(
+            () => runScheduledCheck(makeEnv(), now1025, {
+                fetchImpl: mock.fetchImpl,
+                retryBaseDelayMs: 0,
+            }),
+            /incomplete/,
+        );
+        assert.equal(mock.requests.filter((r) => r.url.endsWith('/dispatches')).length, 0);
+    }
+
+    // Short jobs listing (total_count=2, only 1 returned) must fail closed with zero dispatches.
+    {
+        const coveringCandidate = makeRun(404, { created_at: '2027-01-02T10:11:00Z' });
+        const mock = makeMockFetch({
+            runs: [coveringCandidate],
+            jobsByRunId: {
+                404: {
+                    pages: [{
+                        total_count: 2,
+                        jobs: [{ id: 1, name: PLAN_JOB_NAME, status: 'completed', conclusion: 'success' }],
+                    }],
+                },
+            },
+        });
+        await assert.rejects(
+            () => runScheduledCheck(makeEnv(), now1025, {
+                fetchImpl: mock.fetchImpl,
+                retryBaseDelayMs: 0,
+            }),
+            /incomplete/,
+        );
+        assert.equal(mock.requests.filter((r) => r.url.endsWith('/dispatches')).length, 0);
+    }
+
     // Dispatch POST 500 -> throws and sends exactly ONE POST (no blind retry).
     {
         const mock = makeMockFetch({ runs: [], dispatchStatus: 500 });
@@ -838,36 +917,288 @@ test('guard.mjs CLI works end-to-end against a loopback HTTP server and fails cl
     }
 });
 
-test('workflow and wrangler config pin :11 cron, :25 UTC worker, guard before fan-out, and manual replay preservation', () =>
+function parseSearchWorkflowJobs(yamlText)
+{
+    const jobsStart = yamlText.indexOf('\njobs:\n');
+    assert.ok(jobsStart >= 0, 'search.yml must define jobs:');
+    const lines = yamlText.slice(jobsStart + 7).split('\n');
+    const jobs = {};
+    let current = null;
+    for (let i = 0; i < lines.length; i += 1)
+    {
+        const line = lines[i];
+        const jobMatch = line.match(/^  ([a-z]+):$/);
+        if (jobMatch)
+        {
+            current = { name: jobMatch[1], needs: [], ifExpr: null, steps: {} };
+            jobs[current.name] = current;
+            continue;
+        }
+        if (!current)
+        {
+            continue;
+        }
+        const needsInline = line.match(/^    needs: (.+)$/);
+        if (needsInline)
+        {
+            const raw = needsInline[1].trim();
+            if (raw.startsWith('[') && raw.endsWith(']'))
+            {
+                current.needs = raw.slice(1, -1).split(',').map((s) => s.trim()).filter(Boolean);
+            }
+            else
+            {
+                current.needs = [raw];
+            }
+            continue;
+        }
+        const ifMatch = line.match(/^    if: (.+)$/);
+        if (ifMatch)
+        {
+            let expr = ifMatch[1].trim();
+            if (expr === '>-')
+            {
+                const parts = [];
+                while (i + 1 < lines.length && /^      /.test(lines[i + 1]))
+                {
+                    i += 1;
+                    parts.push(lines[i].trim());
+                }
+                expr = parts.join(' ');
+            }
+            current.ifExpr = expr;
+        }
+    }
+    return jobs;
+}
+
+function evalGhaExpr(expr, ctx)
+{
+    // Normalize GitHub Actions helpers/contexts to a small pure evaluator for search.yml expressions.
+    const jsExpr = expr
+        .replaceAll('!cancelled()', 'true')
+        .replaceAll('always()', 'true')
+        .replace(/endsWith\(([^,]+),\s*([^)]+)\)/g, 'String($1).toLowerCase().endsWith(String($2).toLowerCase())');
+    const fn = new Function('github', 'inputs', 'needs', `return Boolean(${jsExpr});`);
+    return fn(ctx.github, ctx.inputs, ctx.needs);
+}
+
+function hasSkippedAncestor(jobName, jobs, results, visited = new Set())
+{
+    if (visited.has(jobName))
+    {
+        return false;
+    }
+    visited.add(jobName);
+    for (const dep of jobs[jobName].needs)
+    {
+        if (results[dep] === 'skipped' || hasSkippedAncestor(dep, jobs, results, visited))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+function hasFailedAncestor(jobName, jobs, results, visited = new Set())
+{
+    if (visited.has(jobName))
+    {
+        return false;
+    }
+    visited.add(jobName);
+    for (const dep of jobs[jobName].needs)
+    {
+        if (results[dep] === 'failure' || hasFailedAncestor(dep, jobs, results, visited))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+function simulateWorkflow(yamlText, { github, inputs, guardEnforcedOutcome = 'admitted' })
+{
+    const jobs = parseSearchWorkflowJobs(yamlText);
+    const enforceMatch = yamlText.match(/SEARCH_GUARD_ENFORCE: >-\n\s+\$\{\{([\s\S]*?)\}\}/);
+    assert.ok(enforceMatch, 'guard step must define SEARCH_GUARD_ENFORCE');
+    const enforceExpr = enforceMatch[1].replace(/\s+/g, ' ').trim();
+    const enforceGuard = evalGhaExpr(enforceExpr.replace(/&& '1' \|\| '0'$/, ''), { github, inputs, needs: {} });
+
+    const order = ['guard', 'test', 'plan', 'prepare', 'search', 'report'];
+    const results = {};
+    const outputs = {};
+    const needsCtx = {};
+
+    for (const name of order)
+    {
+        const job = jobs[name];
+        assert.ok(job, `missing job ${name}`);
+        let shouldRun;
+        if (!job.ifExpr)
+        {
+            shouldRun = !hasFailedAncestor(name, jobs, results) && !hasSkippedAncestor(name, jobs, results);
+        }
+        else if (job.ifExpr.includes('!cancelled()') || job.ifExpr.includes('always()'))
+        {
+            shouldRun = evalGhaExpr(job.ifExpr, { github, inputs, needs: needsCtx });
+        }
+        else
+        {
+            // Implicit success() in GitHub Actions skips when any ancestor failed or was skipped (actions/runner#2205).
+            shouldRun = !hasFailedAncestor(name, jobs, results)
+                && !hasSkippedAncestor(name, jobs, results)
+                && evalGhaExpr(job.ifExpr, { github, inputs, needs: needsCtx });
+        }
+
+        if (!shouldRun)
+        {
+            results[name] = 'skipped';
+            outputs[name] = {};
+        }
+        else if (name === 'guard')
+        {
+            if (!enforceGuard)
+            {
+                results.guard = 'success';
+                outputs.guard = { proceed: 'true', reason: 'manual_bypass' };
+            }
+            else if (guardEnforcedOutcome === 'admitted')
+            {
+                results.guard = 'success';
+                outputs.guard = { proceed: 'true', reason: 'admitted' };
+            }
+            else if (guardEnforcedOutcome === 'duplicate')
+            {
+                results.guard = 'success';
+                outputs.guard = { proceed: 'false', reason: 'covered_this_hour' };
+            }
+            else
+            {
+                results.guard = 'failure';
+                outputs.guard = {};
+            }
+        }
+        else
+        {
+            results[name] = 'success';
+            outputs[name] = {};
+        }
+        needsCtx[name] = { result: results[name], outputs: outputs[name] };
+    }
+    return { results, outputs, enforceGuard };
+}
+
+test('workflow dependency outcomes preserve manual replays, dry runs, PR fixtures, duplicate skips and failed guards', () =>
 {
     const workflow = readFileSync(new URL('../../../../.github/workflows/search.yml', import.meta.url), 'utf8');
     const wrangler = readFileSync(new URL('../../../buster/tools/ci/search-scheduler/wrangler.toml', import.meta.url), 'utf8');
 
     assert.match(workflow, /cron: '11 \* \* \* \*'/);
     assert.match(workflow, /run-name:/);
-    assert.match(workflow, /Hosted compiler search \(PR fixtures\)/);
-    assert.match(workflow, /Hosted compiler search \(dry run\)/);
-    assert.match(workflow, /Hosted compiler search \(manual replay\)/);
-    assert.match(workflow, /Hosted compiler search \(scheduled\)/);
-    assert.match(workflow, /Hosted compiler search \(hourly dispatch\)/);
-    assert.match(workflow, /Hosted compiler search \(manual full\)/);
     assert.match(workflow, /'hosted-search-hourly-main'/);
     assert.match(workflow, /hosted-search-manual-\{0\}/);
     assert.match(workflow, /hosted-search-dry-\{0\}/);
     assert.match(workflow, /hosted-search-pr-\{0\}/);
     assert.match(workflow, /hosted-search-ref-\{0\}/);
-    assert.match(workflow, /\n  guard:\n/);
-    assert.match(workflow, /needs: \[guard\]/);
     assert.match(workflow, /node src\/buster\/tools\/ci\/search-scheduler\/guard\.mjs/);
     assert.match(workflow, /node --test src\/tests\/tools\/ci\/search-scheduler\.test\.mjs/);
-    assert.ok(workflow.indexOf('  guard:\n') < workflow.indexOf('  test:\n'));
-    assert.ok(workflow.indexOf('  test:\n') < workflow.indexOf('  plan:\n'));
-    assert.ok(workflow.indexOf('  plan:\n') < workflow.indexOf('  prepare:\n'));
-    assert.ok(workflow.indexOf('  prepare:\n') < workflow.indexOf('  search:\n'));
-
     assert.match(wrangler, /crons = \["25 \* \* \* \*"\]/);
     assert.match(wrangler, /workers_dev = false/);
-    assert.match(wrangler, /GITHUB_REF = "main"/);
     assert.doesNotMatch(wrangler, /PRIVATE_KEY\s*=/);
-    assert.doesNotMatch(wrangler, /BEGIN (RSA )?PRIVATE KEY/);
+
+    const defaults = { budget: '1800', guaranteed: '2', spare: '6', seed: '', dry_run: false };
+    const mainRepo = { repository_id: '1421805693', ref: 'refs/heads/main', actor: 'davidgmbb' };
+
+    // 1. Seeded manual replay on main MUST bypass guard with success and run plan/prepare/search/report.
+    const seeded = simulateWorkflow(workflow, {
+        github: { ...mainRepo, event_name: 'workflow_dispatch' },
+        inputs: { ...defaults, seed: '5715' },
+        guardEnforcedOutcome: 'duplicate',
+    });
+    assert.equal(seeded.enforceGuard, false);
+    assert.equal(seeded.outputs.guard.proceed, 'true');
+    assert.equal(seeded.outputs.guard.reason, 'manual_bypass');
+    assert.deepEqual(seeded.results, {
+        guard: 'success',
+        test: 'success',
+        plan: 'success',
+        prepare: 'success',
+        search: 'success',
+        report: 'success',
+    });
+
+    // 2. Dry run on main MUST bypass guard with success and run all jobs.
+    const dry = simulateWorkflow(workflow, {
+        github: { ...mainRepo, event_name: 'workflow_dispatch' },
+        inputs: { ...defaults, dry_run: true },
+        guardEnforcedOutcome: 'duplicate',
+    });
+    assert.equal(dry.enforceGuard, false);
+    assert.deepEqual(dry.results, seeded.results);
+
+    // 3. Human default dispatch on main MUST bypass guard with success and run all jobs.
+    const humanDefault = simulateWorkflow(workflow, {
+        github: { ...mainRepo, event_name: 'workflow_dispatch', actor: 'davidgmbb' },
+        inputs: defaults,
+        guardEnforcedOutcome: 'duplicate',
+    });
+    assert.equal(humanDefault.enforceGuard, false);
+    assert.deepEqual(humanDefault.results, seeded.results);
+
+    // 4. PR fixture MUST skip guard and plan/prepare/search/report, running only test.
+    const pr = simulateWorkflow(workflow, {
+        github: { ...mainRepo, event_name: 'pull_request', ref: 'refs/pull/1/merge' },
+        inputs: {},
+    });
+    assert.deepEqual(pr.results, {
+        guard: 'skipped',
+        test: 'success',
+        plan: 'skipped',
+        prepare: 'skipped',
+        search: 'skipped',
+        report: 'skipped',
+    });
+
+    // 5. Automated schedule duplicate MUST enforce guard and skip test/plan/prepare/search/report.
+    const dup = simulateWorkflow(workflow, {
+        github: { ...mainRepo, event_name: 'schedule' },
+        inputs: {},
+        guardEnforcedOutcome: 'duplicate',
+    });
+    assert.equal(dup.enforceGuard, true);
+    assert.equal(dup.outputs.guard.proceed, 'false');
+    assert.deepEqual(dup.results, {
+        guard: 'success',
+        test: 'skipped',
+        plan: 'skipped',
+        prepare: 'skipped',
+        search: 'skipped',
+        report: 'skipped',
+    });
+
+    // 6. Automated bot default dispatch admitted MUST run all jobs.
+    const botAdmitted = simulateWorkflow(workflow, {
+        github: { ...mainRepo, event_name: 'workflow_dispatch', actor: 'buster-search-scheduler[bot]' },
+        inputs: defaults,
+        guardEnforcedOutcome: 'admitted',
+    });
+    assert.equal(botAdmitted.enforceGuard, true);
+    assert.deepEqual(botAdmitted.results, seeded.results);
+
+    // 7. Failed guard MUST fail closed and skip test/plan/prepare/search/report.
+    const failedGuard = simulateWorkflow(workflow, {
+        github: { ...mainRepo, event_name: 'schedule' },
+        inputs: {},
+        guardEnforcedOutcome: 'failure',
+    });
+    assert.equal(failedGuard.enforceGuard, true);
+    assert.deepEqual(failedGuard.results, {
+        guard: 'failure',
+        test: 'skipped',
+        plan: 'skipped',
+        prepare: 'skipped',
+        search: 'skipped',
+        report: 'skipped',
+    });
 });

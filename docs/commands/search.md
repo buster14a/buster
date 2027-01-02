@@ -40,10 +40,13 @@ Both the Worker and the workflow's `guard` job import the same `policy.mjs`. In 
   `workflow_dispatch`) under `hosted-search-hourly-main` (`cancel-in-progress: false`). PR fixtures keep
   per-PR cancel-in-progress groups; dry runs, manual replays, human default runs, and non-`main` dispatches keep
   isolated groups so they are never blocked, skipped, or evicted.
-- The `guard` job runs before `test`, `plan`, `prepare`, and `search` fan-out (`permissions: contents: read,
-  actions: read`). It excludes itself, ignores queued waiters behind its concurrency lock, checks its own
-  `created_at` UTC hour (handling cross-hour waits), skips duplicate runs when another full search is `in_progress` or
-  already covered that hour, and fails closed on API error.
+- The `guard` job runs on every non-PR invocation on `main` before `test`, `plan`, `prepare`, and `search` fan-out
+  (`permissions: contents: read, actions: read`). For non-automated dispatches (dry runs, manual replays, and human
+  default runs) it bypasses checkout and API calls and exits `success` with `proceed=true` (`reason=manual_bypass`),
+  avoiding a skipped ancestor that would suppress `plan`, `prepare`, `search`, and `report`. For automated hourly runs
+  it excludes itself, ignores queued waiters behind its concurrency lock, checks its own `created_at` UTC hour
+  (handling cross-hour waits), skips duplicates when another full search is `in_progress` or already covered that hour,
+  and fails closed on API error or incomplete/short run listings.
 
 ### Setup (not deployed by agents)
 

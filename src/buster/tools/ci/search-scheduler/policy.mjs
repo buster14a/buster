@@ -332,22 +332,29 @@ export async function listRelevantRuns(config, token, targetHourStartMs, options
     const stopBeforeMs = targetHourStartMs - 3600000;
 
     const runsById = new Map();
+    const recentRunIds = new Set();
     const baseRunsUrl = `${apiBase}/repos/${fullName}/actions/workflows/${workflow}/runs`;
 
     let reachedCutoff = false;
-    let totalCount = 0;
-    let fetchedRecentCount = 0;
     for (let page = 1; page <= maxRunPages; page += 1)
     {
         const url = `${baseRunsUrl}?branch=${branch}&per_page=${perPage}&page=${page}`;
         const data = await fetchRunsPage(url, token, options);
-        totalCount = data.total_count;
         for (const run of data.workflow_runs)
         {
             runsById.set(run.id, run);
+            recentRunIds.add(run.id);
         }
-        fetchedRecentCount += data.workflow_runs.length;
-        if (data.workflow_runs.length < perPage || fetchedRecentCount >= totalCount)
+        if (data.workflow_runs.length < perPage)
+        {
+            if (recentRunIds.size < data.total_count)
+            {
+                throw new SchedulerError(`Workflow run listing incomplete on page ${page} (${recentRunIds.size}/${data.total_count} distinct runs)`);
+            }
+            reachedCutoff = true;
+            break;
+        }
+        if (recentRunIds.size >= data.total_count)
         {
             reachedCutoff = true;
             break;
@@ -378,13 +385,15 @@ export async function listRelevantRuns(config, token, targetHourStartMs, options
     {
         const statusUrl = `${baseRunsUrl}?branch=${branch}&status=${status}&per_page=${perPage}&page=1`;
         const data = await fetchRunsPage(statusUrl, token, options);
-        if (data.total_count > data.workflow_runs.length)
-        {
-            throw new SchedulerError(`Active status=${status} run listing truncated (${data.workflow_runs.length}/${data.total_count})`);
-        }
+        const activeIds = new Set();
         for (const run of data.workflow_runs)
         {
+            activeIds.add(run.id);
             runsById.set(run.id, run);
+        }
+        if (activeIds.size < data.total_count)
+        {
+            throw new SchedulerError(`Active status=${status} run listing truncated (${activeIds.size}/${data.total_count})`);
         }
     }
 
@@ -399,6 +408,8 @@ export async function listRunJobs(config, token, runId, options = {})
     const maxJobPages = config.maxJobPages ?? DEFAULT_CONFIG.maxJobPages;
 
     const jobs = [];
+    const seenIds = new Set();
+    let allHaveIds = true;
     for (let page = 1; page <= maxJobPages; page += 1)
     {
         const url = `${apiBase}/repos/${fullName}/actions/runs/${runId}/jobs?per_page=${perPage}&page=${page}`;
@@ -413,14 +424,31 @@ export async function listRunJobs(config, token, runId, options = {})
         }
         for (const job of data.jobs)
         {
-            jobs.push(job);
-        }
-        if (jobs.length >= data.total_count || data.jobs.length < perPage)
-        {
-            if (jobs.length < data.total_count)
+            if (job && typeof job === 'object' && Number.isInteger(job.id) && job.id > 0)
             {
-                throw new SchedulerError(`Jobs listing truncated for run ${runId} (${jobs.length}/${data.total_count})`);
+                if (!seenIds.has(job.id))
+                {
+                    seenIds.add(job.id);
+                    jobs.push(job);
+                }
             }
+            else
+            {
+                allHaveIds = false;
+                jobs.push(job);
+            }
+        }
+        const uniqueCount = allHaveIds ? seenIds.size : jobs.length;
+        if (data.jobs.length < perPage)
+        {
+            if (uniqueCount < data.total_count)
+            {
+                throw new SchedulerError(`Jobs listing incomplete for run ${runId} (${uniqueCount}/${data.total_count})`);
+            }
+            return jobs;
+        }
+        if (uniqueCount >= data.total_count)
+        {
             return jobs;
         }
     }
