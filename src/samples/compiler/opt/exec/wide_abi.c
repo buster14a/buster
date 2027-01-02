@@ -512,6 +512,54 @@ int wf_probe_classify_caller_ret(const void* bytes, unsigned long size);
     }
 EACH_PROBE_TYPE(DEFINE_PROBE_TYPE)
 
+// Reduced defined-C union shapes (#7234-#7237, #7240-#7241) and controls: each probe explicitly initializes and reads the
+// full-width active vector member (no raw union memcpy and no padding reads). Under psABI 3.2.3, Clang and GCC, a nested
+// aggregate exceeding 16 bytes whose upper eightbytes are not SSEUP classifies recursively as MEMORY, forcing the enclosing
+// union to MEMORY; Aligned16DoubleUnion (inner size 16 <= 16) stays in ymm0 as the positive register control.
+typedef unsigned char ProbeUByte16 __attribute__((vector_size(16)));
+typedef unsigned long ProbeULong32 __attribute__((vector_size(32)));
+typedef struct { double m1; } __attribute__((aligned(32))) ProbeOverAlignedDouble32;
+typedef union { ProbeOverAlignedDouble32 m3[1]; Byte32 m4; } OverAlignedDoubleUnion;
+typedef struct { ProbeUByte16 m4; } __attribute__((aligned(32))) ProbeOverAlignedVec16_32;
+typedef union { ProbeOverAlignedVec16_32 m6[1]; ProbeULong32 m7; } OverAlignedVec16Union;
+typedef struct { V32 v; } __attribute__((aligned(64))) ProbeOverAlignedVec32_64;
+typedef union { ProbeOverAlignedVec32_64 m[1]; V64 v; } OverAlignedVec32Union64;
+typedef struct { double m1; } __attribute__((aligned(16))) ProbeAligned16Double16;
+typedef union { ProbeAligned16Double16 m3[1]; Byte32 m4; } Aligned16DoubleUnion;
+
+#define DEFINE_PROBE_UNION_ACTIVE(T, MT, FIELD)                                                                              \
+    int MINE(probe_callee_arg_##T)(T v)                                                                                      \
+    {                                                                                                                        \
+        MT active = v.FIELD;                                                                                                 \
+        return wf_probe_classify_arg(&active, sizeof(active));                                                               \
+    }                                                                                                                        \
+    void MINE(probe_caller_arg_##T)(void (*stub)(long, long, long, long, long, long, long, T, long),                         \
+                                    const void* p, long before, long after)                                                  \
+    {                                                                                                                        \
+        MT active;                                                                                                           \
+        memcpy(&active, p, sizeof(active));                                                                                  \
+        T v = { .FIELD = active };                                                                                           \
+        stub(0x101L, 0x202L, 0x303L, 0x404L, 0x505L, 0x606L, before, v, after);                                              \
+    }                                                                                                                        \
+    T MINE(probe_callee_ret_##T)(void)                                                                                       \
+    {                                                                                                                        \
+        MT active;                                                                                                           \
+        wf_probe_fill_ret(&active, sizeof(active));                                                                          \
+        T v = { .FIELD = active };                                                                                           \
+        return v;                                                                                                            \
+    }                                                                                                                        \
+    int MINE(probe_caller_ret_##T)(T (*stub)(void*), void* scratch)                                                          \
+    {                                                                                                                        \
+        T got = stub(scratch);                                                                                               \
+        MT active = got.FIELD;                                                                                               \
+        return wf_probe_classify_caller_ret(&active, sizeof(active));                                                        \
+    }
+
+DEFINE_PROBE_UNION_ACTIVE(OverAlignedDoubleUnion, Byte32, m4)
+DEFINE_PROBE_UNION_ACTIVE(OverAlignedVec16Union, ProbeULong32, m7)
+DEFINE_PROBE_UNION_ACTIVE(OverAlignedVec32Union64, V64, v)
+DEFINE_PROBE_UNION_ACTIVE(Aligned16DoubleUnion, Byte32, m4)
+
 // Documented clang exception: a variadic function's named 32-byte vector is in a register for psABI/gcc/wavefront and in memory
 // for clang. Defined whenever -DWIDE_PROBE is active so both psABI and clang compilers can be probed directly.
 int MINE(probe_callee_arg_NamedVarV32)(V32 v, ...)

@@ -1200,6 +1200,10 @@ __asm__(
     "    .quad probe_caller_arg_NamedVarV32_a, probe_caller_arg_NamedVarV32_b\n"
     "    .quad 0, 0\n"
     "    .quad 0, 0\n"
+    "    wf_probe_row_syms OverAlignedDoubleUnion\n"
+    "    wf_probe_row_syms OverAlignedVec16Union\n"
+    "    wf_probe_row_syms OverAlignedVec32Union64\n"
+    "    wf_probe_row_syms Aligned16DoubleUnion\n"
 
     ".globl wf_probe_stub_addrs\n"
     "wf_probe_stub_addrs:\n"
@@ -1326,7 +1330,7 @@ enum
     WF_CTRL_COUNT,
 };
 
-extern const WfProbeSyms wf_probe_syms[9];
+extern const WfProbeSyms wf_probe_syms[13];
 extern void* const wf_probe_stub_addrs[4];
 extern void* const wf_probe_ctrl_addrs[WF_CTRL_COUNT];
 
@@ -1350,7 +1354,7 @@ struct WfProbeRow
     const char* clang_ret_exc;
 };
 
-static const WfProbeRow wf_probe_rows[9] = {
+static const WfProbeRow wf_probe_rows[13] = {
     {
         "V32",
         "32-byte vector",
@@ -1502,6 +1506,74 @@ static const WfProbeRow wf_probe_rows[9] = {
         WF_PROBE_LOC_MEMORY,
         WF_PROBE_LOC_INVALID,
         "clang exception: named variadic vector in memory",
+        NULL,
+    },
+    {
+        "OverAlignedDoubleUnion",
+        "union of aligned(32) double-struct[1] and 32-byte vector (#7234-#7237)",
+        32,
+        1,
+        0,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        NULL,
+        NULL,
+    },
+    {
+        "OverAlignedVec16Union",
+        "union of aligned(32) vec16-struct[1] and 32-byte vector (#7240-#7241)",
+        32,
+        1,
+        0,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        NULL,
+        NULL,
+    },
+    {
+        "OverAlignedVec32Union64",
+        "union of aligned(64) vec32-struct[1] and 64-byte vector",
+        64,
+        1,
+        0,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        WF_PROBE_LOC_MEMORY,
+        NULL,
+        NULL,
+    },
+    {
+        "Aligned16DoubleUnion",
+        "union of aligned(16) double-struct[1] and 32-byte vector (control)",
+        32,
+        1,
+        0,
+        WF_PROBE_LOC_REGISTER,
+        WF_PROBE_LOC_REGISTER,
+        WF_PROBE_LOC_REGISTER,
+        WF_PROBE_LOC_REGISTER,
+        WF_PROBE_LOC_REGISTER,
+        WF_PROBE_LOC_REGISTER,
+        WF_PROBE_LOC_REGISTER,
+        WF_PROBE_LOC_REGISTER,
+        NULL,
         NULL,
     },
 };
