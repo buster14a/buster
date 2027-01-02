@@ -441,11 +441,15 @@ static void wf_hoist_loop(WfHoist* w, uint32_t h)
     w->loop_count += 1;
 }
 
-typedef struct WfHoistCopy WfHoistCopy;
-struct WfHoistCopy
+typedef struct WfHoistSpan WfHoistSpan;
+struct WfHoistSpan
 {
-    WfCopy copy;
-    const WfHoist* plan;
+    uint32_t first_bb;
+    uint32_t last_bb;
+    uint32_t start;
+    uint32_t end;
+    uint32_t shift_in;
+    uint32_t delta;
 };
 
 // The value that V, which is the same in each turn of the loop behind block FROM, has at the end of FROM's rows: what FROM writes to it, if it's a home.
@@ -460,29 +464,15 @@ static uint32_t wf_hoist_at(const WfOptFunc* fn, uint32_t from, uint32_t v)
     return out;
 }
 
-// Writes row I of the source for the end of block FROM, whose writes to homes the row would see, or for a block behind it if not EARLY.
-static uint32_t wf_hoist_emit(WfHoistCopy* w, uint32_t i, uint32_t from, bool early)
+// Row I of FN rewritten for the end of block FROM, whose writes to homes it would see.
+static WfOptInst wf_hoist_inst_at(const WfOptFunc* fn, uint32_t from, uint32_t i)
 {
-    const WfOptFunc* const fn = w->copy.src;
     WfOptInst in = fn->insts[i];
     const uint8_t reads = wf_copy_operands[in.op];
-    in.op0 = early && (reads & 2) != 0 ? wf_hoist_at(fn, from, in.op0) : in.op0;
-    in.op1 = early && (reads & 4) != 0 ? wf_hoist_at(fn, from, in.op1) : in.op1;
-    in.op2 = early && (reads & 8) != 0 ? wf_hoist_at(fn, from, in.op2) : in.op2;
-    return wf_rewrite_emit(&w->copy.out, in, fn->aux[i]);
-}
-
-// Writes the rows of loop L that go to WHERE, in their order.
-static void wf_hoist_rows(WfHoistCopy* w, const WfHoistLoop* l, uint32_t where, bool early)
-{
-    const WfOptFunc* const fn = w->copy.src;
-    for (uint32_t i = fn->blocks[l->head].inst_off; i < fn->blocks[l->last].inst_off + fn->blocks[l->last].inst_count; i += 1)
-    {
-        if (w->plan->to[i] == where)
-        {
-            w->copy.map[i] = wf_hoist_emit(w, i, l->from, early);
-        }
-    }
+    in.op0 = (reads & 2) != 0 ? wf_hoist_at(fn, from, in.op0) : in.op0;
+    in.op1 = (reads & 4) != 0 ? wf_hoist_at(fn, from, in.op1) : in.op1;
+    in.op2 = (reads & 8) != 0 ? wf_hoist_at(fn, from, in.op2) : in.op2;
+    return in;
 }
 
 // Adds block B to those that lead to block TO, whose list moves to the end of all lists, and returns its place there.
@@ -497,82 +487,226 @@ static uint32_t wf_hoist_pred(WfOptFunc* fn, uint32_t to, uint32_t b)
     return blk->pred_count - 1;
 }
 
-// Makes the copy of FN with the rows where they go.
-static WfOptFunc* wf_hoist_copy(WfOptIrArena* arena, WfOptFunc* fn, const WfHoist* plan)
+// Records map[i - first_lo] = i + shift for i in [from, to), 16 rows at a time.
+static void wf_hoist_map_shift(uint32_t* map, uint32_t from, uint32_t to, uint32_t first_lo, uint32_t shift)
 {
-    WfHoistCopy w = { .copy.src = fn, .plan = plan };
-    WfOptFunc* saved = NULL;
-    uint32_t guards = 0;
-    uint32_t room = 16;
-    uint32_t edges = 0;
-    for (uint32_t l = 0; l < plan->loop_count; l += 1)
+    const uint32_t n = to - from;
+    __m512i v = _mm512_add_epi32(_mm512_set1_epi32((int)(from + shift)), _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+    for (uint32_t k = 0; k < n; k += 16)
     {
-        guards += plan->loops[l].guarded ? 1 : 0;
-        room += plan->loops[l].guarded ? fn->blocks[plan->loops[l].head].inst_count + 4 : 0;
-        edges += plan->loops[l].guarded ? 1 + fn->blocks[plan->loops[l].outside].pred_count + 1 + guards : 0;
+        _mm512_mask_storeu_epi32((void*)(map + (from - first_lo) + k), wf_copy_lanes(n - k), v);
+        v = _mm512_add_epi32(v, _mm512_set1_epi32(16));
     }
-    bool ok = wf_copy_room(arena, &w.copy, room, guards, 0);
-    WfOptFunc* const out = &w.copy.out.fn;
-    if (ok && guards != 0)
+}
+
+// Copies a contiguous staying run [from, to) into dst_insts/dst_aux at *out_at and records map[(i - first_lo)] = dst_base + *out_at + k.
+static void wf_hoist_copy_run(const WfOptFunc* src, WfOptInst* dst_insts, WfOptInstAux* dst_aux, uint32_t* out_at, uint32_t dst_base, uint32_t* map,
+                              uint32_t first_lo, uint32_t from, uint32_t to)
+{
+    const uint32_t n = to - from;
+    if (n != 0)
     {
-        bool full = false;
-        out->pred_cap = fn->pred_count + edges;
-        out->succ_cap = fn->succ_count + 3 * guards;
-        out->preds = wf_opt_ir_arena_alloc(arena, ((size_t)out->pred_cap + 1) * sizeof(*out->preds), 64);
-        out->succs = wf_opt_ir_arena_alloc(arena, ((size_t)out->succ_cap + 1) * sizeof(*out->succs), 64);
-        out->switch_cases = wf_private_array(arena, fn->switch_cases, fn->switch_case_count, sizeof(*fn->switch_cases), &full);
-        ok = out->preds != NULL && out->succs != NULL && !full;
-        if (ok)
-        {
-            memcpy(out->preds, fn->preds, (size_t)fn->pred_count * sizeof(*out->preds));
-            memcpy(out->succs, fn->succs, (size_t)fn->succ_count * sizeof(*out->succs));
-        }
+        const uint32_t at = *out_at;
+        memcpy(dst_insts + at, src->insts + from, (size_t)n * sizeof(*dst_insts));
+        memcpy(dst_aux + at, src->aux + from, (size_t)n * sizeof(*dst_aux));
+        wf_hoist_map_shift(map, from, to, first_lo, dst_base + at - from);
+        *out_at = at + n;
     }
-    if (ok)
+}
+
+// Remaps COUNT words at V (restricted to lanes WANT in each 16-word group) whose old values lie in [first_lo, last_hi), or are homes when home_delta != 0.
+static void wf_hoist_renumber_words(uint32_t* v, uint32_t count, __mmask16 want, const uint32_t* map, uint32_t first_lo, uint32_t span, uint32_t old_ni,
+                                    uint32_t old_homes, uint32_t home_delta)
+{
+    const __m512i v_base = _mm512_set1_epi32((int)first_lo);
+    const __m512i v_span = _mm512_set1_epi32((int)span);
+    const __m512i v_old_ni = _mm512_set1_epi32((int)old_ni);
+    const __m512i v_old_homes = _mm512_set1_epi32((int)old_homes);
+    const __m512i v_hdelta = _mm512_set1_epi32((int)home_delta);
+    const __m512i v_neg1 = _mm512_set1_epi32(-1);
+    const __m512i v_clear_new = _mm512_set1_epi32((int)~BUSTER_WF_COPY_NEW);
+    for (uint32_t k = 0; k < count; k += 16)
     {
-        uint32_t* const at = wf_opt_ir_arena_alloc(arena, ((size_t)fn->block_count + 1) * sizeof(*at), 64); // 1 + the loop behind each block
-        ok = at != NULL;
-        if (ok)
+        const __mmask16 live = (__mmask16)(wf_copy_lanes(count - k) & want);
+        const __m512i words = _mm512_maskz_loadu_epi32(live, (const void*)(v + k));
+        const __m512i rel = _mm512_sub_epi32(words, v_base);
+        if (home_delta == 0)
         {
-            memset(at, 0, (size_t)fn->block_count * sizeof(*at));
-            for (uint32_t l = 0; l < plan->loop_count; l += 1)
+            const __mmask16 hit = _mm512_mask_cmplt_epu32_mask(live, rel, v_span);
+            if (BUSTER_UNLIKELY(hit != 0))
             {
-                if (plan->loops[l].front != UINT32_MAX)
+                const __m512i out = _mm512_mask_i32gather_epi32(words, hit, rel, (const void*)map, 4);
+                _mm512_mask_storeu_epi32((void*)(v + k), hit, out);
+            }
+        }
+        else
+        {
+            const __mmask16 cand = _mm512_mask_cmpge_epu32_mask(live, words, v_base);
+            const __mmask16 hit = _mm512_mask_cmpneq_epi32_mask(cand, words, v_neg1);
+            if (BUSTER_UNLIKELY(hit != 0))
+            {
+                const __mmask16 row = _mm512_mask_cmplt_epu32_mask(hit, rel, v_span);
+                const __mmask16 ge_ni = _mm512_mask_cmpge_epu32_mask((__mmask16)(hit & ~row), words, v_old_ni);
+                const __mmask16 home = _mm512_mask_cmplt_epu32_mask(ge_ni, words, v_old_homes);
+                const __mmask16 made = (__mmask16)(hit & _mm512_movepi32_mask(words));
+                const __mmask16 changed = (__mmask16)(row | home | made);
+                if (changed != 0)
                 {
-                    at[plan->loops[l].from] = l + 1;
+                    __m512i out = _mm512_mask_i32gather_epi32(words, row, rel, (const void*)map, 4);
+                    out = _mm512_mask_add_epi32(out, home, words, v_hdelta);
+                    out = _mm512_mask_blend_epi32(made, out, _mm512_and_si512(words, v_clear_new));
+                    _mm512_mask_storeu_epi32((void*)(v + k), changed, out);
                 }
             }
         }
-        for (uint32_t b = 0; b < fn->block_count && ok; b += 1)
+    }
+}
+
+// Updates only operand references that hit [first_lo, last_hi) (plus homes and copied-test rows when new_ni != old_ni).
+static BUSTER_WF_PASS_OUTLINE void wf_hoist_renumber(WfOptFunc* fn, const uint32_t* map, uint32_t first_lo, uint32_t last_hi, uint32_t old_ni, uint32_t new_ni)
+{
+    const uint32_t span = last_hi - first_lo;
+    const uint32_t home_delta = new_ni - old_ni;
+    const uint32_t old_homes = old_ni + fn->home_count;
+    const __m512i low = _mm512_load_si512((const void*)wf_copy_operands);
+    const __m512i high = _mm512_load_si512((const void*)(wf_copy_operands + 64));
+    const __m512i places = _mm512_broadcast_i32x4(_mm_setr_epi32(1, 2, 4, 8));
+    const __m512i v_base = _mm512_set1_epi32((int)first_lo);
+    const __m512i v_span = _mm512_set1_epi32((int)span);
+    const __m512i v_old_ni = _mm512_set1_epi32((int)old_ni);
+    const __m512i v_old_homes = _mm512_set1_epi32((int)old_homes);
+    const __m512i v_hdelta = _mm512_set1_epi32((int)home_delta);
+    const __m512i v_neg1 = _mm512_set1_epi32(-1);
+    const __m512i v_clear_new = _mm512_set1_epi32((int)~BUSTER_WF_COPY_NEW);
+    WfOptInst* const insts = fn->insts;
+    for (uint32_t i = 0; i < new_ni; i += 4)
+    {
+        const __mmask16 live = wf_copy_lanes(4 * (new_ni - i));
+        const __mmask16 op_lanes = (__mmask16)(live & 0xEEEE);
+        const __m512i rows = _mm512_maskz_loadu_epi32(live, (const void*)(insts + i));
+        const __m512i rel = _mm512_sub_epi32(rows, v_base);
+        if (home_delta == 0)
         {
-            const WfOptBlock* const blk = &fn->blocks[b];
-            const uint32_t start = out->inst_count;
-            const uint32_t last = blk->inst_off + blk->inst_count - 1;
-            uint32_t done = blk->inst_off;
-            for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->inst_count; i += 1)
+            const __mmask16 hit = _mm512_mask_cmplt_epu32_mask(op_lanes, rel, v_span);
+            if (BUSTER_UNLIKELY(hit != 0))
             {
-                if (plan->to[i] != 0)
+                const __m512i which = _mm512_shuffle_epi8(_mm512_permutex2var_epi8(low, rows, high), _mm512_setzero_si512());
+                const __mmask16 want = _mm512_mask_test_epi32_mask(hit, which, places);
+                if (want != 0)
                 {
-                    wf_copy_rows(&w.copy, done, i);
-                    done = i + 1;
+                    const __m512i out = _mm512_mask_i32gather_epi32(rows, want, rel, (const void*)map, 4);
+                    _mm512_mask_storeu_epi32((void*)(insts + i), want, out);
                 }
             }
-            const WfHoistLoop* const l = at[b] != 0 ? &plan->loops[at[b] - 1] : NULL;
-            if (l != NULL)
+        }
+        else
+        {
+            const __mmask16 cand = _mm512_mask_cmpge_epu32_mask(op_lanes, rows, v_base);
+            const __mmask16 hit = _mm512_mask_cmpneq_epi32_mask(cand, rows, v_neg1);
+            if (BUSTER_UNLIKELY(hit != 0))
             {
-                wf_copy_rows(&w.copy, done, last);
-                done = last;
-                wf_hoist_rows(&w, l, (uint32_t)(l - plan->loops) + 2, true);
-                if (l->guarded)
+                const __m512i which = _mm512_shuffle_epi8(_mm512_permutex2var_epi8(low, rows, high), _mm512_setzero_si512());
+                const __mmask16 want = _mm512_mask_test_epi32_mask(hit, which, places);
+                if (want != 0)
                 {
-                    // The test's rows again, whose numbers only they have.
-                    const WfOptBlock* const head = &fn->blocks[l->head];
-                    const uint32_t first = head->inst_off;
-                    const uint32_t n = head->inst_count;
-                    const uint32_t base = out->inst_count;
-                    for (uint32_t k = 0; k < n; k += 1)
+                    const __mmask16 row = _mm512_mask_cmplt_epu32_mask(want, rel, v_span);
+                    const __mmask16 ge_ni = _mm512_mask_cmpge_epu32_mask((__mmask16)(want & ~row), rows, v_old_ni);
+                    const __mmask16 home = _mm512_mask_cmplt_epu32_mask(ge_ni, rows, v_old_homes);
+                    const __mmask16 made = (__mmask16)(want & _mm512_movepi32_mask(rows));
+                    const __mmask16 changed = (__mmask16)(row | home | made);
+                    if (changed != 0)
                     {
-                        WfOptInst in = fn->insts[first + k];
+                        __m512i out = _mm512_mask_i32gather_epi32(rows, row, rel, (const void*)map, 4);
+                        out = _mm512_mask_add_epi32(out, home, rows, v_hdelta);
+                        out = _mm512_mask_blend_epi32(made, out, _mm512_and_si512(rows, v_clear_new));
+                        _mm512_mask_storeu_epi32((void*)(insts + i), changed, out);
+                    }
+                }
+            }
+        }
+    }
+    wf_hoist_renumber_words(fn->phi_args, fn->phi_arg_count, 0xFFFF, map, first_lo, span, old_ni, old_homes, home_delta);
+    wf_hoist_renumber_words(fn->call_args, fn->call_arg_count, 0xFFFF, map, first_lo, span, old_ni, old_homes, home_delta);
+    _Static_assert(sizeof(WfOptHomeWrite) == 8 && offsetof(WfOptHomeWrite, val) == 4, "every other word of the home writes is a value");
+    wf_hoist_renumber_words((uint32_t*)(void*)fn->home_writes, 2 * fn->home_write_count, 0xAAAA, map, first_lo, span, old_ni, old_homes, home_delta);
+}
+
+// Rewrites one merged affected span [c->start, c->end) across blocks [c->first_bb, c->last_bb] into out_insts/out_aux.
+// Reads pristine FN->insts, FN->aux, FN->home_writes and FN->blocks[b..c->last_bb] (blocks < b are never read again,
+// and loop_end[] caps each loop's row scan strictly within this span).
+static BUSTER_WF_PASS_OUTLINE void wf_hoist_emit_span(const WfOptFunc* fn, const WfHoist* plan, const WfHoistSpan* c, const uint32_t* loop_end,
+                                                      const uint32_t* at, const uint32_t* pad, uint32_t* hmap, WfOptInst* out_insts, WfOptInstAux* out_aux,
+                                                      WfOptBlock* out_blocks, uint32_t* map, uint32_t first_lo)
+{
+    const WfOptBlock* const src_blocks = fn->blocks;
+    const WfOptInst* const src_insts = fn->insts;
+    const WfOptInstAux* const src_aux = fn->aux;
+    const WfHoistLoop* const loops = plan->loops;
+    const uint32_t* const to = plan->to;
+    const uint32_t dst_base = c->start + c->shift_in;
+    const WfOptInst nop_inst = {
+        .op = WF_IR_OP_NOP,
+        .ty = WF_IR_TY_VOID,
+        .op0 = BUSTER_WF_IR_VAL_NONE,
+        .op1 = BUSTER_WF_IR_VAL_NONE,
+        .op2 = BUSTER_WF_IR_VAL_NONE,
+    };
+    const WfOptInstAux zero_aux = { 0 };
+    uint32_t out_at = 0;
+    for (uint32_t b = c->first_bb; b <= c->last_bb; b += 1)
+    {
+        const uint32_t old_off = src_blocks[b].inst_off;
+        const uint32_t old_cnt = src_blocks[b].inst_count;
+        const uint32_t old_end = old_off + old_cnt;
+        const uint32_t new_off = b == c->first_bb ? old_off + c->shift_in : dst_base + out_at;
+        const uint32_t i_begin = b == c->first_bb ? c->start : old_off;
+        const uint32_t i_limit = b == c->last_bb ? c->end : old_end;
+        const uint32_t loop_tag = at[b];
+        const uint32_t block_pad = pad != NULL ? pad[b] : 0;
+        const uint32_t term_idx = old_cnt != 0 ? old_end - 1 : old_end;
+        const uint32_t body_end = (loop_tag != 0 || block_pad != 0) && term_idx < i_limit ? term_idx : i_limit;
+        uint32_t done = i_begin;
+        for (uint32_t i = i_begin; i < body_end; i += 1)
+        {
+            if (to[i] != 0)
+            {
+                wf_hoist_copy_run(fn, out_insts, out_aux, &out_at, dst_base, map, first_lo, done, i);
+                done = i + 1;
+            }
+        }
+        wf_hoist_copy_run(fn, out_insts, out_aux, &out_at, dst_base, map, first_lo, done, body_end);
+        for (uint32_t p = 0; p < block_pad; p += 1)
+        {
+            out_insts[out_at] = nop_inst;
+            out_aux[out_at] = zero_aux;
+            out_at += 1;
+        }
+        if (loop_tag != 0)
+        {
+            const uint32_t l_idx = loop_tag - 1;
+            const WfHoistLoop* const l = &loops[l_idx];
+            const uint32_t where = l_idx + 2;
+            const uint32_t h_start = src_blocks[l->head].inst_off;
+            const uint32_t h_end = loop_end[l_idx];
+            for (uint32_t i = h_start; i < h_end; i += 1)
+            {
+                if (to[i] == where)
+                {
+                    out_insts[out_at] = wf_hoist_inst_at(fn, b, i);
+                    out_aux[out_at] = src_aux[i];
+                    map[i - first_lo] = dst_base + out_at;
+                    out_at += 1;
+                }
+            }
+            if (l->guarded)
+            {
+                const uint32_t h_cnt = src_blocks[l->head].inst_count;
+                for (uint32_t k = 0; k < h_cnt; k += 1)
+                {
+                    const uint32_t src_i = h_start + k;
+                    if (to[src_i] == 0)
+                    {
+                        WfOptInst in = src_insts[src_i];
                         const uint8_t reads = wf_copy_operands[in.op];
                         uint32_t* const ops[3] = { &in.op0, &in.op1, &in.op2 };
                         for (uint32_t o = 0; o < 3; o += 1)
@@ -580,70 +714,450 @@ static WfOptFunc* wf_hoist_copy(WfOptIrArena* arena, WfOptFunc* fn, const WfHois
                             if ((reads >> (o + 1) & 1) != 0)
                             {
                                 const uint32_t v = *ops[o];
-                                *ops[o] = v - first < n && plan->to[v] == 0 ? (base + v - first) | BUSTER_WF_COPY_NEW : wf_hoist_at(fn, l->from, v);
+                                *ops[o] = v - h_start < h_cnt && to[v] == 0 ? hmap[v - h_start] | BUSTER_WF_COPY_NEW : wf_hoist_at(fn, b, v);
                             }
                         }
-                        const bool gone = plan->to[first + k] != 0;
-                        in = gone ? (WfOptInst){ .op = WF_IR_OP_NOP, .ty = WF_IR_TY_VOID, .op0 = BUSTER_WF_IR_VAL_NONE, .op1 = BUSTER_WF_IR_VAL_NONE, .op2 = BUSTER_WF_IR_VAL_NONE } : in;
-                        in.op1 = k == n - 1 && in.op1 == l->inside ? l->front : in.op1;
-                        in.op2 = k == n - 1 && in.op2 == l->inside ? l->front : in.op2;
-                        wf_rewrite_emit(&w.copy.out, in, gone ? (WfOptInstAux){ 0 } : fn->aux[first + k]);
+                        if (k + 1 == h_cnt)
+                        {
+                            in.op1 = in.op1 == l->inside ? l->front : in.op1;
+                            in.op2 = in.op2 == l->inside ? l->front : in.op2;
+                        }
+                        hmap[k] = dst_base + out_at;
+                        out_insts[out_at] = in;
+                        out_aux[out_at] = src_aux[src_i];
+                        out_at += 1;
                     }
-                    done = last + 1;
                 }
+                map[term_idx - first_lo] = dst_base;
+                done = i_limit;
             }
-            wf_copy_rows(&w.copy, done, last + 1);
-            out->blocks[b].inst_off = start;
-            out->blocks[b].inst_count = out->inst_count - start;
-        }
-        for (uint32_t k = 0; k < plan->loop_count && ok; k += 1)
-        {
-            const WfHoistLoop* const l = &plan->loops[k];
-            if (l->guarded)
+            else
             {
-                WfOptBlock* const front = &out->blocks[out->block_count];
-                *front = (WfOptBlock){ .inst_off = out->inst_count, .loop_depth = fn->blocks[l->from].loop_depth, .flags = fn->blocks[l->from].flags };
-                out->block_count += 1;
-                wf_hoist_rows(&w, l, (k + 2) | BUSTER_WF_COPY_NEW, false);
-                const uint32_t jump = out->inst_count;
-                wf_rewrite_op(&w.copy.out, WF_IR_OP_BR, WF_IR_TY_VOID, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0);
-                front->inst_count = out->inst_count - front->inst_off;
-                // Edges: FROM leads to the new block and out of the loop, and the new block to the loop's test, where it takes FROM's place.
-                WfOptBlock* const from = &out->blocks[l->from];
-                const WfOptBlock* const head = &out->blocks[l->head];
-                const bool yes = out->insts[from->inst_off + from->inst_count - 1].op1 == l->front;
-                uint32_t place = 0;
-                while (out->preds[head->pred_off + place] != l->from)
-                {
-                    place += 1;
-                }
-                out->preds[head->pred_off + place] = l->front;
-                out->aux[jump].imm_u64 = wf_ir_aux_pack(l->head, place);
-                from->succ_off = out->succ_count;
-                from->succ_count = 2;
-                out->succs[out->succ_count + (yes ? 0 : 1)] = l->front;
-                out->succs[out->succ_count + (yes ? 1 : 0)] = l->outside;
-                front->succ_off = out->succ_count + 2;
-                front->succ_count = 1;
-                out->succs[front->succ_off] = l->head;
-                out->succ_count += 3;
-                wf_opt_term_set_edge_ord(out, l->from, yes ? 0 : 1, wf_hoist_pred(out, l->front, l->from));
-                wf_opt_term_set_edge_ord(out, l->from, yes ? 1 : 0, wf_hoist_pred(out, l->outside, l->from));
+                done = body_end;
             }
         }
-        saved = ok ? wf_copy_take(arena, &w.copy, fn) : NULL;
+        else
+        {
+            done = body_end;
+        }
+        wf_hoist_copy_run(fn, out_insts, out_aux, &out_at, dst_base, map, first_lo, done, i_limit);
+        out_blocks[b].inst_off = new_off;
+        out_blocks[b].inst_count = (b == c->last_bb ? old_end + c->shift_in + c->delta : dst_base + out_at) - new_off;
     }
-    return saved;
 }
 
-// Moves what is the same in each turn out of the loops of R's function, which is a copy then, and *SAVED what it was if it has no copy yet. Returns whether there
-// was anything to move.
-static bool wf_hoist_run(WfOptIrArena* arena, WfValues* r, WfOptFunc** saved)
+// Applies PLAN to FN by moving only affected loop ranges (in place when unshared and headroom permits, else into a new copy).
+// All allocations happen before mutating FN so arena exhaustion leaves FN and *SAVED intact.
+static BUSTER_WF_PASS_OUTLINE bool wf_hoist_apply(WfOptIrArena* arena, WfOptFunc* fn, WfHoist* plan, WfOptFunc** saved, bool* shared, WfOptModule* mod, bool* keep_arena)
+{
+    const uint32_t nb = fn->block_count;
+    const uint32_t ni = fn->inst_count;
+    const WfOptBlock* const src_blocks = fn->blocks;
+    const WfOptInst* const src_insts = fn->insts;
+    const WfOptInstAux* const src_aux = fn->aux;
+    const WfHoistLoop* const loops = plan->loops;
+    const uint32_t loop_count = plan->loop_count;
+    const uint32_t* const to = plan->to;
+    WfHoistSpan raw[BUSTER_WF_HOIST_LOOPS];
+    WfHoistSpan spans[BUSTER_WF_HOIST_LOOPS];
+    uint32_t loop_end[BUSTER_WF_HOIST_LOOPS];
+    uint32_t raw_count = 0;
+    uint32_t guards = 0;
+    uint32_t edges = 0;
+    uint32_t guard_rows = 0;
+    uint32_t max_head = 0;
+    uint32_t pad_bbs[BUSTER_WF_HOIST_LOOPS];
+    uint32_t pad_cnts[BUSTER_WF_HOIST_LOOPS];
+    uint32_t pad_entries = 0;
+    for (uint32_t l = 0; l < loop_count; l += 1)
+    {
+        const WfHoistLoop* const lp = &loops[l];
+        loop_end[l] = 0;
+        if (lp->front != UINT32_MAX)
+        {
+            const uint32_t early_tag = l + 2;
+            const uint32_t guard_tag = (l + 2) | BUSTER_WF_COPY_NEW;
+            uint32_t moved_early = 0;
+            uint32_t moved_guard = 0;
+            uint32_t last_bb = lp->head;
+            uint32_t last_row = src_blocks[lp->head].inst_off;
+            for (uint32_t b = lp->head; b <= lp->last; b += 1)
+            {
+                const uint32_t b0 = src_blocks[b].inst_off;
+                const uint32_t b1 = b0 + src_blocks[b].inst_count;
+                for (uint32_t i = b0; i < b1; i += 1)
+                {
+                    if (to[i] == early_tag)
+                    {
+                        moved_early += 1;
+                        last_bb = b;
+                        last_row = i + 1;
+                    }
+                    else if (to[i] == guard_tag)
+                    {
+                        moved_guard += 1;
+                        last_bb = b;
+                        last_row = i + 1;
+                    }
+                }
+            }
+            if (moved_early + moved_guard != 0)
+            {
+                loop_end[l] = last_row;
+                uint32_t pos_delta = 0;
+                if (lp->guarded)
+                {
+                    const uint32_t h0 = src_blocks[lp->head].inst_off;
+                    const uint32_t h_cnt = src_blocks[lp->head].inst_count;
+                    uint32_t test_rows = 0;
+                    for (uint32_t k = 0; k < h_cnt; k += 1)
+                    {
+                        test_rows += to[h0 + k] == 0 ? 1 : 0;
+                    }
+                    guards += 1;
+                    edges += 1 + src_blocks[lp->outside].pred_count + 1 + guards;
+                    guard_rows += moved_guard + 1;
+                    max_head = h_cnt > max_head ? h_cnt : max_head;
+                    if (test_rows - 1 > moved_guard)
+                    {
+                        pos_delta = (test_rows - 1) - moved_guard;
+                    }
+                    else if (moved_guard > test_rows - 1)
+                    {
+                        pad_bbs[pad_entries] = last_bb;
+                        pad_cnts[pad_entries] = moved_guard - (test_rows - 1);
+                        pad_entries += 1;
+                    }
+                }
+                raw[raw_count] = (WfHoistSpan){
+                    .first_bb = lp->from,
+                    .last_bb = last_bb,
+                    .start = src_blocks[lp->from].inst_off + src_blocks[lp->from].inst_count - 1,
+                    .end = last_row,
+                    .shift_in = 0,
+                    .delta = pos_delta,
+                };
+                raw_count += 1;
+            }
+        }
+    }
+    // Insertion-sort active loop spans by first_bb, then merge overlapping or same-endpoint block spans.
+    for (uint32_t i = 1; i < raw_count; i += 1)
+    {
+        const WfHoistSpan key = raw[i];
+        uint32_t j = i;
+        while (j > 0 && raw[j - 1].first_bb > key.first_bb)
+        {
+            raw[j] = raw[j - 1];
+            j -= 1;
+        }
+        raw[j] = key;
+    }
+    uint32_t span_count = 0;
+    for (uint32_t i = 0; i < raw_count; i += 1)
+    {
+        if (span_count != 0 && raw[i].first_bb <= spans[span_count - 1].last_bb)
+        {
+            WfHoistSpan* const cur = &spans[span_count - 1];
+            cur->last_bb = raw[i].last_bb > cur->last_bb ? raw[i].last_bb : cur->last_bb;
+            cur->end = raw[i].end > cur->end ? raw[i].end : cur->end;
+            cur->delta += raw[i].delta;
+        }
+        else
+        {
+            spans[span_count] = raw[i];
+            span_count += 1;
+        }
+    }
+    uint32_t* pad = NULL;
+    bool ok = span_count != 0;
+    if (ok && pad_entries != 0)
+    {
+        pad = wf_opt_ir_arena_zalloc(arena, ((size_t)nb + 1) * sizeof(*pad), 64);
+        ok = pad != NULL;
+        for (uint32_t k = 0; k < pad_entries && ok; k += 1)
+        {
+            pad[pad_bbs[k]] += pad_cnts[k];
+        }
+    }
+    uint32_t total_pos = 0;
+    uint32_t max_out_len = 0;
+    for (uint32_t c = 0; c < span_count && ok; c += 1)
+    {
+        spans[c].shift_in = total_pos;
+        if (pad != NULL && pad[spans[c].last_bb] != 0)
+        {
+            spans[c].end = src_blocks[spans[c].last_bb].inst_off + src_blocks[spans[c].last_bb].inst_count - 1;
+        }
+        const uint32_t out_len = (spans[c].end - spans[c].start) + spans[c].delta;
+        max_out_len = out_len > max_out_len ? out_len : max_out_len;
+        total_pos += spans[c].delta;
+    }
+    const uint32_t extra = total_pos + guard_rows;
+    ok = ok && extra < BUSTER_WF_COPY_NEW && ni < BUSTER_WF_COPY_NEW - extra && fn->home_count < BUSTER_WF_COPY_NEW - (ni + extra);
+    const uint32_t new_ni = ok ? ni + extra : ni;
+    const bool was_shared = *shared;
+    const bool at_mod_tail = !was_shared && *saved == NULL && mod != NULL && mod->insts_buf != NULL && mod->aux_buf != NULL &&
+                             src_insts + ni == mod->insts_buf + mod->insts_used && src_aux + ni == mod->aux_buf + mod->insts_used &&
+                             extra <= mod->insts_cap - mod->insts_used;
+    const bool in_place = !was_shared && (guards == 0 || at_mod_tail);
+    WfOptInst* dst_insts = fn->insts;
+    WfOptInstAux* dst_aux = fn->aux;
+    WfOptInst* tmp_insts = NULL;
+    WfOptInstAux* tmp_aux = NULL;
+    WfOptBlock* out_blocks = fn->blocks;
+    uint32_t* out_preds = fn->preds;
+    uint32_t* out_succs = fn->succs;
+    uint32_t* out_phi_args = fn->phi_args;
+    uint32_t* out_call_args = fn->call_args;
+    WfOptHomeWrite* out_hw = fn->home_writes;
+    WfOptFunc* saved_copy = NULL;
+    uint32_t* hmap = NULL;
+    if (ok && was_shared)
+    {
+        bool full = false;
+        saved_copy = wf_private_array(arena, fn, 1, sizeof(*fn), &full);
+        if (fn->phi_arg_count != 0)
+        {
+            out_phi_args = wf_private_array(arena, fn->phi_args, fn->phi_arg_count, sizeof(*fn->phi_args), &full);
+        }
+        if (fn->call_arg_count != 0)
+        {
+            out_call_args = wf_private_array(arena, fn->call_args, fn->call_arg_count, sizeof(*fn->call_args), &full);
+        }
+        if (fn->home_write_count != 0)
+        {
+            out_hw = wf_private_array(arena, fn->home_writes, fn->home_write_count, sizeof(*fn->home_writes), &full);
+        }
+        ok = !full;
+    }
+    if (ok && !in_place)
+    {
+        dst_insts = wf_opt_ir_arena_alloc(arena, ((size_t)new_ni + 1) * sizeof(*dst_insts), 64);
+        dst_aux = wf_opt_ir_arena_alloc(arena, ((size_t)new_ni + 1) * sizeof(*dst_aux), 64);
+        ok = dst_insts != NULL && dst_aux != NULL;
+    }
+    else if (ok && max_out_len != 0)
+    {
+        tmp_insts = wf_opt_ir_arena_alloc(arena, (size_t)max_out_len * sizeof(*tmp_insts), 64);
+        tmp_aux = wf_opt_ir_arena_alloc(arena, (size_t)max_out_len * sizeof(*tmp_aux), 64);
+        ok = tmp_insts != NULL && tmp_aux != NULL;
+    }
+    if (ok && (was_shared || guards != 0))
+    {
+        out_blocks = wf_opt_ir_arena_alloc(arena, ((size_t)nb + guards + 1) * sizeof(*out_blocks), 64);
+        ok = out_blocks != NULL;
+        if (ok)
+        {
+            memcpy(out_blocks, src_blocks, (size_t)nb * sizeof(*out_blocks));
+        }
+    }
+    if (ok && guards != 0)
+    {
+        out_preds = wf_opt_ir_arena_alloc(arena, ((size_t)fn->pred_count + edges + 1) * sizeof(*out_preds), 64);
+        out_succs = wf_opt_ir_arena_alloc(arena, ((size_t)fn->succ_count + 3 * guards + 1) * sizeof(*out_succs), 64);
+        hmap = wf_opt_ir_arena_alloc(arena, ((size_t)max_head + 1) * sizeof(*hmap), 64);
+        ok = out_preds != NULL && out_succs != NULL && hmap != NULL;
+        if (ok)
+        {
+            if (fn->pred_count != 0)
+            {
+                memcpy(out_preds, fn->preds, (size_t)fn->pred_count * sizeof(*out_preds));
+            }
+            if (fn->succ_count != 0)
+            {
+                memcpy(out_succs, fn->succs, (size_t)fn->succ_count * sizeof(*out_succs));
+            }
+        }
+    }
+    if (ok)
+    {
+        // All allocations succeeded; reuse plan->seen as at[] and plan->state as map[].
+        uint32_t* const at = plan->seen;
+        uint32_t* const map = plan->state;
+        const uint32_t first_lo = spans[0].start;
+        const uint32_t last_hi = total_pos != 0 ? ni : spans[span_count - 1].end;
+        const uint32_t bb_lo = spans[0].first_bb;
+        const uint32_t bb_hi = spans[span_count - 1].last_bb;
+        memset(at + bb_lo, 0, (size_t)(bb_hi - bb_lo + 1) * sizeof(*at));
+        for (uint32_t l = 0; l < loop_count; l += 1)
+        {
+            if (loops[l].front != UINT32_MAX && loop_end[l] != 0)
+            {
+                at[loops[l].from] = l + 1;
+            }
+        }
+        // 1. Emit new guarded front blocks at [ni + total_pos, new_ni) while FN->insts is still pristine.
+        uint32_t front_at = ni + total_pos;
+        uint32_t front_bb = nb;
+        for (uint32_t k = 0; k < loop_count && guards != 0; k += 1)
+        {
+            const WfHoistLoop* const lp = &loops[k];
+            if (lp->guarded)
+            {
+                const uint32_t where = (k + 2) | BUSTER_WF_COPY_NEW;
+                const uint32_t h_start = src_blocks[lp->head].inst_off;
+                const uint32_t h_end = loop_end[k];
+                const uint32_t f_start = front_at;
+                for (uint32_t i = h_start; i < h_end; i += 1)
+                {
+                    if (to[i] == where)
+                    {
+                        dst_insts[front_at] = src_insts[i];
+                        dst_aux[front_at] = src_aux[i];
+                        map[i - first_lo] = front_at;
+                        front_at += 1;
+                    }
+                }
+                dst_insts[front_at] = (WfOptInst){
+                    .op = WF_IR_OP_BR,
+                    .ty = WF_IR_TY_VOID,
+                    .op0 = BUSTER_WF_IR_VAL_NONE,
+                    .op1 = BUSTER_WF_IR_VAL_NONE,
+                    .op2 = BUSTER_WF_IR_VAL_NONE,
+                };
+                dst_aux[front_at] = (WfOptInstAux){ 0 };
+                front_at += 1;
+                out_blocks[front_bb] = (WfOptBlock){
+                    .inst_off = f_start,
+                    .inst_count = front_at - f_start,
+                    .loop_depth = src_blocks[lp->from].loop_depth,
+                    .flags = src_blocks[lp->from].flags,
+                };
+                front_bb += 1;
+            }
+        }
+        // 2. Shift or copy trailing gap [spans[span_count - 1].end, ni) when total_pos != 0 or writing into a fresh buffer.
+        const uint32_t tail_start = spans[span_count - 1].end;
+        const uint32_t tail_n = ni - tail_start;
+        if (tail_n != 0 && (total_pos != 0 || !in_place))
+        {
+            memmove(dst_insts + tail_start + total_pos, src_insts + tail_start, (size_t)tail_n * sizeof(*dst_insts));
+            memmove(dst_aux + tail_start + total_pos, src_aux + tail_start, (size_t)tail_n * sizeof(*dst_aux));
+        }
+        if (total_pos != 0)
+        {
+            wf_hoist_map_shift(map, tail_start, ni, first_lo, total_pos);
+            for (uint32_t b = spans[span_count - 1].last_bb + 1; b < nb; b += 1)
+            {
+                out_blocks[b].inst_off += total_pos;
+            }
+        }
+        // 3. Process spans and inter-span gaps from right to left so nothing clobbers unread source rows.
+        for (uint32_t c = span_count; c-- > 0;)
+        {
+            const WfHoistSpan* const sp = &spans[c];
+            const uint32_t out_len = (sp->end - sp->start) + sp->delta;
+            WfOptInst* const target_insts = in_place ? tmp_insts : dst_insts + sp->start + sp->shift_in;
+            WfOptInstAux* const target_aux = in_place ? tmp_aux : dst_aux + sp->start + sp->shift_in;
+            wf_hoist_emit_span(fn, plan, sp, loop_end, at, pad, hmap, target_insts, target_aux, out_blocks, map, first_lo);
+            if (in_place)
+            {
+                memcpy(dst_insts + sp->start + sp->shift_in, tmp_insts, (size_t)out_len * sizeof(*dst_insts));
+                memcpy(dst_aux + sp->start + sp->shift_in, tmp_aux, (size_t)out_len * sizeof(*dst_aux));
+            }
+            if (c != 0)
+            {
+                const uint32_t gap_start = spans[c - 1].end;
+                const uint32_t gap_end = sp->start;
+                const uint32_t gap_n = gap_end - gap_start;
+                const uint32_t shift = sp->shift_in;
+                if (gap_n != 0 && (shift != 0 || !in_place))
+                {
+                    memmove(dst_insts + gap_start + shift, src_insts + gap_start, (size_t)gap_n * sizeof(*dst_insts));
+                    memmove(dst_aux + gap_start + shift, src_aux + gap_start, (size_t)gap_n * sizeof(*dst_aux));
+                }
+                wf_hoist_map_shift(map, gap_start, gap_end, first_lo, shift);
+                if (shift != 0)
+                {
+                    for (uint32_t b = spans[c - 1].last_bb + 1; b < sp->first_bb; b += 1)
+                    {
+                        out_blocks[b].inst_off += shift;
+                    }
+                }
+            }
+        }
+        // 4. Copy the untouched prefix [0, first_lo) only when writing into a fresh buffer.
+        if (!in_place && first_lo != 0)
+        {
+            memcpy(dst_insts, src_insts, (size_t)first_lo * sizeof(*dst_insts));
+            memcpy(dst_aux, src_aux, (size_t)first_lo * sizeof(*dst_aux));
+        }
+        // 5. Commit updated metadata and wire CFG edges for guarded loops.
+        if (was_shared)
+        {
+            *saved = *saved == NULL ? saved_copy : *saved;
+            *shared = false;
+            fn->phi_args = out_phi_args;
+            fn->call_args = out_call_args;
+            fn->home_writes = out_hw;
+        }
+        fn->insts = dst_insts;
+        fn->aux = dst_aux;
+        fn->inst_count = new_ni;
+        if (!in_place || guards != 0)
+        {
+            fn->inst_cap = new_ni;
+        }
+        if (at_mod_tail && extra != 0)
+        {
+            mod->insts_used += extra;
+        }
+        fn->blocks = out_blocks;
+        if (guards != 0)
+        {
+            fn->block_count = nb + guards;
+            fn->block_cap = nb + guards;
+            fn->preds = out_preds;
+            fn->pred_cap = fn->pred_count + edges;
+            fn->succs = out_succs;
+            fn->succ_cap = fn->succ_count + 3 * guards;
+            for (uint32_t k = 0; k < loop_count; k += 1)
+            {
+                const WfHoistLoop* const lp = &loops[k];
+                if (lp->guarded)
+                {
+                    WfOptBlock* const from = &fn->blocks[lp->from];
+                    const WfOptBlock* const head = &fn->blocks[lp->head];
+                    WfOptBlock* const front = &fn->blocks[lp->front];
+                    const uint32_t jump = front->inst_off + front->inst_count - 1;
+                    const bool yes = fn->insts[from->inst_off + from->inst_count - 1].op1 == lp->front;
+                    uint32_t place = 0;
+                    while (fn->preds[head->pred_off + place] != lp->from)
+                    {
+                        place += 1;
+                    }
+                    fn->preds[head->pred_off + place] = lp->front;
+                    fn->aux[jump].imm_u64 = wf_ir_aux_pack(lp->head, place);
+                    from->succ_off = fn->succ_count;
+                    from->succ_count = 2;
+                    fn->succs[fn->succ_count + (yes ? 0 : 1)] = lp->front;
+                    fn->succs[fn->succ_count + (yes ? 1 : 0)] = lp->outside;
+                    front->succ_off = fn->succ_count + 2;
+                    front->succ_count = 1;
+                    fn->succs[front->succ_off] = lp->head;
+                    fn->succ_count += 3;
+                    wf_opt_term_set_edge_ord(fn, lp->from, yes ? 0 : 1, wf_hoist_pred(fn, lp->front, lp->from));
+                    wf_opt_term_set_edge_ord(fn, lp->from, yes ? 1 : 0, wf_hoist_pred(fn, lp->outside, lp->from));
+                }
+            }
+        }
+        // 6. Range-filtered operand renumbering.
+        wf_hoist_renumber(fn, map, first_lo, last_hi, ni, new_ni);
+        *keep_arena = was_shared || guards != 0;
+    }
+    return ok;
+}
+
+// Moves what is the same in each turn out of the loops of R's function, in place when not *SHARED (else saving the original in *SAVED).
+// Returns whether anything moved.
+static bool wf_hoist_run(WfOptIrArena* arena, WfValues* r, WfOptFunc** saved, bool* shared, WfOptModule* mod)
 {
     WfOptFunc* const fn = r->fn;
     const size_t mark = arena->used;
     const uint32_t nb = fn->block_count;
-    WfOptFunc* before = NULL;
+    bool changed = false;
+    bool keep_arena = false;
     if (fn->loop_count != 0 && (fn->flags & (BUSTER_WF_IR_FN_HAS_IRREDUCIBLE | BUSTER_WF_IR_FN_HAS_INDIRECT_BR)) == 0)
     {
         const size_t words = ((size_t)nb + 63) / 64;
@@ -671,11 +1185,10 @@ static bool wf_hoist_run(WfOptIrArena* arena, WfValues* r, WfOptFunc** saved)
                     w.loops[l].front = w.loops[l].guarded ? front : w.loops[l].front;
                     front += w.loops[l].guarded ? 1 : 0;
                 }
-                before = wf_hoist_copy(arena, fn, &w);
+                changed = wf_hoist_apply(arena, fn, &w, saved, shared, mod, &keep_arena);
             }
         }
     }
-    *saved = *saved == NULL ? before : *saved;
-    arena->used = before == NULL ? mark : arena->used;
-    return before != NULL;
+    arena->used = !changed || !keep_arena ? mark : arena->used;
+    return changed;
 }

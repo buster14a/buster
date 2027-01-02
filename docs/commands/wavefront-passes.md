@@ -16,7 +16,8 @@ What `buster-opt` does with a function's rows between B1, which writes them, and
 second load has to be gone before the branch can become a conditional move, and only then is the loop one block. `--opt-verify` checks the IR behind each of them.
 
 They share `wf_values_begin`'s bit masks, a bit for each row that asks for an earlier value, writes memory or calls. A function's rows are changed in place, unless the inliner
-needs them as they were: then `wf_private` (`rewrite.c`) makes a copy, which goes after code generation. The loop pass always writes a copy.
+needs them as they were: then `wf_private` (`rewrite.c`) makes a copy, which goes after code generation. The loop pass moves only affected loop ranges in place (growing into
+`mod->insts_buf` when unshared at its tail), and writes a full copy only when the function is shared or guarded without tail room.
 
 ## Divisions by constants
 

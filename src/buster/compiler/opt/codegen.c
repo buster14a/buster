@@ -993,7 +993,9 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
         const uint32_t asks = wf_values_begin(arena, &rows, &cg->mod.funcs[built]);
         for (uint32_t pass = 0; pass < 3 && rows.calls != NULL && cg->why == NULL; pass += 1)
         {
-            const bool changed = pass == 0 ? wf_values_run(arena, &rows, asks, &saved, &shared) : pass == 1 ? wf_choose_run(arena, &rows, &saved, &shared) : wf_hoist_run(arena, &rows, &saved);
+            const bool changed = pass == 0   ? wf_values_run(arena, &rows, asks, &saved, &shared)
+                                 : pass == 1 ? wf_choose_run(arena, &rows, &saved, &shared)
+                                             : wf_hoist_run(arena, &rows, &saved, &shared, &cg->mod);
             if (changed && verify)
             {
                 wf_opt_codegen_verify_ir(cg, eng, fn, built);
