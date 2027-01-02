@@ -21,7 +21,7 @@ static uintptr_t* wf_cc_entry_sp __attribute__((used, unused)) = NULL; // for th
 // looks).
 #define BUSTER_WF_CC_FRONT __attribute__((section(".bss.wf_cc_front"), aligned(BUSTER_WF_HUGE_PAGE)))
 #if defined(__FTLC__)
-// ftlc aligns to 4096 bytes at most and orders variables as it likes: both stand in one that has 2 MiB more.
+// ftlc aligns to 32768 bytes at most and orders variables as it likes: both stand in one that has 2 MiB more.
 static uint8_t wf_cc_room[BUSTER_WF_HUGE_PAGE + sizeof(WfFrontBelow) + sizeof(WfStaticFront)] __attribute__((aligned(4096)));
 static inline uint8_t* wf_cc_place(void)
 {
