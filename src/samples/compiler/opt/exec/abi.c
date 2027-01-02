@@ -56,11 +56,43 @@ typedef int Loose4x8 __attribute__((vector_size(32), aligned(4)));
 struct Aligned32 { int a; __attribute__((aligned(32))) int b; };
 struct Vector8Int { Real4x2 a; int b; };
 
+// Nested <=16-byte aggregates (#7255): System V psABI 3.2.3 step 5 runs post-merger cleanup on each nested record before merging
+// into its parent, so a nested union with INTEGER in the low eightbyte and X87UP in the high eightbyte becomes MEMORY even when
+// an outer union also has a 16-byte integer array. Positive controls stay in registers.
+enum NestedAbiEnum { NESTED_ABI_E0 = 0, NESTED_ABI_E1 = 1 };
+struct PackedCharPair { signed char a; unsigned char b; } __attribute__((packed));
+union InnerX87Mem { struct PackedCharPair a[3]; long double b; _Bool c; };
+union NestedX87Mem { union InnerX87Mem a; enum NestedAbiEnum b[4] __attribute__((aligned(16))); } __attribute__((packed));
+union InnerX87Bit { long double a; unsigned long b : 64; };
+struct WrapX87Arr { union InnerX87Bit a[1]; };
+union NestedX87Deep { struct WrapX87Arr a; long b[2]; };
+struct DagLeaf { char a; };
+union DagL1 { struct DagLeaf a; struct DagLeaf b; };
+union DagL2 { union DagL1 a; union DagL1 b; };
+union DagL3 { union DagL2 a; union DagL2 b; };
+union DagL4 { union DagL3 a; union DagL3 b; };
+union DagL5 { union DagL4 a; union DagL4 b; };
+union DagL6 { union DagL5 a; union DagL5 b; };
+union DagL7 { union DagL6 a; union DagL6 b; };
+union DagWarm { union DagL7 d; long a[2]; };
+union DagPoison { union DagL7 d; long double a; };
+union NestedX87Dag { union DagWarm a; union DagPoison b; long c[2]; };
+union FlatX87Int { long double a; long b[2]; };
+struct WrapX87Only { long double a; };
+union NestedX87Wrap { struct WrapX87Only a; long b[2]; };
+union InnerX87Both { long double a; int b[3]; };
+union NestedX87Both { union InnerX87Both a; long b[2]; };
+struct PackUnalShort { char a; short b; } __attribute__((packed));
+struct RealignShort { char p; struct PackUnalShort u; } __attribute__((packed));
+
+#define EACH_NESTED_UNION(X)                                                                                                 \
+    X(NestedX87Mem, 16) X(NestedX87Deep, 16) X(NestedX87Dag, 16) X(FlatX87Int, 16) X(NestedX87Wrap, 16) X(NestedX87Both, 16)
+
 // The type, and how many of its bytes are its value and not padding.
 #define EACH_TYPE(X)                                                                                                         \
     X(Int1, 1) X(Int3, 3) X(Int4, 4) X(Int7, 7) X(Int8, 8) X(IntInt12, 12) X(IntInt16, 16) X(Sse4, 4) X(Sse8, 8)              \
     X(SseSse12, 12) X(SseSse16, 16) X(IntSse, 16) X(SseInt, 16) X(Mixed, 8) X(Int128, 16) X(Memory24, 24) X(Memory72, 72)     \
-    X(X87, 10) X(Memory32, 10) X(Vector16, 16) X(Vector8Int, 12)
+    X(X87, 10) X(Memory32, 10) X(Vector16, 16) X(Vector8Int, 12) X(RealignShort, 4)
 
 static int wrong;
 #define CHECK(condition)                                                                                                     \
@@ -95,10 +127,14 @@ static int wrong;
     }
 #define DECLARE_PICK(T, bytes) DECLARE_PICK_OF(T, struct T)
 #define DEFINE_PICK(T, bytes) DEFINE_PICK_OF(T, struct T, bytes)
+#define DECLARE_UNION_PICK(T, bytes) DECLARE_PICK_OF(T, union T)
+#define DEFINE_UNION_PICK(T, bytes) DEFINE_PICK_OF(T, union T, bytes)
 #define DECLARE_VECTOR_PICK(T, bytes) DECLARE_PICK_OF(T, T)
 #define DEFINE_VECTOR_PICK(T, bytes) DEFINE_PICK_OF(T, T, bytes)
 EACH_TYPE(DECLARE_PICK)
 EACH_TYPE(DEFINE_PICK)
+EACH_NESTED_UNION(DECLARE_UNION_PICK)
+EACH_NESTED_UNION(DEFINE_UNION_PICK)
 EACH_VECTOR(DECLARE_VECTOR_PICK)
 EACH_VECTOR(DEFINE_VECTOR_PICK)
 
@@ -109,12 +145,16 @@ extern void (*abi_target)(void);
 extern void* abi_given;
 extern void* abi_returned;
 #define EACH_IN_MEMORY(X) X(Memory24, 24) X(Memory72, 72) X(Memory32, 10)
-#define DECLARE_OBSERVE(T, bytes) struct T observe##T(int which, struct T v, double between, struct T w);
+#define EACH_UNION_IN_MEMORY(X) X(NestedX87Mem, 16) X(NestedX87Deep, 16) X(NestedX87Dag, 16)
+#define DECLARE_OBSERVE_OF(T, Type) Type observe##T(int which, Type v, double between, Type w);
+#define DECLARE_OBSERVE(T, bytes) DECLARE_OBSERVE_OF(T, struct T)
+#define DECLARE_UNION_OBSERVE(T, bytes) DECLARE_OBSERVE_OF(T, union T)
 EACH_IN_MEMORY(DECLARE_OBSERVE)
-#define DEFINE_ADDRESS(T, bytes)                                                                                             \
+EACH_UNION_IN_MEMORY(DECLARE_UNION_OBSERVE)
+#define DEFINE_ADDRESS_OF(T, Type, bytes)                                                                                    \
     static void address##T(void)                                                                                             \
     {                                                                                                                        \
-        struct T v, w, got;                                                                                                  \
+        Type v, w, got;                                                                                                      \
         memset(&v, 3, sizeof(v));                                                                                            \
         memset(&w, 5, sizeof(w));                                                                                            \
         abi_given = 0;                                                                                                       \
@@ -125,7 +165,10 @@ EACH_IN_MEMORY(DECLARE_OBSERVE)
         CHECK(abi_returned == abi_given);                                                                                    \
         CHECK(memcmp(&got, &v, bytes) == 0);                                                                                 \
     }
+#define DEFINE_ADDRESS(T, bytes) DEFINE_ADDRESS_OF(T, struct T, bytes)
+#define DEFINE_UNION_ADDRESS(T, bytes) DEFINE_ADDRESS_OF(T, union T, bytes)
 EACH_IN_MEMORY(DEFINE_ADDRESS)
+EACH_UNION_IN_MEMORY(DEFINE_UNION_ADDRESS)
 
 // More vectors than the eight that go in registers, beside a double that takes one of those and an integer that goes to the stack
 // before them; and as variable arguments, past the registers too.
@@ -335,13 +378,39 @@ double MINE(variable)(int n, ...)
     return sum;
 }
 
+// Variadic call with a fixed 16-byte nested-X87UP union in memory followed by long double, longs, doubles, and a variadic union (#7255).
+long THEIRS(variable_nested_x87)(union NestedX87Mem a1, ...);
+long MINE(variable_nested_x87)(union NestedX87Mem a1, ...)
+{
+    va_list ap;
+    va_start(ap, a1);
+    const long double a2 = va_arg(ap, long double);
+    const long a3 = va_arg(ap, long);
+    const double a4 = va_arg(ap, double);
+    const double a5 = va_arg(ap, double);
+    const double a6 = va_arg(ap, double);
+    const long a7 = va_arg(ap, long);
+    const long a8 = va_arg(ap, long);
+    const long a9 = va_arg(ap, long);
+    const long a10 = va_arg(ap, long);
+    const long a11 = va_arg(ap, long);
+    const union NestedX87Mem a12 = va_arg(ap, union NestedX87Mem);
+    va_end(ap);
+    long sum = (long)a1.b[0] + (long)a1.b[1] * 2 + (long)a1.b[2] * 3 + (long)a1.b[3] * 4;
+    sum += (long)a12.b[0] * 5 + (long)a12.b[3] * 7;
+    sum += (long)a2 * 11 + a3 * 13 + (long)(a4 * 2 + a5 * 4 + a6 * 8) + a7 * 17 + a8 * 19 + a9 * 23 + a10 * 29 + a11 * 31;
+    return sum;
+}
+
 int MINE(run)(void)
 {
 #define CALL_CHECK(T, bytes) check##T();
     EACH_TYPE(CALL_CHECK)
+    EACH_NESTED_UNION(CALL_CHECK)
     EACH_VECTOR(CALL_CHECK)
 #define CALL_ADDRESS(T, bytes) address##T();
     EACH_IN_MEMORY(CALL_ADDRESS)
+    EACH_UNION_IN_MEMORY(CALL_ADDRESS)
     const Int4x4 v = { 1, 20, 300, 4000 };
     const Short2x4 h = { 1, 2, 3, 4 };
     const struct Vector16 in = { v };
@@ -422,5 +491,17 @@ int MINE(run)(void)
     const struct IntSse p = { 3, 0.5 };
     const struct SseSse16 q = { 9, 4 };
     CHECK(THEIRS(variable)(21, 1, 2.5, 3L, p, m, 1.25L, q, 1, 2.5, 3L, p, m, 1.25L, q, 1, 2.5, 3L, p, m, 1.25L, q) == 3 * (1 + 2.5 + 3 + 3.5 + 14 + 2.5 + 5));
+    union NestedX87Mem nx1, nx2;
+    nx1.b[0] = (enum NestedAbiEnum)11;
+    nx1.b[1] = (enum NestedAbiEnum)22;
+    nx1.b[2] = (enum NestedAbiEnum)33;
+    nx1.b[3] = (enum NestedAbiEnum)44;
+    nx2.b[0] = (enum NestedAbiEnum)55;
+    nx2.b[1] = (enum NestedAbiEnum)66;
+    nx2.b[2] = (enum NestedAbiEnum)77;
+    nx2.b[3] = (enum NestedAbiEnum)88;
+    const long nx_exp = 11 + 22 * 2 + 33 * 3 + 44 * 4 + 55 * 5 + 88 * 7 + 6 * 11 + 1001L * 13 + (long)(1.5 * 2 + 2.25 * 4 + 3.125 * 8) +
+                        1002L * 17 + 1003L * 19 + 1004L * 23 + 1005L * 29 + 1006L * 31;
+    CHECK(THEIRS(variable_nested_x87)(nx1, 6.0L, 1001L, 1.5, 2.25, 3.125, 1002L, 1003L, 1004L, 1005L, 1006L, nx2) == nx_exp);
     return wrong;
 }

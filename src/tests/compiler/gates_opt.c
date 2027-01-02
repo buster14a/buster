@@ -580,7 +580,7 @@ static bool wf_opt_abi(const WfGateCfg* cfg)
     }
     if (ok)
     {
-        printf("  [self] System V calls between compilers (#5829: 24 aggregates, 11 vectors, narrow integers, __int128, long double, va_arg, no prototype): "
+        printf("  [self] System V calls between compilers (#5829, #7255: 31 aggregates, 11 vectors, narrow integers, __int128, long double, va_arg, no prototype): "
                "%u pairings of clang -O0 and -O2, buster-cc and buster-opt -O2 PASS\n", pairs);
     }
     return ok;
