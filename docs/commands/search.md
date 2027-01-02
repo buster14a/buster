@@ -338,6 +338,96 @@ comment separator `/**/` and shrinks to `pp-v1:7` (103493721 instead of 22562217
 plants all three on the argument or result side and verifies that only the affected side's pairings fail
 and shrink (`base:pp-v1:`, `base:pp-v1:3`, `base:pp-v1:70001`).
 
+## Batches and state isolation (#5715, G2)
+
+In `batch-v1` each unit is compiled in the same compiler mode both alone (`-c .../cur/target.c`) and
+in a warm two-input batch (`-c .../pre/pre.c .../cur/target.c`). Different predecessor CLI flags
+apply to a **separate** stale-output setup invocation (`pre.c` compiled with `pre_flags` to
+`-o target.o` before the batch), while both inputs in the warm two-input batch share one flag set
+(`target_flags`). Every case verifies that the stale-output setup actually wrote `batch/target.o`
+(and `batch/target.d` under `-MD`), that the two-input batch produced fresh, nonempty `batch/pre.o`
+(and `batch/pre.d` under `-MD`), and that `alone/target.o` and `batch/target.o` are byte-for-byte
+identical (along with `alone/target.d` and `batch/target.d` under `-MD`), in addition to matching
+the predicted runtime trace. For example, case 17 runs `flag-pack` under the `inc-dirs` flag set
+(`-std=c17 -ffreestanding -I .../inc -iquote .../qdir -isystem .../sdir -idirafter .../adir -include .../inc/batch_force.h -DBATCH_CLI=3`)
+after the separate stale-output run compiles `pre.c` with `-std=gnu17 -fhosted -I .../pre_inc -I .../inc -DBATCH_CLI=83`
+and the warm batch compiles `pre.c` (leaving `#pragma pack(1)` active at EOF around `batch_pack_hdr.h`)
+ahead of `cur/target.c`. The target observes `sizeof(struct BatchPackCheck) == 12`,
+`offsetof(b) == 4`, `sizeof(struct BatchHdrAligned) == 6` and `batch_cli_sig() == 15313`, producing
+**53315313** at scale 1 and **54015313** at scale 2. A leaked `#pragma pack(1)` shrinks `sizeof` to 7
+and `offset` to 1, giving **18315313** at scale 1 (**19015313** at scale 2) and differing object bytes.
+
+The [shared tables](../../src/tests/compiler/gen_model.h) draw 384 cases per cycle, crossing six
+predecessor-contamination scenarios with four CLI flag profiles, four scalar types, two operand forms
+and two call positions.
+
+| First case | Scenario | What the predecessor leaves behind | Scale-1 value (`flags 0`) |
+| --- | --- | --- | ---: |
+| 1 | `macro-leak` | Object-like, function-like, `__LINE__` and type-name macros at EOF | 304412 |
+| 2 | `macro-hdr` | Shared guarded header `batch_cond.h` recorded under different `#if` / `__has_include` macros | 2804412 |
+| 3 | `hdr-shadow` | Directory-local `batch_local.h` shadow, `#pragma once`, predecessor-only header and poisoned guard macro | 7904412 |
+| 4 | `hdr-chain` | Nested `<batch_chain.h>` chain under different `BATCH_CHAIN_ALT` and repeated unguarded `batch_step.h` | 2804412 |
+| 5 | `flag-pack` | Unbalanced `#pragma pack(1)` left active at EOF around `batch_pack_hdr.h` push/pop | 53304412 |
+| 6 | `flag-state` | Diagnostic pragmas, `STDC FP_CONTRACT OFF`, dense/expr `.data`, `.bss`, `.rodata` and `used`/`inline` state | 15404412 |
+
+Cases 1–6 use `plain` (`-std=gnu17 -I .../inc`, after predecessor `-std=c17 -ffreestanding -I .../pre_inc -I .../inc -DBATCH_CLI=91 -DBATCH_DROP=88`).
+Cases 7–12 use `c17-def` (`-std=c17 -I .../inc -DBATCH_CLI=5 -DBATCH_DROP=99 -UBATCH_DROP`, after `-std=c99 ... -DBATCH_CLI=87 -DBATCH_DROP=77`).
+Cases 13–18 use `inc-dirs` (`-std=c17 -ffreestanding -I .../inc -iquote .../qdir -isystem .../sdir -idirafter .../adir -include .../inc/batch_force.h -DBATCH_CLI=3`, after `-std=gnu17 -fhosted ... -DBATCH_CLI=83`).
+Cases 19–24 use `dep-md` (`-std=gnu17 -MD -I .../inc -isystem .../sdir -DBATCH_CLI=7`, checking `.d` depfile parity too, after `-std=c11 -MD ... -DBATCH_CLI=89`).
+Every group of 24 changes `T` across `int`, `signed char`, `unsigned short` and `long`. Cases 97–192
+repeat 1–96 reading values through pointers. Cases 1–192 pass `trace` as an argument; cases 193–384
+return it from the callee.
+
+The first five tape choices select scenario, flag profile, type, form and call position. The sixth
+scales `step` from 1 through 7 (largest `T` value `9 * 7 = 63`, fitting in `signed char`). Use the
+[build instructions above](#shared-scalar-arguments-and-results-5715-first-part-of-g2). The commands
+below run a full cycle, replay case 17 at seed 5715 (scale 2 in both `wf_gen` and `wf_calls`), inspect
+the standalone `wf_sema` unit (scale 1, with `_Generic` type check) and run `wf_sema --batch` across
+all 384 cases.
+
+```sh
+modes=src/samples/compiler/search/modes.tsv
+build/wf_gen run --mode batch-v1 --cases 1..384 --seed 5715 --modes "$modes" --profile vector/base/plain --level O2
+build/wf_calls run --config base --mode batch-v1 --cases 1..384 --seed 5715 --modes "$modes" --profile vector/base/plain
+build/wf_gen replay batch-v1:420001 --modes "$modes" --profile vector/base/plain --level O2
+build/wf_calls replay base:batch-v1:4200013 --modes "$modes" --profile vector/base/plain
+build/wf_sema --unit batch-v1 17
+build/wf_sema --batch build/vector/buster-opt clang 1..384 -- -O2
+```
+
+In `wf_calls`, the active half (caller for argument cases, callee for return cases) is checked for
+alone-vs-batch object parity in the same mode while the other half stays an unmodified observer unit.
+The three self-tests fingerprint G1 (`886c9a140`), `abi-v1` (`3725e507f`), `scope-v1` (`dc328c55f`)
+and `pp-v1` (`6db27d655`). The new cases stay outside the frozen semantic matrices, numbered known
+lists and scheduled modes.
+
+To see planted state leaks caught, shrunk and replayed, run the commands below. Each exits 1 with
+`wrong` on the stand-in compiler while the references run the original program.
+
+```sh
+build/wf_gen replay batch-v1:033116 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg batch-last-only --wf-arg clang
+build/wf_gen replay batch-v1:033116 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg batch-macro --wf-arg clang
+build/wf_gen replay batch-v1:122015 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg batch-hdr --wf-arg clang
+build/wf_gen replay batch-v1:411014 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg batch-pack --wf-arg clang
+build/wf_gen replay batch-v1:313115 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg batch-flag --wf-arg clang
+build/wf_gen replay batch-v1:523116 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg batch-obj --wf-arg clang
+build/wf_sema --batch build/wf_sema clang 6 -- --fault-batch batch-obj clang
+```
+
+`batch-last-only` skips the predecessor in the two-input batch and fails the fresh `pre.o` check
+(`batch-v1:` / `base:batch-v1:`). `batch-macro` leaks `#define BATCH_LEAK 73` into the target and
+shrinks to `batch-v1:` (305412 vs 304412). `batch-hdr` replays `batch_cond.h` under predecessor
+macros and shrinks to `batch-v1:1` (60204412 vs 2804412). `batch-pack` leaks `#pragma pack(1)` and
+shrinks to `batch-v1:4` (18304412 vs 53304412). `batch-flag` leaks the separate stale-output run's
+`-DBATCH_DROP` past `-UBATCH_DROP` and shrinks to `batch-v1:01` (305115 vs 304615). `batch-obj`
+keeps the exact `target.c` spelling (first verified by a passing `batch-noop` rewrite control across
+all 24 scenario/flag pairs) and emits extra predecessor-triggered data into the target object
+without changing the runtime value; it shrinks to `batch-v1:5` and is caught solely by the
+alone-vs-batch object-byte comparison in `wf_gen`, `wf_calls` (`base:batch-v1:5`) and `wf_sema`.
+`wf_gen` and `wf_calls` self-tests also verify that a two-case-only batch object mismatch keeps its
+group reproducer (range, seed and configuration) both when isolated cases pass and alongside an
+unrelated singleton refusal or optimizer fallback.
+
 ## Fixtures and planted-fault proof
 
 ```sh

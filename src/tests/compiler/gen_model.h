@@ -3,9 +3,15 @@
 // The shared rows of wf_gen, wf_calls and wf_sema (#5715, G2). abi-v1 sends a scalar across a
 // function boundary. scope-v1 sends a record of the bindings read inside and after a statement.
 // pp-v1 exercises C17 macro rescanning, token pasting and stringification across the same forms.
+// batch-v1 checks object-byte and value isolation after another unit with different macros,
+// headers or flags in the same mode.
 #pragma once
 
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 #include "../../buster/base.h"
 
 // The order is abi-v1's. The numbers are independent: expr's type and id<N> function, calls' leaf,
@@ -580,6 +586,1012 @@ static inline bool gen_pp_case(GenPpCase* out, const uint8_t* draws)
                      type, step, rule->setup[form], rule->poison, defs, rule->poison, rule->use[form], rule->undefs);
     }
     return n > 0 && (size_t)n < sizeof(out->text);
+}
+
+// batch-v1. Six predecessor-contamination scenarios covering macro leaks, macro-conditioned
+// shared headers, directory-local header shadowing with #pragma once and guard reset, nested
+// compositional and unguarded headers, #pragma pack state and pragma/section/FP-contract state,
+// crossed with four CLI flag profiles (each paired with distinct predecessor CLI flags), four
+// shared scalar types, direct vs indirect reads and both call positions.
+typedef struct GenBatchFile GenBatchFile;
+struct GenBatchFile
+{
+    const char* rel_path;
+    const char* content;
+};
+
+static const GenBatchFile gen_batch_headers[] = {
+    {
+        "inc/batch_common.h",
+        "#ifndef BATCH_COMMON_H\n"
+        "#define BATCH_COMMON_H\n"
+        "#include \"batch_pick.h\"\n"
+        "static inline unsigned long batch_cli_sig(void)\n"
+        "{\n"
+        "    unsigned long sig = 0;\n"
+        "#ifdef BATCH_CLI\n"
+        "    sig += (unsigned long)(BATCH_CLI);\n"
+        "#else\n"
+        "    sig += 2;\n"
+        "#endif\n"
+        "#ifdef BATCH_DROP\n"
+        "    sig += 500;\n"
+        "#endif\n"
+        "#ifdef BATCH_FORCED\n"
+        "    sig += (unsigned long)(BATCH_FORCED) * 10;\n"
+        "#else\n"
+        "    sig += 10;\n"
+        "#endif\n"
+        "#ifdef __STRICT_ANSI__\n"
+        "    sig += 200;\n"
+        "#endif\n"
+        "#if defined(__STDC_HOSTED__) && __STDC_HOSTED__ != 0\n"
+        "    sig += 400;\n"
+        "#endif\n"
+        "#if __has_include(<batch_sys.h>)\n"
+        "    sig += 1000;\n"
+        "#endif\n"
+        "#if __has_include(<batch_after.h>)\n"
+        "    sig += 2000;\n"
+        "#endif\n"
+        "    sig += (unsigned long)(BATCH_Q_VAL) * 4000;\n"
+        "    return sig;\n"
+        "}\n"
+        "#endif\n",
+    },
+    {
+        "inc/batch_alt.h",
+        "/* exists for __has_include(BATCH_PROBE) in predecessor */\n",
+    },
+    {
+        "inc/batch_cond.h",
+        "#ifndef BATCH_COND_H\n"
+        "#define BATCH_COND_H\n"
+        "#if 0 && BATCH_DEAD(1)\n"
+        "#error dead branch\n"
+        "#endif\n"
+        "#if defined(BATCH_BRANCH) && BATCH_BRANCH == 1\n"
+        "#define BATCH_HDR_NUM 67\n"
+        "#define BATCH_HDR_MUL(v) ((v) * 7)\n"
+        "#elif defined(BATCH_BRANCH) && BATCH_BRANCH == 2\n"
+        "#define BATCH_HDR_NUM 13\n"
+        "#define BATCH_HDR_MUL(v) ((v) * 3)\n"
+        "#else\n"
+        "#define BATCH_HDR_NUM 97\n"
+        "#define BATCH_HDR_MUL(v) ((v) * 11)\n"
+        "#endif\n"
+        "#if __has_include(BATCH_PROBE)\n"
+        "#define BATCH_PROBE_HIT 1\n"
+        "#else\n"
+        "#define BATCH_PROBE_HIT 0\n"
+        "#endif\n"
+        "static inline unsigned long batch_cond_val(unsigned long v)\n"
+        "{\n"
+        "    return (unsigned long)BATCH_HDR_MUL(v) + (unsigned long)BATCH_HDR_NUM + (unsigned long)BATCH_PROBE_HIT * 500;\n"
+        "}\n"
+        "#endif\n",
+    },
+    {
+        "inc/batch_once.h",
+        "#pragma once\n"
+        "#define BATCH_ONCE_VAL 23\n"
+        "static inline unsigned long batch_once_fn(unsigned long v)\n"
+        "{\n"
+        "    return v + 23;\n"
+        "}\n",
+    },
+    {
+        "inc/batch_guarded.h",
+        "#ifndef BATCH_GUARDED_H\n"
+        "#define BATCH_GUARDED_H\n"
+        "#define BATCH_GUARDED_VAL 29\n"
+        "#endif\n",
+    },
+    {
+        "inc/batch_pre_only.h",
+        "#pragma once\n"
+        "static int batch_pre_only_tbl[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };\n"
+        "static inline int batch_pre_only_unused(int x)\n"
+        "{\n"
+        "    return x + batch_pre_only_tbl[0];\n"
+        "}\n"
+        "static __attribute__((used)) int batch_pre_only_used(void)\n"
+        "{\n"
+        "    return batch_pre_only_tbl[15];\n"
+        "}\n",
+    },
+    {
+        "inc/batch_chain.h",
+        "#ifndef BATCH_CHAIN_H\n"
+        "#define BATCH_CHAIN_H\n"
+        "#include \"batch_mid.h\"\n"
+        "static inline unsigned long batch_chain_val(void)\n"
+        "{\n"
+        "    unsigned long v = batch_mid_val();\n"
+        "#if defined(BATCH_CHAIN_ALT) && BATCH_CHAIN_ALT != 0\n"
+        "    v += 53;\n"
+        "#else\n"
+        "    v += 11;\n"
+        "#endif\n"
+        "    return v;\n"
+        "}\n"
+        "#endif\n",
+    },
+    {
+        "inc/batch_mid.h",
+        "#ifndef BATCH_MID_H\n"
+        "#define BATCH_MID_H\n"
+        "#include \"batch_pick.h\"\n"
+        "#if __has_include(<batch_sys.h>)\n"
+        "#include <batch_sys.h>\n"
+        "#endif\n"
+        "#if __has_include(<batch_after.h>)\n"
+        "#include <batch_after.h>\n"
+        "#endif\n"
+        "static inline unsigned long batch_mid_val(void)\n"
+        "{\n"
+        "    unsigned long v = (unsigned long)(BATCH_Q_VAL) * 7;\n"
+        "#ifdef BATCH_SYS_VAL\n"
+        "    v += (unsigned long)(BATCH_SYS_VAL);\n"
+        "#endif\n"
+        "#ifdef BATCH_AFTER_VAL\n"
+        "    v += (unsigned long)(BATCH_AFTER_VAL);\n"
+        "#endif\n"
+        "    return v;\n"
+        "}\n"
+        "#endif\n",
+    },
+    {
+        "inc/batch_step.h",
+        "batch_acc += BATCH_STEP_ADD;\n",
+    },
+    {
+        "inc/batch_pick.h",
+        "#ifndef BATCH_PICK_H\n"
+        "#define BATCH_PICK_H\n"
+        "#define BATCH_Q_VAL 1\n"
+        "#endif\n",
+    },
+    {
+        "inc/batch_force.h",
+        "#ifndef BATCH_FORCE_H\n"
+        "#define BATCH_FORCE_H\n"
+        "#define BATCH_FORCED 11\n"
+        "#endif\n",
+    },
+    {
+        "inc/batch_pack_hdr.h",
+        "#ifndef BATCH_PACK_HDR_H\n"
+        "#define BATCH_PACK_HDR_H\n"
+        "#pragma pack(push, 2)\n"
+        "struct BatchHdrAligned\n"
+        "{\n"
+        "    char a;\n"
+        "    int b;\n"
+        "};\n"
+        "#pragma pack(pop)\n"
+        "#endif\n",
+    },
+    {
+        "inc/batch_diag_hdr.h",
+        "#ifndef BATCH_DIAG_HDR_H\n"
+        "#define BATCH_DIAG_HDR_H\n"
+        "#pragma GCC diagnostic push\n"
+        "#pragma GCC diagnostic ignored \"-Wint-conversion\"\n"
+        "static inline unsigned long batch_diag_hdr_val(unsigned long v)\n"
+        "{\n"
+        "    return v + 17;\n"
+        "}\n"
+        "#pragma GCC diagnostic pop\n"
+        "#endif\n",
+    },
+    {
+        "pre_inc/batch_cond.h",
+        "#ifndef BATCH_COND_H\n"
+        "#define BATCH_COND_H\n"
+        "static inline unsigned long batch_cond_val(unsigned long v)\n"
+        "{\n"
+        "    return v * 9 + 55;\n"
+        "}\n"
+        "#endif\n",
+    },
+    {
+        "pre_inc/batch_pick.h",
+        "#ifndef BATCH_PICK_H\n"
+        "#define BATCH_PICK_H\n"
+        "#define BATCH_Q_VAL 9\n"
+        "#endif\n",
+    },
+    {
+        "qdir/batch_pick.h",
+        "#ifndef BATCH_PICK_H\n"
+        "#define BATCH_PICK_H\n"
+        "#define BATCH_Q_VAL 3\n"
+        "#endif\n",
+    },
+    {
+        "sdir/batch_sys.h",
+        "#ifndef BATCH_SYS_H\n"
+        "#define BATCH_SYS_H\n"
+        "#define BATCH_SYS_VAL 5\n"
+        "#endif\n",
+    },
+    {
+        "adir/batch_after.h",
+        "#ifndef BATCH_AFTER_H\n"
+        "#define BATCH_AFTER_H\n"
+        "#define BATCH_AFTER_VAL 7\n"
+        "#endif\n",
+    },
+    {
+        "pre/batch_local.h",
+        "#pragma once\n"
+        "#define BATCH_LOCAL_ID 83\n"
+        "struct BatchLocalRec\n"
+        "{\n"
+        "    long a;\n"
+        "    long b;\n"
+        "};\n"
+        "static inline unsigned long batch_local_fn(unsigned long v)\n"
+        "{\n"
+        "    return v + 83;\n"
+        "}\n",
+    },
+    {
+        "cur/batch_local.h",
+        "#pragma once\n"
+        "#define BATCH_LOCAL_ID 19\n"
+        "struct BatchLocalRec\n"
+        "{\n"
+        "    int a;\n"
+        "};\n"
+        "static inline unsigned long batch_local_fn(unsigned long v)\n"
+        "{\n"
+        "    return v + 19;\n"
+        "}\n",
+    },
+};
+
+typedef struct GenBatchScenario GenBatchScenario;
+struct GenBatchScenario
+{
+    const char* name;
+    const char* pre_text;
+    const char* target_prologue;
+    const char* body[2];
+};
+
+static const GenBatchScenario gen_batch_scenarios[] = {
+    // 0: predecessor leaves object-like, function-like, __LINE__-override and type-name macros defined at EOF.
+    {
+        "macro-leak",
+        "#undef BATCH_CLI\n"
+        "#define BATCH_CLI 91\n"
+        "#undef BATCH_DROP\n"
+        "#define BATCH_DROP 1\n"
+        "#undef BATCH_FORCED\n"
+        "#define BATCH_FORCED 99\n"
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "#define BATCH_LEAK 73\n"
+        "#define BATCH_FN(x) ((x) + 41)\n"
+        "#define BATCH_DYN_LINE (__LINE__ + 19)\n"
+        "#define batch_tok 91\n"
+        "#define T double\n"
+        "int batch_pre_0(void)\n"
+        "{\n"
+        "    T v = (T)(BATCH_LEAK + BATCH_FN(3) + BATCH_DYN_LINE + batch_tok);\n"
+        "    return (int)v + (int)batch_cli_sig();\n"
+        "}\n",
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "static inline unsigned long batch_sc0_probe(void)\n"
+        "{\n"
+        "    unsigned long leak = 0;\n"
+        "#ifdef BATCH_LEAK\n"
+        "    leak += 1000;\n"
+        "#endif\n"
+        "#ifdef BATCH_FN\n"
+        "    leak += 2000;\n"
+        "#endif\n"
+        "#ifdef BATCH_DYN_LINE\n"
+        "    leak += 4000;\n"
+        "#endif\n"
+        "    return leak;\n"
+        "}\n",
+        {
+            "typedef %s T; enum { step = %u }; T batch_tok = (T)(3 * step); unsigned long trace = (unsigned long)batch_tok * 100000 + batch_cli_sig() + batch_sc0_probe(); ",
+            "typedef %s T; enum { step = %u }; T batch_tok = (T)(3 * step); T *pt = &batch_tok; unsigned long trace = (unsigned long)(*pt) * 100000 + batch_cli_sig() + batch_sc0_probe(); ",
+        },
+    },
+    // 1: shared guarded header recorded under different predecessor macros, short-circuit #if and __has_include.
+    {
+        "macro-hdr",
+        "#undef BATCH_CLI\n"
+        "#define BATCH_CLI 92\n"
+        "#undef BATCH_DROP\n"
+        "#define BATCH_DROP 1\n"
+        "#undef BATCH_FORCED\n"
+        "#define BATCH_FORCED 99\n"
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "#define BATCH_BRANCH 1\n"
+        "#define BATCH_DEAD(x) (x)\n"
+        "#define BATCH_PROBE \"batch_alt.h\"\n"
+        "#include \"batch_cond.h\"\n"
+        "int batch_pre_1(void)\n"
+        "{\n"
+        "    return (int)batch_cond_val(4) + (int)batch_cli_sig();\n"
+        "}\n",
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "#define BATCH_BRANCH 2\n"
+        "#define BATCH_DEAD(x) ((x) + 1)\n"
+        "#define BATCH_PROBE \"batch_missing_999.h\"\n"
+        "#include \"batch_cond.h\"\n",
+        {
+            "typedef %s T; enum { step = %u }; T v = (T)(5 * step); unsigned long trace = batch_cond_val((unsigned long)v) * 100000 + batch_cli_sig(); ",
+            "typedef %s T; enum { step = %u }; T v = (T)(5 * step); T *pv = &v; unsigned long trace = batch_cond_val((unsigned long)(*pv)) * 100000 + batch_cli_sig(); ",
+        },
+    },
+    // 2: directory-local header shadowing, #pragma once reset, guard macro reset and predecessor-only header.
+    {
+        "hdr-shadow",
+        "#undef BATCH_CLI\n"
+        "#define BATCH_CLI 93\n"
+        "#undef BATCH_DROP\n"
+        "#define BATCH_DROP 1\n"
+        "#undef BATCH_FORCED\n"
+        "#define BATCH_FORCED 99\n"
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "#include \"batch_local.h\"\n"
+        "#include \"batch_once.h\"\n"
+        "#include \"batch_pre_only.h\"\n"
+        "#define BATCH_GUARDED_H 1\n"
+        "int batch_pre_2(void)\n"
+        "{\n"
+        "    struct BatchLocalRec r = { 1, 2 };\n"
+        "    return (int)(batch_local_fn(1) + batch_once_fn(1) + (unsigned long)sizeof(r) + (unsigned long)r.a + batch_cli_sig());\n"
+        "}\n",
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "#include \"batch_local.h\"\n"
+        "#include \"batch_once.h\"\n"
+        "#include \"batch_guarded.h\"\n",
+        {
+            "typedef %s T; enum { step = %u }; T v = (T)(4 * step); struct BatchLocalRec rec = { (int)v }; "
+            "unsigned long trace = (batch_local_fn((unsigned long)rec.a) + batch_once_fn(0) + (unsigned long)BATCH_GUARDED_VAL + (unsigned long)sizeof(rec)) * 100000 + batch_cli_sig(); ",
+            "typedef %s T; enum { step = %u }; T v = (T)(4 * step); T *pv = &v; struct BatchLocalRec rec = { (int)(*pv) }; "
+            "unsigned long trace = (batch_local_fn((unsigned long)rec.a) + batch_once_fn(0) + (unsigned long)BATCH_GUARDED_VAL + (unsigned long)sizeof(rec)) * 100000 + batch_cli_sig(); ",
+        },
+    },
+    // 3: nested compositional header chain, search-path order and unguarded repeated header inclusion.
+    {
+        "hdr-chain",
+        "#undef BATCH_CLI\n"
+        "#define BATCH_CLI 94\n"
+        "#undef BATCH_DROP\n"
+        "#define BATCH_DROP 1\n"
+        "#undef BATCH_FORCED\n"
+        "#define BATCH_FORCED 99\n"
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "#define BATCH_CHAIN_ALT 1\n"
+        "#include <batch_chain.h>\n"
+        "int batch_pre_3(void)\n"
+        "{\n"
+        "    unsigned long batch_acc = 0;\n"
+        "#define BATCH_STEP_ADD 11\n"
+        "#include \"batch_step.h\"\n"
+        "#include \"batch_step.h\"\n"
+        "#undef BATCH_STEP_ADD\n"
+        "    return (int)(batch_acc + batch_chain_val() + batch_cli_sig());\n"
+        "}\n",
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "#define BATCH_CHAIN_ALT 0\n"
+        "#include <batch_chain.h>\n",
+        {
+            "typedef %s T; enum { step = %u }; T v = (T)(6 * step); unsigned long batch_acc = (unsigned long)v;\n"
+            "#define BATCH_STEP_ADD 4\n"
+            "#include \"batch_step.h\"\n"
+            "#undef BATCH_STEP_ADD\n"
+            "unsigned long trace = (batch_acc + batch_chain_val()) * 100000 + batch_cli_sig();\n",
+            "typedef %s T; enum { step = %u }; T v = (T)(6 * step); T *pv = &v; unsigned long batch_acc = (unsigned long)(*pv);\n"
+            "#define BATCH_STEP_ADD 4\n"
+            "#include \"batch_step.h\"\n"
+            "#undef BATCH_STEP_ADD\n"
+            "unsigned long trace = (batch_acc + batch_chain_val()) * 100000 + batch_cli_sig();\n",
+        },
+    },
+    // 4: unbalanced #pragma pack(1) left active in predecessor around a push/pop header.
+    {
+        "flag-pack",
+        "#undef BATCH_CLI\n"
+        "#define BATCH_CLI 95\n"
+        "#undef BATCH_DROP\n"
+        "#define BATCH_DROP 1\n"
+        "#undef BATCH_FORCED\n"
+        "#define BATCH_FORCED 99\n"
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "#pragma pack(1)\n"
+        "#include \"batch_pack_hdr.h\"\n"
+        "struct BatchPrePacked\n"
+        "{\n"
+        "    char a;\n"
+        "    int b;\n"
+        "    short c;\n"
+        "};\n"
+        "int batch_pre_4(void)\n"
+        "{\n"
+        "    struct BatchPrePacked p = { 1, 2, 3 };\n"
+        "    struct BatchHdrAligned h = { 1, 2 };\n"
+        "    return (int)((unsigned long)sizeof(p) + (unsigned long)sizeof(h) + (unsigned long)p.b + (unsigned long)h.b + batch_cli_sig());\n"
+        "}\n",
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "#include \"batch_pack_hdr.h\"\n"
+        "struct BatchPackCheck\n"
+        "{\n"
+        "    char a;\n"
+        "    int b;\n"
+        "    short c;\n"
+        "};\n",
+        {
+            "typedef %s T; enum { step = %u }; T v = (T)(7 * step); struct BatchPackCheck s = { 1, (int)v, 2 }; "
+            "unsigned long off = (unsigned long)((const char *)&s.b - (const char *)&s); "
+            "unsigned long trace = ((unsigned long)s.b + (unsigned long)sizeof(s) * 10 + off * 100 + (unsigned long)sizeof(struct BatchHdrAligned)) * 100000 + batch_cli_sig(); ",
+            "typedef %s T; enum { step = %u }; T v = (T)(7 * step); T *pv = &v; struct BatchPackCheck s = { 1, (int)(*pv), 2 }; "
+            "unsigned long off = (unsigned long)((const char *)&s.b - (const char *)&s); "
+            "unsigned long trace = ((unsigned long)s.b + (unsigned long)sizeof(s) * 10 + off * 100 + (unsigned long)sizeof(struct BatchHdrAligned)) * 100000 + batch_cli_sig(); ",
+        },
+    },
+    // 5: diagnostic pragma, FP_CONTRACT OFF, dense/non-plain .data, .bss, .rodata and used/inline state in predecessor.
+    {
+        "flag-state",
+        "#undef BATCH_CLI\n"
+        "#define BATCH_CLI 96\n"
+        "#undef BATCH_DROP\n"
+        "#define BATCH_DROP 1\n"
+        "#undef BATCH_FORCED\n"
+        "#define BATCH_FORCED 99\n"
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "#pragma GCC diagnostic push\n"
+        "#pragma GCC diagnostic ignored \"-Wunknown-pragmas\"\n"
+        "#pragma STDC FP_CONTRACT OFF\n"
+        "#pragma GCC diagnostic ignored \"-Wint-conversion\"\n"
+        "#include \"batch_diag_hdr.h\"\n"
+        "static int batch_pre_dense[] = { 5, 12, 4, 9 };\n"
+        "static int batch_pre_expr[] = { 9 * 0, 3 + 4 };\n"
+        "static int batch_pre_bss[8];\n"
+        "static const char batch_pre_str[] = \"predecessor-rodata-payload\";\n"
+        "static inline int batch_pre_inl(int x)\n"
+        "{\n"
+        "    return x + batch_pre_dense[1];\n"
+        "}\n"
+        "static __attribute__((used)) int batch_pre_keep(void)\n"
+        "{\n"
+        "    return batch_pre_inl(batch_pre_expr[1]) + batch_pre_bss[0] + (unsigned char)batch_pre_str[0];\n"
+        "}\n"
+        "int batch_pre_5(void)\n"
+        "{\n"
+        "    return (int)(batch_diag_hdr_val(2) + (unsigned long)batch_pre_keep() + batch_cli_sig());\n"
+        "}\n",
+        "#include \"batch_pick.h\"\n"
+        "#include \"batch_common.h\"\n"
+        "#include \"batch_diag_hdr.h\"\n"
+        "static const int batch_tgt_a[] = { 5 };\n"
+        "static const int batch_tgt_b[] = { 1 + 1, 2, 3, 4 };\n"
+        "static const char batch_tgt_str[] = \"batch-ok\";\n"
+        "static __attribute__((noinline)) double batch_fma_probe(double a, double b, double c)\n"
+        "{\n"
+        "    return a * b + c;\n"
+        "}\n",
+        {
+            "typedef %s T; enum { step = %u }; T v = (T)(9 * step); unsigned long fpv = (unsigned long)batch_fma_probe((double)v, 2.0, 1.0); "
+            "unsigned long acc = batch_diag_hdr_val((unsigned long)v) + fpv + (unsigned long)batch_tgt_a[0] + (unsigned long)batch_tgt_b[0] + (unsigned long)batch_tgt_b[3] + (unsigned long)(unsigned char)batch_tgt_str[0]; "
+            "unsigned long trace = acc * 100000 + batch_cli_sig(); ",
+            "typedef %s T; enum { step = %u }; T v = (T)(9 * step); T *pv = &v; unsigned long fpv = (unsigned long)batch_fma_probe((double)(*pv), 2.0, 1.0); "
+            "unsigned long acc = batch_diag_hdr_val((unsigned long)(*pv)) + fpv + (unsigned long)batch_tgt_a[0] + (unsigned long)batch_tgt_b[0] + (unsigned long)batch_tgt_b[3] + (unsigned long)(unsigned char)batch_tgt_str[0]; "
+            "unsigned long trace = acc * 100000 + batch_cli_sig(); ",
+        },
+    },
+};
+
+enum
+{
+    GEN_BATCH_SCENARIO,
+    GEN_BATCH_FLAGS,
+    GEN_BATCH_TYPE,
+    GEN_BATCH_FORM,
+    GEN_BATCH_PLACE,
+    GEN_BATCH_SCALE,
+    GEN_BATCH_DRAWS,
+    GEN_BATCH_SCENARIOS = BUSTER_ARRAY_LENGTH(gen_batch_scenarios),
+    GEN_BATCH_FLAG_SETS = 4,
+    GEN_BATCH_CASES = GEN_BATCH_SCENARIOS * GEN_BATCH_FLAG_SETS * BUSTER_ARRAY_LENGTH(gen_scope_types) * GEN_ABI_FORMS * GEN_ABI_PLACES,
+};
+static const uint8_t gen_batch_limits[GEN_BATCH_DRAWS] = {
+    [GEN_BATCH_SCENARIO] = GEN_BATCH_SCENARIOS,
+    [GEN_BATCH_FLAGS] = GEN_BATCH_FLAG_SETS,
+    [GEN_BATCH_TYPE] = BUSTER_ARRAY_LENGTH(gen_scope_types),
+    [GEN_BATCH_FORM] = GEN_ABI_FORMS,
+    [GEN_BATCH_PLACE] = GEN_ABI_PLACES,
+    [GEN_BATCH_SCALE] = 7,
+};
+_Static_assert(GEN_BATCH_SCENARIOS == 6 && GEN_BATCH_CASES == 384, "Changing the case numbering needs a new mode");
+
+static inline uint32_t gen_batch_prefix(uint8_t* draws, uint32_t number)
+{
+    uint32_t index = number == 0 ? GEN_BATCH_CASES - 1 : (number - 1) % GEN_BATCH_CASES;
+    for (uint32_t i = 0; i < GEN_BATCH_SCALE; i += 1)
+    {
+        draws[i] = index % gen_batch_limits[i];
+        index /= gen_batch_limits[i];
+    }
+    return GEN_BATCH_SCALE;
+}
+
+static inline uint32_t gen_batch_cli_sig(uint32_t flags)
+{
+    static const uint32_t sigs[GEN_BATCH_FLAG_SETS] = {
+        4412,
+        4615,
+        15313,
+        5417,
+    };
+    return sigs[flags % GEN_BATCH_FLAG_SETS];
+}
+
+static inline uint32_t gen_batch_expected(uint32_t scenario, uint32_t flags, uint32_t step)
+{
+    static const uint32_t chain_vals[GEN_BATCH_FLAG_SETS] = {
+        18,
+        18,
+        44,
+        23,
+    };
+    const uint32_t cli = gen_batch_cli_sig(flags);
+    uint32_t hi = 0;
+    if (scenario == 0)
+    {
+        hi = 3 * step;
+    }
+    else if (scenario == 1)
+    {
+        hi = 15 * step + 13;
+    }
+    else if (scenario == 2)
+    {
+        hi = 4 * step + 75;
+    }
+    else if (scenario == 3)
+    {
+        hi = 6 * step + 4 + chain_vals[flags % GEN_BATCH_FLAG_SETS];
+    }
+    else if (scenario == 4)
+    {
+        hi = 7 * step + 526;
+    }
+    else
+    {
+        hi = 27 * step + 127;
+    }
+    return hi * 100000 + cli;
+}
+
+typedef struct GenBatchCase GenBatchCase;
+struct GenBatchCase
+{
+    char text[1024];
+    uint32_t expected;
+    uint8_t scenario;
+    uint8_t flags;
+    uint8_t slot;
+};
+
+static inline bool gen_batch_case(GenBatchCase* out, const uint8_t* draws)
+{
+    const uint32_t scenario = draws[GEN_BATCH_SCENARIO];
+    const uint32_t flags = draws[GEN_BATCH_FLAGS];
+    const uint32_t form = draws[GEN_BATCH_FORM];
+    const char* const type = gen_abi_types[gen_scope_types[draws[GEN_BATCH_TYPE]]].spelling;
+    const uint32_t step = 1 + draws[GEN_BATCH_SCALE];
+    out->scenario = (uint8_t)scenario;
+    out->flags = (uint8_t)flags;
+    out->slot = gen_abi_places[draws[GEN_BATCH_PLACE]].slot;
+    out->expected = gen_batch_expected(scenario, flags, step);
+    const int n = snprintf(out->text, sizeof(out->text), gen_batch_scenarios[scenario].body[form], type, step);
+    return n > 0 && (size_t)n < sizeof(out->text);
+}
+
+static inline bool gen_batch_mkdir(const char* path)
+{
+    return mkdir(path, 0755) == 0 || errno == EEXIST;
+}
+
+static inline bool gen_batch_write_file(const char* path, const char* text)
+{
+    FILE* const file = fopen(path, "w");
+    bool ok = file != NULL;
+    if (ok)
+    {
+        const size_t len = strlen(text);
+        ok = fwrite(text, 1, len, file) == len;
+        ok = fclose(file) == 0 && ok;
+    }
+    return ok;
+}
+
+static inline bool gen_batch_write_tree(const char* src_root, uint32_t scenario)
+{
+    static const char* const subdirs[] = {
+        "inc",
+        "pre_inc",
+        "qdir",
+        "sdir",
+        "adir",
+        "pre",
+        "cur",
+    };
+    char path[4096];
+    bool ok = gen_batch_mkdir(src_root);
+    for (uint32_t i = 0; ok && i < BUSTER_ARRAY_LENGTH(subdirs); i += 1)
+    {
+        const int n = snprintf(path, sizeof(path), "%s/%s", src_root, subdirs[i]);
+        ok = n > 0 && (size_t)n < sizeof(path) && gen_batch_mkdir(path);
+    }
+    if (ok)
+    {
+        char ready[4096];
+        const int rn = snprintf(ready, sizeof(ready), "%s/.headers_v1", src_root);
+        struct stat st;
+        if (rn <= 0 || (size_t)rn >= sizeof(ready))
+        {
+            ok = false;
+        }
+        else if (stat(ready, &st) != 0)
+        {
+            for (uint32_t i = 0; ok && i < BUSTER_ARRAY_LENGTH(gen_batch_headers); i += 1)
+            {
+                const int n = snprintf(path, sizeof(path), "%s/%s", src_root, gen_batch_headers[i].rel_path);
+                ok = n > 0 && (size_t)n < sizeof(path) && gen_batch_write_file(path, gen_batch_headers[i].content);
+            }
+            ok = ok && gen_batch_write_file(ready, "ok\n");
+        }
+    }
+    if (ok)
+    {
+        const int n = snprintf(path, sizeof(path), "%s/pre/pre.c", src_root);
+        ok = n > 0 && (size_t)n < sizeof(path) && gen_batch_write_file(path, gen_batch_scenarios[scenario].pre_text);
+    }
+    return ok;
+}
+
+// Appends the target or predecessor CLI flags for FLAGS (paths relative to REL_SRC) into OUT.
+static inline uint32_t gen_batch_flags_argv(uint32_t flags, bool pre, const char* rel_src, char paths[8][128], char* out[24])
+{
+    uint32_t n = 0;
+    snprintf(paths[0], sizeof(paths[0]), "%s/inc", rel_src);
+    snprintf(paths[1], sizeof(paths[1]), "%s/pre_inc", rel_src);
+    snprintf(paths[2], sizeof(paths[2]), "%s/qdir", rel_src);
+    snprintf(paths[3], sizeof(paths[3]), "%s/sdir", rel_src);
+    snprintf(paths[4], sizeof(paths[4]), "%s/adir", rel_src);
+    snprintf(paths[5], sizeof(paths[5]), "%s/inc/batch_force.h", rel_src);
+    if (pre)
+    {
+        if (flags == 0)
+        {
+            out[n++] = "-std=c17";
+            out[n++] = "-ffreestanding";
+            out[n++] = "-I";
+            out[n++] = paths[1];
+            out[n++] = "-I";
+            out[n++] = paths[0];
+            out[n++] = "-DBATCH_CLI=91";
+            out[n++] = "-DBATCH_DROP=88";
+        }
+        else if (flags == 1)
+        {
+            out[n++] = "-std=c99";
+            out[n++] = "-I";
+            out[n++] = paths[1];
+            out[n++] = "-I";
+            out[n++] = paths[0];
+            out[n++] = "-DBATCH_CLI=87";
+            out[n++] = "-DBATCH_DROP=77";
+        }
+        else if (flags == 2)
+        {
+            out[n++] = "-std=gnu17";
+            out[n++] = "-fhosted";
+            out[n++] = "-I";
+            out[n++] = paths[1];
+            out[n++] = "-I";
+            out[n++] = paths[0];
+            out[n++] = "-DBATCH_CLI=83";
+        }
+        else
+        {
+            out[n++] = "-std=c11";
+            out[n++] = "-MD";
+            out[n++] = "-I";
+            out[n++] = paths[1];
+            out[n++] = "-I";
+            out[n++] = paths[0];
+            out[n++] = "-DBATCH_CLI=89";
+        }
+    }
+    else if (flags == 0)
+    {
+        out[n++] = "-std=gnu17";
+        out[n++] = "-I";
+        out[n++] = paths[0];
+    }
+    else if (flags == 1)
+    {
+        out[n++] = "-std=c17";
+        out[n++] = "-I";
+        out[n++] = paths[0];
+        out[n++] = "-DBATCH_CLI=5";
+        out[n++] = "-DBATCH_DROP=99";
+        out[n++] = "-UBATCH_DROP";
+    }
+    else if (flags == 2)
+    {
+        out[n++] = "-std=c17";
+        out[n++] = "-ffreestanding";
+        out[n++] = "-I";
+        out[n++] = paths[0];
+        out[n++] = "-iquote";
+        out[n++] = paths[2];
+        out[n++] = "-isystem";
+        out[n++] = paths[3];
+        out[n++] = "-idirafter";
+        out[n++] = paths[4];
+        out[n++] = "-include";
+        out[n++] = paths[5];
+        out[n++] = "-DBATCH_CLI=3";
+    }
+    else
+    {
+        out[n++] = "-std=gnu17";
+        out[n++] = "-MD";
+        out[n++] = "-I";
+        out[n++] = paths[0];
+        out[n++] = "-isystem";
+        out[n++] = paths[3];
+        out[n++] = "-DBATCH_CLI=7";
+    }
+    return n;
+}
+
+static inline unsigned char* gen_batch_read_bytes(const char* path, size_t* out_len)
+{
+    unsigned char* data = NULL;
+    *out_len = 0;
+    FILE* const file = fopen(path, "rb");
+    struct stat st;
+    if (file != NULL && fstat(fileno(file), &st) == 0 && st.st_size >= 0)
+    {
+        const size_t size = (size_t)st.st_size;
+        data = malloc(size + 1);
+        if (data != NULL)
+        {
+            const size_t got = fread(data, 1, size, file);
+            if (got == size)
+            {
+                data[size] = 0;
+                *out_len = size;
+            }
+            else
+            {
+                free(data);
+                data = NULL;
+            }
+        }
+    }
+    if (file != NULL)
+    {
+        (void)fclose(file);
+    }
+    return data;
+}
+
+typedef enum GenBatchCheckKind
+{
+    GEN_BATCH_CHECK_NONE = 0,
+    GEN_BATCH_CHECK_ALONE_COMPILE,
+    GEN_BATCH_CHECK_PRE_COMPILE,
+    GEN_BATCH_CHECK_BATCH_COMPILE,
+    GEN_BATCH_CHECK_ALONE_OUT,
+    GEN_BATCH_CHECK_STALE_OUT,
+    GEN_BATCH_CHECK_PRE_OUT,
+    GEN_BATCH_CHECK_TARGET_OBJ,
+    GEN_BATCH_CHECK_TARGET_DEP,
+} GenBatchCheckKind;
+
+static inline bool gen_batch_check_object(const char* path, const char* what, char* reason, size_t cap)
+{
+    size_t len = 0;
+    unsigned char* const data = gen_batch_read_bytes(path, &len);
+    const bool ok = data != NULL && len >= 64 && data[0] == 0x7f && data[1] == 'E' && data[2] == 'L' && data[3] == 'F';
+    if (!ok && reason != NULL && cap > 0)
+    {
+        snprintf(reason, cap, "missing or invalid %s (%zu bytes)", what, len);
+    }
+    free(data);
+    return ok;
+}
+
+static inline bool gen_batch_check_depfile(const char* path, const char* what, char* reason, size_t cap)
+{
+    size_t len = 0;
+    unsigned char* const data = gen_batch_read_bytes(path, &len);
+    const bool ok = data != NULL && len > 0;
+    if (!ok && reason != NULL && cap > 0)
+    {
+        snprintf(reason, cap, "missing or empty %s", what);
+    }
+    free(data);
+    return ok;
+}
+
+static inline bool gen_batch_compare_files(const char* alone_path, const char* batch_path, const char* what, char* reason, size_t cap)
+{
+    size_t alone_len = 0;
+    size_t batch_len = 0;
+    unsigned char* const alone = gen_batch_read_bytes(alone_path, &alone_len);
+    unsigned char* const batch = gen_batch_read_bytes(batch_path, &batch_len);
+    bool equal = false;
+    if (alone == NULL || batch == NULL || alone_len == 0 || batch_len == 0)
+    {
+        if (reason != NULL && cap > 0)
+        {
+            snprintf(reason, cap, "missing or unreadable %s (%zu vs %zu bytes)", what, batch_len, alone_len);
+        }
+    }
+    else if (alone_len == batch_len && memcmp(alone, batch, alone_len) == 0)
+    {
+        equal = true;
+    }
+    else if (reason != NULL && cap > 0)
+    {
+        const size_t limit = alone_len < batch_len ? alone_len : batch_len;
+        size_t at = 0;
+        while (at < limit && alone[at] == batch[at])
+        {
+            at += 1;
+        }
+        if (at < limit)
+        {
+            snprintf(reason, cap, "batch %s differs from alone (%zu vs %zu bytes, first diff at %zu: %02x vs %02x)",
+                     what, batch_len, alone_len, at, (unsigned)batch[at], (unsigned)alone[at]);
+        }
+        else
+        {
+            snprintf(reason, cap, "batch %s differs in length from alone (%zu vs %zu bytes)", what, batch_len, alone_len);
+        }
+    }
+    free(alone);
+    free(batch);
+    return equal;
+}
+
+// Injects a planted batch state leak into TARGET_TEXT when compiling after PRE_TEXT in the same batch.
+// Returns true iff a leak triggered and was written to OUT.
+static inline bool gen_batch_inject_leak(const char* name, const char* pre_text, const char* target_text, char* out, size_t cap)
+{
+    bool leaked = false;
+    if (strcmp(name, "batch-macro") == 0 && strstr(pre_text, "#define BATCH_LEAK 73") != NULL)
+    {
+        const char* const hit = strstr(target_text, "#include \"batch_common.h\"");
+        if (hit != NULL)
+        {
+            const size_t prefix = (size_t)(hit - target_text);
+            const char* const inject = "#define BATCH_LEAK 73\n";
+            const size_t ilen = strlen(inject);
+            const size_t tail = strlen(hit);
+            if (prefix + ilen + tail + 1 <= cap)
+            {
+                memcpy(out, target_text, prefix);
+                memcpy(out + prefix, inject, ilen);
+                memcpy(out + prefix + ilen, hit, tail + 1);
+                leaked = true;
+            }
+        }
+    }
+    else if (strcmp(name, "batch-hdr") == 0 && strstr(pre_text, "#define BATCH_BRANCH 1") != NULL)
+    {
+        const char* const h1 = strstr(target_text, "#define BATCH_BRANCH 2");
+        const char* const h2 = h1 != NULL ? strstr(h1, "#define BATCH_PROBE \"batch_missing_999.h\"") : NULL;
+        if (h2 != NULL)
+        {
+            const char* const r1 = "#define BATCH_BRANCH 1";
+            const char* const r2 = "#define BATCH_PROBE \"batch_alt.h\"";
+            const size_t p1 = (size_t)(h1 - target_text);
+            const size_t f1 = strlen("#define BATCH_BRANCH 2");
+            const size_t mid = (size_t)(h2 - (h1 + f1));
+            const size_t f2 = strlen("#define BATCH_PROBE \"batch_missing_999.h\"");
+            const size_t tail = strlen(h2 + f2);
+            const size_t r1_len = strlen(r1);
+            const size_t r2_len = strlen(r2);
+            if (p1 + r1_len + mid + r2_len + tail + 1 <= cap)
+            {
+                size_t at = 0;
+                memcpy(out + at, target_text, p1);
+                at += p1;
+                memcpy(out + at, r1, r1_len);
+                at += r1_len;
+                memcpy(out + at, h1 + f1, mid);
+                at += mid;
+                memcpy(out + at, r2, r2_len);
+                at += r2_len;
+                memcpy(out + at, h2 + f2, tail + 1);
+                leaked = true;
+            }
+        }
+    }
+    else if (strcmp(name, "batch-pack") == 0 && strstr(pre_text, "#pragma pack(1)") != NULL)
+    {
+        const char* const hit = strstr(target_text, "struct BatchPackCheck");
+        if (hit != NULL)
+        {
+            const size_t prefix = (size_t)(hit - target_text);
+            const char* const inject = "#pragma pack(1)\n";
+            const size_t ilen = strlen(inject);
+            const size_t tail = strlen(hit);
+            if (prefix + ilen + tail + 1 <= cap)
+            {
+                memcpy(out, target_text, prefix);
+                memcpy(out + prefix, inject, ilen);
+                memcpy(out + prefix + ilen, hit, tail + 1);
+                leaked = true;
+            }
+        }
+    }
+    else if (strcmp(name, "batch-noop") == 0)
+    {
+        const size_t len = strlen(target_text);
+        const char* const inject = "\n/* batch-noop */\n";
+        const size_t ilen = strlen(inject);
+        if (len + ilen + 1 <= cap)
+        {
+            memcpy(out, target_text, len);
+            memcpy(out + len, inject, ilen + 1);
+            leaked = true;
+        }
+    }
+    else if (strcmp(name, "batch-obj") == 0 && strstr(pre_text, "batch_pre_dense") != NULL)
+    {
+        const size_t len = strlen(target_text);
+        const char* const inject = "\nstatic const volatile unsigned int batch_leaked_pad[4] __attribute__((used)) = { 0x12345678, 1, 2, 3 };\n";
+        const size_t ilen = strlen(inject);
+        if (len + ilen + 1 <= cap)
+        {
+            memcpy(out, target_text, len);
+            memcpy(out + len, inject, ilen + 1);
+            leaked = true;
+        }
+    }
+    else if ((strcmp(name, "batch-group-obj") == 0 || strcmp(name, "batch-group-mix") == 0 ||
+              strcmp(name, "batch-group-dep") == 0 || strcmp(name, "batch-group-both-refuse") == 0) &&
+             (strstr(target_text, " f1(") != NULL || strstr(target_text, " c1(") != NULL))
+    {
+        const size_t len = strlen(target_text);
+        const char* const inject = "\nstatic const volatile unsigned int batch_leaked_pad[4] __attribute__((used)) = { 0x12345678, 1, 2, 3 };\n";
+        const size_t ilen = strlen(inject);
+        if (len + ilen + 1 <= cap)
+        {
+            memcpy(out, target_text, len);
+            memcpy(out + len, inject, ilen + 1);
+            leaked = true;
+        }
+    }
+    return leaked;
 }
 
 // FNV-1a, including the terminating zero. The token and the text together pin both directions:

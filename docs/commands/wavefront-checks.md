@@ -195,18 +195,19 @@ The interpreters' `long double`, which is x87's at run time with x87's NaNs, is 
 
 `wf_gen`, `wf_calls` and `wf_sema` share
 [`abi-v1`](search.md#shared-scalar-arguments-and-results-5715-first-part-of-g2),
-[`scope-v1`](search.md#statements-and-scopes-5715-g2) and
-[`pp-v1`](search.md#preprocessing-5715-g2).
+[`scope-v1`](search.md#statements-and-scopes-5715-g2),
+[`pp-v1`](search.md#preprocessing-5715-g2) and
+[`batch-v1`](search.md#batches-and-state-isolation-5715-g2).
 
 `src/tests/compiler/gen.c` draws small C programs in the lowerer's own problem areas and compares `buster-cc`, or any other
 compiler, with clang and gcc at `-O0`.
 
 ```sh
 clang -O2 -Wall -Wextra -Werror src/tests/compiler/gen.c -o build/wf_gen -lm
-build/wf_gen run --mode init --cases 1..2000 --known src/samples/compiler/gen/known.tsv    # build/buster-cc unless --wf-cc names another
-build/wf_gen run --mode expr --cases 6001..12000                                      # new cases: every failure is shrunk
+build/wf_gen run --mode init --cases 1..2000 --known src/samples/compiler/gen/known.tsv  # build/buster-cc unless --wf-cc
+build/wf_gen run --mode expr --cases 6001..12000  # new cases: every failure is shrunk
 build/wf_gen run --mode expr --cases 1..2000 --wf-cc build/buster-opt --wf-arg --wf-opt --wf-arg -O2
-build/wf_gen replay init:01213007011                                                  # one program, and the verdict
+build/wf_gen replay init:01213007011  # one program, and the verdict
 build/wf_gen self-test
 ```
 

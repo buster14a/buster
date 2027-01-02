@@ -12,6 +12,8 @@
 //   wf_sema --unit abi-v1 NUMBER                                                           one shared conversion
 //   wf_sema --unit scope-v1 NUMBER                                                         one shared binding trace
 //   wf_sema --unit pp-v1 NUMBER                                                            one shared preprocessing trace
+//   wf_sema --unit batch-v1 NUMBER                                                         one shared batch isolation unit
+//   wf_sema --batch DRIVER CLANG A..B [--jobs N] [-- DRIVER_ARGUMENT...]                   checks batch-vs-alone object invariance
 //   wf_sema --self-test CLANG                                                              planted faults must be found
 //
 // A cell's answer is a text: `refused` (exit 1, a message, no object), the value of the unit's `s` (a number, bytes, or an
@@ -38,6 +40,7 @@
 // sema_run_program, sema_run_once); all cells (sema_compile_rests, sema_run); the files (sema_load, sema_load_picks, sema_write_lines); the judge
 // (sema_outcome); the modes; main.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -660,6 +663,54 @@ static int sema_spawn(const char* const* argv, const char* log, uint32_t seconds
     return sema_spawn_by(argv, log, seconds * 1000u, true);
 }
 
+static int sema_spawn_in(const char* work_dir, const char* const* argv, const char* log, uint32_t seconds)
+{
+    int status = -1;
+    char cwd[BUSTER_SEMA_PATH_BYTES];
+    char resolved[2 * BUSTER_SEMA_PATH_BYTES];
+    const char* args[BUSTER_SEMA_MAX_ARGUMENTS + 32];
+    uint32_t count = 0;
+    bool ok = argv[0] != NULL;
+    const bool relative = ok && argv[0][0] != '/' && strchr(argv[0], '/') != NULL;
+    if (relative)
+    {
+        ok = getcwd(cwd, sizeof(cwd)) != NULL;
+        if (ok)
+        {
+            const int n = snprintf(resolved, sizeof(resolved), "%s/%s", cwd, argv[0]);
+            ok = n > 0 && (size_t)n < sizeof(resolved);
+        }
+    }
+    for (uint32_t i = 0; ok && argv[i] != NULL; i += 1)
+    {
+        ok = count + 1 < BUSTER_SEMA_COUNT(args);
+        if (ok)
+        {
+            args[count++] = i == 0 && relative ? resolved : argv[i];
+        }
+    }
+    args[count] = NULL;
+    pid_t pid = -1;
+    posix_spawn_file_actions_t files;
+    if (ok && posix_spawn_file_actions_init(&files) == 0)
+    {
+        const bool ready = posix_spawn_file_actions_addopen(&files, 1, log, O_WRONLY | O_CREAT | O_TRUNC, 0644) == 0 &&
+                           posix_spawn_file_actions_adddup2(&files, 1, 2) == 0 &&
+                           (work_dir == NULL || posix_spawn_file_actions_addchdir_np(&files, work_dir) == 0);
+        if (ready && posix_spawnp(&pid, args[0], &files, NULL, (char* const*)args, environ) == 0)
+        {
+            const int pidfd = (int)syscall(SYS_pidfd_open, pid, 0);
+            status = sema_wait(pid, pidfd, seconds * 1000);
+            if (pidfd >= 0)
+            {
+                (void)close(pidfd);
+            }
+        }
+        (void)posix_spawn_file_actions_destroy(&files);
+    }
+    return status;
+}
+
 // Runs a program: the line it prints, or how it ended.
 static void sema_run_once(const char* const* run, const char* log, SemaText* out)
 {
@@ -827,6 +878,38 @@ static void sema_remove_files(const char* dir, uint32_t job)
         snprintf(path, sizeof(path), "%s/%u.%s", dir, job, suffixes[k]);
         (void)unlink(path);
     }
+}
+
+static void sema_remove_dir(const char* path, uint32_t depth)
+{
+    DIR* const dir = opendir(path);
+    if (dir != NULL)
+    {
+        struct dirent* entry = readdir(dir);
+        while (entry != NULL)
+        {
+            if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0)
+            {
+                char child[BUSTER_SEMA_PATH_BYTES];
+                const int n = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+                if (n > 0 && (size_t)n < sizeof(child))
+                {
+                    struct stat st;
+                    if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode) && depth > 0)
+                    {
+                        sema_remove_dir(child, depth - 1);
+                    }
+                    else
+                    {
+                        (void)unlink(child);
+                    }
+                }
+            }
+            entry = readdir(dir);
+        }
+        (void)closedir(dir);
+    }
+    (void)rmdir(path);
 }
 
 // Compiles in dir what the matrices' programs have in common, with the sanitizer that their link has.
@@ -1846,18 +1929,503 @@ static bool sema_pp_unit(uint32_t number, char* unit, uint32_t cap)
     return ok;
 }
 
+static bool sema_batch_unit(uint32_t number, char* unit, uint32_t cap)
+{
+    uint8_t draws[GEN_BATCH_DRAWS] = { 0 };
+    (void)gen_batch_prefix(draws, number);
+    GenBatchCase row;
+    bool ok = gen_batch_case(&row, draws);
+    if (ok)
+    {
+        const char* const type = gen_abi_types[gen_scope_types[draws[GEN_BATCH_TYPE]]].spelling;
+        const char* const start = row.slot == 0 ? "static unsigned long give(void) { " :
+                                                  "static void take(unsigned long v) { printf(\"%lu\\n\", v); }\nint main(void) { ";
+        const char* const end = row.slot == 0 ? "return trace; }\nint main(void) { printf(\"%lu\\n\", give()); " : "take(trace); ";
+        const int n = snprintf(unit, cap, "int printf(const char *, ...);\n%s%s%s"
+                               "_Static_assert(_Generic((T)0, %s: 1, default: 0), \"batch type\"); %sreturn 0; }\n",
+                               gen_batch_scenarios[row.scenario].target_prologue, start, row.text, type, end);
+        ok = n > 0 && (uint32_t)n < cap;
+    }
+    return ok;
+}
+
+static bool sema_batch_first_line(const char* log, char* dst, size_t cap)
+{
+    size_t size = 0;
+    char* const text = (char*)sema_read(log, &size);
+    bool found = false;
+    dst[0] = '\0';
+    if (text != NULL)
+    {
+        const char* p = text;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        {
+            p += 1;
+        }
+        const size_t len = strcspn(p, "\r\n");
+        if (len > 0)
+        {
+            snprintf(dst, cap, "%.*s", (int)(len < cap - 1 ? len : cap - 1), p);
+            found = true;
+        }
+        free(text);
+    }
+    return found;
+}
+
+static bool sema_batch_case_check(const SemaDriver* driver, const char* work_dir, uint32_t number, char* reason, size_t cap)
+{
+    char src_root[BUSTER_SEMA_PATH_BYTES];
+    char alone_dir[BUSTER_SEMA_PATH_BYTES];
+    char batch_dir[BUSTER_SEMA_PATH_BYTES];
+    char target_c[BUSTER_SEMA_PATH_BYTES];
+    char alone_obj[BUSTER_SEMA_PATH_BYTES];
+    char batch_obj[BUSTER_SEMA_PATH_BYTES];
+    char alone_dep[BUSTER_SEMA_PATH_BYTES];
+    char batch_dep[BUSTER_SEMA_PATH_BYTES];
+    char pre_obj[BUSTER_SEMA_PATH_BYTES];
+    char pre_dep[BUSTER_SEMA_PATH_BYTES];
+    char log[BUSTER_SEMA_PATH_BYTES];
+    char program[BUSTER_SEMA_PATH_BYTES];
+    char unit[BUSTER_SEMA_UNIT_BYTES];
+    uint8_t draws[GEN_BATCH_DRAWS] = { 0 };
+    (void)gen_batch_prefix(draws, number);
+    GenBatchCase row;
+    reason[0] = '\0';
+    bool ok = gen_batch_case(&row, draws) && sema_batch_unit(number, unit, sizeof(unit));
+    if (ok)
+    {
+        const int n0 = snprintf(src_root, sizeof(src_root), "%s/batch_src", work_dir);
+        const int n1 = snprintf(alone_dir, sizeof(alone_dir), "%s/alone", work_dir);
+        const int n2 = snprintf(batch_dir, sizeof(batch_dir), "%s/batch", work_dir);
+        const int n3 = snprintf(target_c, sizeof(target_c), "%s/batch_src/cur/target.c", work_dir);
+        const int n4 = snprintf(alone_obj, sizeof(alone_obj), "%s/alone/target.o", work_dir);
+        const int n5 = snprintf(batch_obj, sizeof(batch_obj), "%s/batch/target.o", work_dir);
+        const int n6 = snprintf(alone_dep, sizeof(alone_dep), "%s/alone/target.d", work_dir);
+        const int n7 = snprintf(batch_dep, sizeof(batch_dep), "%s/batch/target.d", work_dir);
+        const int n8 = snprintf(pre_obj, sizeof(pre_obj), "%s/batch/pre.o", work_dir);
+        const int n9 = snprintf(pre_dep, sizeof(pre_dep), "%s/batch/pre.d", work_dir);
+        const int n10 = snprintf(log, sizeof(log), "%s/batch.txt", work_dir);
+        const int n11 = snprintf(program, sizeof(program), "%s/batch.x", work_dir);
+        ok = n0 > 0 && (size_t)n0 < sizeof(src_root) &&
+             n1 > 0 && (size_t)n1 < sizeof(alone_dir) &&
+             n2 > 0 && (size_t)n2 < sizeof(batch_dir) &&
+             n3 > 0 && (size_t)n3 < sizeof(target_c) &&
+             n4 > 0 && (size_t)n4 < sizeof(alone_obj) &&
+             n5 > 0 && (size_t)n5 < sizeof(batch_obj) &&
+             n6 > 0 && (size_t)n6 < sizeof(alone_dep) &&
+             n7 > 0 && (size_t)n7 < sizeof(batch_dep) &&
+             n8 > 0 && (size_t)n8 < sizeof(pre_obj) &&
+             n9 > 0 && (size_t)n9 < sizeof(pre_dep) &&
+             n10 > 0 && (size_t)n10 < sizeof(log) &&
+             n11 > 0 && (size_t)n11 < sizeof(program) &&
+             gen_batch_mkdir(work_dir) && gen_batch_mkdir(alone_dir) && gen_batch_mkdir(batch_dir) &&
+             gen_batch_write_tree(src_root, row.scenario) && gen_batch_write_file(target_c, unit);
+        if (!ok)
+        {
+            snprintf(reason, cap, "cannot set up batch workspace");
+        }
+    }
+    if (ok)
+    {
+        (void)unlink(alone_obj);
+        (void)unlink(alone_dep);
+        (void)unlink(batch_obj);
+        (void)unlink(batch_dep);
+        (void)unlink(pre_obj);
+        (void)unlink(pre_dep);
+        char fpaths[8][128];
+        char* fargv[24];
+        const uint32_t fn = gen_batch_flags_argv(row.flags, false, "../batch_src", fpaths, fargv);
+        const char* argv[BUSTER_SEMA_MAX_ARGUMENTS + 32];
+        uint32_t argc = 0;
+        argv[argc++] = driver->path;
+        for (uint32_t i = 0; i < driver->argument_count; i += 1)
+        {
+            argv[argc++] = driver->arguments[i];
+        }
+        for (uint32_t i = 0; i < fn; i += 1)
+        {
+            argv[argc++] = fargv[i];
+        }
+        argv[argc++] = "-c";
+        argv[argc++] = "../batch_src/cur/target.c";
+        argv[argc] = NULL;
+        const int alone_status = sema_spawn_in(alone_dir, argv, log, BUSTER_SEMA_TIMEOUT_SECONDS);
+        if (alone_status != 0)
+        {
+            char line[256];
+            (void)sema_batch_first_line(log, line, sizeof(line));
+            snprintf(reason, cap, "alone failed (status 0x%x)%s%s", (unsigned)alone_status, line[0] != '\0' ? ": " : "", line);
+            ok = false;
+        }
+        else if (!gen_batch_check_object(alone_obj, "alone object", reason, cap) ||
+                 (row.flags == 3 && !gen_batch_check_depfile(alone_dep, "alone depfile", reason, cap)))
+        {
+            ok = false;
+        }
+        if (ok)
+        {
+            char ppaths[8][128];
+            char* pargv[24];
+            const uint32_t pn = gen_batch_flags_argv(row.flags, true, "../batch_src", ppaths, pargv);
+            uint32_t pac = 0;
+            argv[pac++] = driver->path;
+            for (uint32_t i = 0; i < driver->argument_count; i += 1)
+            {
+                argv[pac++] = driver->arguments[i];
+            }
+            for (uint32_t i = 0; i < pn; i += 1)
+            {
+                argv[pac++] = pargv[i];
+            }
+            argv[pac++] = "-c";
+            argv[pac++] = "../batch_src/pre/pre.c";
+            argv[pac++] = "-o";
+            argv[pac++] = "target.o";
+            argv[pac] = NULL;
+            const int pre_status = sema_spawn_in(batch_dir, argv, log, BUSTER_SEMA_TIMEOUT_SECONDS);
+            if (pre_status != 0)
+            {
+                char line[256];
+                (void)sema_batch_first_line(log, line, sizeof(line));
+                snprintf(reason, cap, "pre-flags failed (status 0x%x)%s%s", (unsigned)pre_status, line[0] != '\0' ? ": " : "", line);
+                ok = false;
+            }
+            else if (!gen_batch_check_object(batch_obj, "stale predecessor object", reason, cap) ||
+                     (row.flags == 3 && !gen_batch_check_depfile(batch_dep, "stale predecessor depfile", reason, cap)))
+            {
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            (void)unlink(pre_obj);
+            (void)unlink(pre_dep);
+            uint32_t bac = 0;
+            argv[bac++] = driver->path;
+            for (uint32_t i = 0; i < driver->argument_count; i += 1)
+            {
+                argv[bac++] = driver->arguments[i];
+            }
+            for (uint32_t i = 0; i < fn; i += 1)
+            {
+                argv[bac++] = fargv[i];
+            }
+            argv[bac++] = "-c";
+            argv[bac++] = "../batch_src/pre/pre.c";
+            argv[bac++] = "../batch_src/cur/target.c";
+            argv[bac] = NULL;
+            const int batch_status = sema_spawn_in(batch_dir, argv, log, BUSTER_SEMA_TIMEOUT_SECONDS);
+            if (batch_status != 0)
+            {
+                char line[256];
+                (void)sema_batch_first_line(log, line, sizeof(line));
+                snprintf(reason, cap, "batch failed (status 0x%x)%s%s", (unsigned)batch_status, line[0] != '\0' ? ": " : "", line);
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            char obj_reason[256] = "";
+            char dep_reason[256] = "";
+            char want[32];
+            SemaText got = { { 0 } };
+            snprintf(want, sizeof(want), "%u", row.expected);
+            const bool pre_ok = gen_batch_check_object(pre_obj, "predecessor object", obj_reason, sizeof(obj_reason)) &&
+                                (row.flags != 3 || gen_batch_check_depfile(pre_dep, "predecessor depfile", obj_reason, sizeof(obj_reason)));
+            const bool same_obj = pre_ok && gen_batch_compare_files(alone_obj, batch_obj, "object", obj_reason, sizeof(obj_reason));
+            const bool same_dep = row.flags != 3 || gen_batch_compare_files(alone_dep, batch_dep, "depfile", dep_reason, sizeof(dep_reason));
+            sema_run_program(driver, batch_obj, NULL, program, log, &got);
+            const bool same_val = strcmp(got.bytes, want) == 0;
+            ok = same_obj && same_dep && same_val;
+            if (!ok)
+            {
+                if (!same_obj && !same_val)
+                {
+                    snprintf(reason, cap, "%s; got %s, want %s", obj_reason, got.bytes, want);
+                }
+                else if (!same_obj)
+                {
+                    snprintf(reason, cap, "%s", obj_reason);
+                }
+                else if (!same_dep)
+                {
+                    snprintf(reason, cap, "%s", dep_reason);
+                }
+                else
+                {
+                    snprintf(reason, cap, "got %s, want %s", got.bytes, want);
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+static bool sema_parse_range(const char* text, uint32_t* first, uint32_t* last)
+{
+    char* end = NULL;
+    const unsigned long a = strtoul(text, &end, 10);
+    unsigned long b = a;
+    bool ok = text[0] >= '0' && text[0] <= '9' && a >= 1 && a <= UINT32_MAX;
+    if (ok && end[0] == '.' && end[1] == '.')
+    {
+        char* end2 = NULL;
+        b = strtoul(end + 2, &end2, 10);
+        ok = end[2] >= '0' && end[2] <= '9' && *end2 == '\0' && b >= a && b <= UINT32_MAX;
+    }
+    else
+    {
+        ok = ok && *end == '\0';
+    }
+    if (ok)
+    {
+        *first = (uint32_t)a;
+        *last = (uint32_t)b;
+    }
+    return ok;
+}
+
+static int sema_batch_check(const SemaDriver* driver, const char* range_text, uint32_t jobs)
+{
+    uint32_t first = 0;
+    uint32_t last = 0;
+    bool ok = sema_parse_range(range_text, &first, &last);
+    if (!ok)
+    {
+        fprintf(stderr, "sema: bad case range `%s`\n", range_text);
+    }
+    const uint32_t count = ok ? last - first + 1 : 0;
+    char dir[] = "/tmp/wf_sema.XXXXXX";
+    const bool made = ok && mkdtemp(dir) != NULL;
+    SemaText* const reasons = made ? mmap(NULL, (size_t)count * sizeof(SemaText), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
+    ok = made && reasons != MAP_FAILED;
+    const uint32_t workers = ok && jobs < count ? jobs : (ok ? count : 0);
+    pid_t pids[BUSTER_SEMA_MAX_JOBS] = { 0 };
+    uint32_t launched = 0;
+    for (uint32_t j = 0; ok && j < workers; j += 1)
+    {
+        pids[j] = fork();
+        if (pids[j] == 0)
+        {
+            char work[BUSTER_SEMA_PATH_BYTES];
+            snprintf(work, sizeof(work), "%s/j%u", dir, j);
+            for (uint32_t idx = j; idx < count; idx += workers)
+            {
+                char reason[BUSTER_SEMA_ANSWER_BYTES];
+                if (!sema_batch_case_check(driver, work, first + idx, reason, sizeof(reason)))
+                {
+                    snprintf(reasons[idx].bytes, sizeof(reasons[idx].bytes), "%s", reason[0] != '\0' ? reason : "failed");
+                }
+            }
+            _exit(0);
+        }
+        if (pids[j] > 0)
+        {
+            launched += 1;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    for (uint32_t j = 0; j < launched; j += 1)
+    {
+        int status = -1;
+        ok = waitpid(pids[j], &status, 0) == pids[j] && status == 0 && ok;
+    }
+    uint32_t wrong = 0;
+    if (ok)
+    {
+        for (uint32_t idx = 0; idx < count; idx += 1)
+        {
+            if (reasons[idx].bytes[0] != '\0')
+            {
+                wrong += 1;
+                if (wrong <= BUSTER_SEMA_MAX_REPORTS)
+                {
+                    uint8_t draws[GEN_BATCH_DRAWS] = { 0 };
+                    (void)gen_batch_prefix(draws, first + idx);
+                    printf("sema batch-v1: case %u (%s, flags %u): %s\n",
+                           first + idx, gen_batch_scenarios[draws[GEN_BATCH_SCENARIO]].name, (unsigned)draws[GEN_BATCH_FLAGS], reasons[idx].bytes);
+                }
+            }
+        }
+        printf("sema batch-v1: %u cases: %u right, %u wrong\n", count, count - wrong, wrong);
+    }
+    if (reasons != MAP_FAILED)
+    {
+        (void)munmap(reasons, (size_t)count * sizeof(SemaText));
+    }
+    if (made)
+    {
+        sema_remove_dir(dir, 4);
+    }
+    return ok && wrong == 0 ? 0 : 1;
+}
+
+static bool sema_faulty_takes_operand(const char* flag)
+{
+    return strcmp(flag, "-I") == 0 || strcmp(flag, "-iquote") == 0 || strcmp(flag, "-isystem") == 0 ||
+           strcmp(flag, "-idirafter") == 0 || strcmp(flag, "-include") == 0;
+}
+
+static int sema_faulty_batch_cc(int argc, char** argv)
+{
+    const char* const name = argv[2];
+    const char* const clang = argv[3];
+    const char* flags[48];
+    uint32_t flag_count = 0;
+    const char* inputs[4] = { NULL };
+    uint32_t in_count = 0;
+    const char* out_path = NULL;
+    bool has_drop_def = false;
+    bool has_drop_undef = false;
+    for (int i = 4; i < argc; i += 1)
+    {
+        const char* const a = argv[i];
+        if (strcmp(a, "-c") != 0)
+        {
+            if (strcmp(a, "-o") == 0 && i + 1 < argc)
+            {
+                out_path = argv[i + 1];
+                i += 1;
+            }
+            else if (sema_faulty_takes_operand(a) && i + 1 < argc && flag_count + 2 < BUSTER_SEMA_COUNT(flags))
+            {
+                flags[flag_count++] = argv[i];
+                flags[flag_count++] = argv[i + 1];
+                i += 1;
+            }
+            else if (a[0] == '-' && flag_count + 1 < BUSTER_SEMA_COUNT(flags))
+            {
+                has_drop_def = has_drop_def || strncmp(a, "-DBATCH_DROP=", 13) == 0;
+                has_drop_undef = has_drop_undef || strcmp(a, "-UBATCH_DROP") == 0;
+                flags[flag_count++] = argv[i];
+            }
+            else if (a[0] != '-' && in_count < BUSTER_SEMA_COUNT(inputs))
+            {
+                inputs[in_count++] = a;
+            }
+        }
+    }
+    int status = 2;
+    if (in_count == 1)
+    {
+        if (strcmp(name, "batch-flag") == 0 && out_path != NULL)
+        {
+            if (has_drop_def)
+            {
+                (void)gen_batch_write_file(".wf_leaked_drop", "1\n");
+            }
+            else
+            {
+                (void)unlink(".wf_leaked_drop");
+            }
+        }
+        const char* cmd[64];
+        uint32_t n = 0;
+        cmd[n++] = clang;
+        cmd[n++] = "-w";
+        for (uint32_t i = 0; i < flag_count; i += 1)
+        {
+            cmd[n++] = flags[i];
+        }
+        cmd[n++] = "-c";
+        cmd[n++] = inputs[0];
+        if (out_path != NULL)
+        {
+            cmd[n++] = "-o";
+            cmd[n++] = out_path;
+        }
+        cmd[n] = NULL;
+        status = sema_spawn(cmd, "/dev/null", BUSTER_SEMA_TIMEOUT_SECONDS);
+    }
+    else if (in_count == 2)
+    {
+        if (strcmp(name, "batch-last-only") == 0)
+        {
+            status = 0;
+        }
+        else
+        {
+            const char* pre_cmd[64];
+            uint32_t pn = 0;
+            pre_cmd[pn++] = clang;
+            pre_cmd[pn++] = "-w";
+            for (uint32_t i = 0; i < flag_count; i += 1)
+            {
+                pre_cmd[pn++] = flags[i];
+            }
+            pre_cmd[pn++] = "-c";
+            pre_cmd[pn++] = inputs[0];
+            pre_cmd[pn] = NULL;
+            status = sema_spawn(pre_cmd, "/dev/null", BUSTER_SEMA_TIMEOUT_SECONDS);
+        }
+        if (status == 0)
+        {
+            size_t pre_len = 0;
+            size_t tgt_len = 0;
+            char* const pre_text = (char*)sema_read(inputs[0], &pre_len);
+            char* const tgt_text = (char*)sema_read(inputs[1], &tgt_len);
+            const size_t leak_cap = tgt_len + 1024;
+            char* const leak_buf = malloc(leak_cap);
+            const bool text_leaked = pre_text != NULL && tgt_text != NULL && leak_buf != NULL &&
+                                     gen_batch_inject_leak(name, pre_text, tgt_text, leak_buf, leak_cap);
+            const bool flag_leaked = strcmp(name, "batch-flag") == 0 && has_drop_undef && access(".wf_leaked_drop", F_OK) == 0;
+            (void)unlink(".wf_leaked_drop");
+            bool replaced = false;
+            if (text_leaked)
+            {
+                replaced = gen_batch_write_file(inputs[1], leak_buf);
+                status = replaced ? 0 : 1;
+            }
+            if (status == 0)
+            {
+                const char* tgt_cmd[64];
+                uint32_t tn = 0;
+                tgt_cmd[tn++] = clang;
+                tgt_cmd[tn++] = "-w";
+                for (uint32_t i = 0; i < flag_count; i += 1)
+                {
+                    tgt_cmd[tn++] = flags[i];
+                }
+                if (flag_leaked)
+                {
+                    tgt_cmd[tn++] = "-DBATCH_DROP=77";
+                }
+                tgt_cmd[tn++] = "-c";
+                tgt_cmd[tn++] = inputs[1];
+                tgt_cmd[tn] = NULL;
+                status = sema_spawn(tgt_cmd, "/dev/null", BUSTER_SEMA_TIMEOUT_SECONDS);
+            }
+            if (replaced && tgt_text != NULL)
+            {
+                status = gen_batch_write_file(inputs[1], tgt_text) ? status : 1;
+            }
+            free(leak_buf);
+            free(tgt_text);
+            free(pre_text);
+        }
+    }
+    return status == 0 ? 0 : 1;
+}
+
 static int sema_print_unit(int argc, char** argv)
 {
     static char unit[BUSTER_SEMA_UNIT_BYTES];
     bool ok = false;
-    if (argc == 2 && (strcmp(argv[0], "abi-v1") == 0 || strcmp(argv[0], "scope-v1") == 0 || strcmp(argv[0], "pp-v1") == 0))
+    if (argc == 2 && (strcmp(argv[0], "abi-v1") == 0 || strcmp(argv[0], "scope-v1") == 0 ||
+                      strcmp(argv[0], "pp-v1") == 0 || strcmp(argv[0], "batch-v1") == 0))
     {
         char* end = NULL;
         const unsigned long number = strtoul(argv[1], &end, 10);
         ok = argv[1][0] >= '0' && argv[1][0] <= '9' && *end == '\0' && number <= UINT32_MAX;
         ok = ok && (strcmp(argv[0], "abi-v1") == 0 ? sema_abi_unit((uint32_t)number, unit, sizeof(unit)) :
                     strcmp(argv[0], "scope-v1") == 0 ? sema_scope_unit((uint32_t)number, unit, sizeof(unit)) :
-                                                       sema_pp_unit((uint32_t)number, unit, sizeof(unit)));
+                    strcmp(argv[0], "pp-v1") == 0 ? sema_pp_unit((uint32_t)number, unit, sizeof(unit)) :
+                                                    sema_batch_unit((uint32_t)number, unit, sizeof(unit)));
     }
     else if (argc >= 3)
     {
@@ -1984,6 +2552,16 @@ static bool sema_test_pp(const char* clang, const char* dir)
     char want[32];
     char wrong[32];
     bool ok = !sema_pp_unit(1, unit, 16);
+    uint64_t hash = UINT64_C(0xcbf29ce484222325);
+    for (uint32_t n = 1; ok && n <= GEN_PP_CASES; n += 1)
+    {
+        ok = sema_pp_unit(n, unit, sizeof(unit));
+        if (ok)
+        {
+            hash = gen_replay_digest(hash, unit);
+        }
+    }
+    ok = ok && hash == UINT64_C(0x22871b9d969a5535);
     for (uint32_t i = 0; ok && i < BUSTER_SEMA_COUNT(cases); i += 1)
     {
         uint8_t draws[GEN_PP_DRAWS] = { 0 };
@@ -2003,7 +2581,102 @@ static bool sema_test_pp(const char* clang, const char* dir)
         ok = ok && sema_pp_unit(8, unit, sizeof(unit)) && sema_replace_once(mutated, sizeof(mutated), unit, "/**/", "") &&
              sema_answers(clang, clang, dir, mutated, true, NULL, wrong) && sema_outcome(want, wrong) == BUSTER_SEMA_WRONG_VALUE;
     }
-    return sema_expect(ok, "pp-v1 expansion traces, planted errors and bounded unit");
+    return sema_expect(ok, "pp-v1 units at 6db27d655, expansion traces, planted errors and bounded unit");
+}
+
+static bool sema_test_batch(const char* self_path, const char* clang, const char* dir)
+{
+    static const struct
+    {
+        const char* name;
+        uint32_t hit_case;
+        uint32_t clean_case;
+        bool obj_only;
+    } leaks[] = {
+        { "batch-macro", 1, 2, false },
+        { "batch-hdr", 2, 1, false },
+        { "batch-pack", 5, 1, false },
+        { "batch-flag", 7, 1, false },
+        { "batch-obj", 6, 1, true },
+    };
+    char unit[BUSTER_SEMA_UNIT_BYTES];
+    char work[BUSTER_SEMA_PATH_BYTES];
+    char reason[BUSTER_SEMA_ANSWER_BYTES];
+    bool ok = !sema_batch_unit(1, unit, 16);
+    for (uint32_t n = 1; ok && n <= GEN_BATCH_CASES; n += 1)
+    {
+        ok = sema_batch_unit(n, unit, sizeof(unit)) &&
+             strstr(unit, "_Static_assert") != NULL &&
+             strstr(unit, "batch_cli_sig()") != NULL;
+    }
+    const int wn = snprintf(work, sizeof(work), "%s/batch_self", dir);
+    ok = ok && wn > 0 && (size_t)wn < sizeof(work);
+    const SemaDriver clean_driver = {
+        .path = clang,
+        .linker = clang,
+    };
+    for (uint32_t n = 1; ok && n <= GEN_BATCH_SCENARIOS * GEN_BATCH_FLAG_SETS; n += 1)
+    {
+        ok = sema_batch_case_check(&clean_driver, work, n, reason, sizeof(reason));
+        if (!ok)
+        {
+            fprintf(stderr, "sema self-test: batch-v1 clean case %u failed: %s\n", n, reason);
+        }
+    }
+    const SemaDriver noop_driver = {
+        .path = self_path,
+        .arguments = { "--fault-batch", "batch-noop", clang },
+        .argument_count = 3,
+        .linker = clang,
+    };
+    for (uint32_t n = 1; ok && n <= GEN_BATCH_SCENARIOS * GEN_BATCH_FLAG_SETS; n += 1)
+    {
+        ok = sema_batch_case_check(&noop_driver, work, n, reason, sizeof(reason));
+        if (!ok)
+        {
+            fprintf(stderr, "sema self-test: batch-v1 noop control case %u failed: %s\n", n, reason);
+        }
+    }
+    const SemaDriver last_only_driver = {
+        .path = self_path,
+        .arguments = { "--fault-batch", "batch-last-only", clang },
+        .argument_count = 3,
+        .linker = clang,
+    };
+    static const uint32_t last_only_cases[] = { 1, 19 };
+    for (uint32_t i = 0; ok && i < BUSTER_SEMA_COUNT(last_only_cases); i += 1)
+    {
+        ok = !sema_batch_case_check(&last_only_driver, work, last_only_cases[i], reason, sizeof(reason)) &&
+             strstr(reason, "missing or invalid predecessor object") != NULL;
+        if (!ok)
+        {
+            fprintf(stderr, "sema self-test: batch-v1 last-only case %u failed (reason=%s)\n", last_only_cases[i], reason);
+        }
+    }
+    for (uint32_t i = 0; ok && i < BUSTER_SEMA_COUNT(leaks); i += 1)
+    {
+        const SemaDriver leaky = {
+            .path = self_path,
+            .arguments = { "--fault-batch", leaks[i].name, clang },
+            .argument_count = 3,
+            .linker = clang,
+        };
+        const bool caught = !sema_batch_case_check(&leaky, work, leaks[i].hit_case, reason, sizeof(reason)) &&
+                            strstr(reason, "batch object differs from alone") != NULL &&
+                            (leaks[i].obj_only ? strstr(reason, "got ") == NULL : strstr(reason, "got ") != NULL);
+        const bool clean = sema_batch_case_check(&leaky, work, leaks[i].clean_case, reason, sizeof(reason));
+        ok = caught && clean;
+        if (!ok)
+        {
+            fprintf(stderr, "sema self-test: batch-v1 planted leak %s failed (caught=%d clean=%d reason=%s)\n",
+                    leaks[i].name, caught ? 1 : 0, clean ? 1 : 0, reason);
+        }
+    }
+    if (wn > 0 && (size_t)wn < sizeof(work))
+    {
+        sema_remove_dir(work, 4);
+    }
+    return sema_expect(ok, "batch-v1 object invariance, planted state leaks and bounded unit");
 }
 
 static bool sema_test_judge(void)
@@ -2150,13 +2823,14 @@ static bool sema_test_wait(void)
 }
 
 // Each planted fault has to be found as what it is, and a driver that does nothing must not read as one that refuses.
-static int sema_self_test(const char* clang)
+static int sema_self_test(const char* self_path, const char* clang)
 {
     char dir[] = "/tmp/wf_sema.XXXXXX";
     bool ok = sema_expect(mkdtemp(dir) != NULL, "a scratch directory");
     ok = sema_test_abi() && ok;
     ok = ok && sema_test_scopes(clang, dir);
     ok = ok && sema_test_pp(clang, dir);
+    ok = ok && sema_test_batch(self_path, clang, dir);
     ok = sema_test_judge() && ok;
     ok = sema_test_files() && ok;
     ok = sema_test_wait() && ok;
@@ -2203,56 +2877,68 @@ static int sema_self_test(const char* clang)
 int main(int argc, char** argv)
 {
     int result = 2;
-    cpu_set_t cpus;
-    CPU_ZERO(&cpus);
-    long jobs = sched_getaffinity(0, sizeof(cpus), &cpus) == 0 ? CPU_COUNT(&cpus) : 1;
-    SemaDriver driver = {
-        .path = argc >= 3 ? argv[2] : "",
-    };
-    int count = argc;
-    for (int i = 1; i < argc && count == argc; i += 1)
+    if (argc >= 4 && strcmp(argv[1], "--fault-batch") == 0)
     {
-        count = strcmp(argv[i], "--") == 0 ? i : count;
-    }
-    for (int i = count + 1; i < argc && driver.argument_count < BUSTER_SEMA_MAX_ARGUMENTS; i += 1)
-    {
-        driver.arguments[driver.argument_count++] = argv[i];
-    }
-    if (count >= 4 && strcmp(argv[count - 2], "--jobs") == 0)
-    {
-        jobs = strtol(argv[count - 1], NULL, 10);
-        count -= 2;
-    }
-    jobs = jobs < 1 ? 1 : (jobs > (long)BUSTER_SEMA_MAX_JOBS ? (long)BUSTER_SEMA_MAX_JOBS : jobs);
-    // The children inherit unwritten output.
-    (void)setvbuf(stdout, NULL, _IOLBF, 0u);
-    if (count == 7 && strcmp(argv[1], "--check") == 0)
-    {
-        driver.linker = argv[6];
-        driver.expected = argv[3];
-        result = sema_check(&driver, argv[3], argv[4], argv[5], (uint32_t)jobs, false);
-    }
-    else if (count == 7 && strcmp(argv[1], "--list") == 0)
-    {
-        driver.linker = argv[6];
-        driver.expected = argv[3];
-        result = sema_check(&driver, argv[3], argv[4], strcmp(argv[5], "-") != 0 ? argv[5] : NULL, (uint32_t)jobs, true);
-    }
-    else if (count == 6 && strcmp(argv[1], "--refresh") == 0)
-    {
-        result = sema_refresh(argv[2], argv[3], argv[4], argv[5], (uint32_t)jobs);
-    }
-    else if (count >= 4 && count <= 6 && strcmp(argv[1], "--unit") == 0)
-    {
-        result = sema_print_unit(count - 2, argv + 2);
-    }
-    else if (count == 3 && strcmp(argv[1], "--self-test") == 0)
-    {
-        result = sema_self_test(argv[2]);
+        result = sema_faulty_batch_cc(argc, argv);
     }
     else
     {
-        fprintf(stderr, "usage: wf_sema --check DRIVER EXPECTED PICKS KNOWN CLANG | --list DRIVER EXPECTED PICKS KNOWN|- CLANG | --refresh CLANG GCC EXPECTED PICKS | --unit MATRIX ROW PLACE [OTHER_ROW] | --unit abi-v1|scope-v1|pp-v1 NUMBER | --self-test CLANG  [--jobs N] [-- DRIVER_ARGUMENT...]\n");
+        cpu_set_t cpus;
+        CPU_ZERO(&cpus);
+        long jobs = sched_getaffinity(0, sizeof(cpus), &cpus) == 0 ? CPU_COUNT(&cpus) : 1;
+        SemaDriver driver = {
+            .path = argc >= 3 ? argv[2] : "",
+        };
+        int count = argc;
+        for (int i = 1; i < argc && count == argc; i += 1)
+        {
+            count = strcmp(argv[i], "--") == 0 ? i : count;
+        }
+        for (int i = count + 1; i < argc && driver.argument_count < BUSTER_SEMA_MAX_ARGUMENTS; i += 1)
+        {
+            driver.arguments[driver.argument_count++] = argv[i];
+        }
+        if (count >= 4 && strcmp(argv[count - 2], "--jobs") == 0)
+        {
+            jobs = strtol(argv[count - 1], NULL, 10);
+            count -= 2;
+        }
+        jobs = jobs < 1 ? 1 : (jobs > (long)BUSTER_SEMA_MAX_JOBS ? (long)BUSTER_SEMA_MAX_JOBS : jobs);
+        // The children inherit unwritten output.
+        (void)setvbuf(stdout, NULL, _IOLBF, 0u);
+        if (count == 7 && strcmp(argv[1], "--check") == 0)
+        {
+            driver.linker = argv[6];
+            driver.expected = argv[3];
+            result = sema_check(&driver, argv[3], argv[4], argv[5], (uint32_t)jobs, false);
+        }
+        else if (count == 7 && strcmp(argv[1], "--list") == 0)
+        {
+            driver.linker = argv[6];
+            driver.expected = argv[3];
+            result = sema_check(&driver, argv[3], argv[4], strcmp(argv[5], "-") != 0 ? argv[5] : NULL, (uint32_t)jobs, true);
+        }
+        else if (count == 6 && strcmp(argv[1], "--refresh") == 0)
+        {
+            result = sema_refresh(argv[2], argv[3], argv[4], argv[5], (uint32_t)jobs);
+        }
+        else if (count == 5 && strcmp(argv[1], "--batch") == 0)
+        {
+            driver.linker = argv[3];
+            result = sema_batch_check(&driver, argv[4], (uint32_t)jobs);
+        }
+        else if (count >= 4 && count <= 6 && strcmp(argv[1], "--unit") == 0)
+        {
+            result = sema_print_unit(count - 2, argv + 2);
+        }
+        else if (count == 3 && strcmp(argv[1], "--self-test") == 0)
+        {
+            result = sema_self_test(argv[0], argv[2]);
+        }
+        else
+        {
+            fprintf(stderr, "usage: wf_sema --check DRIVER EXPECTED PICKS KNOWN CLANG | --list DRIVER EXPECTED PICKS KNOWN|- CLANG | --refresh CLANG GCC EXPECTED PICKS | --batch DRIVER CLANG A..B | --unit MATRIX ROW PLACE [OTHER_ROW] | --unit abi-v1|scope-v1|pp-v1|batch-v1 NUMBER | --self-test CLANG  [--jobs N] [-- DRIVER_ARGUMENT...]\n");
+        }
     }
     return result;
 }
