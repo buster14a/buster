@@ -6121,7 +6121,15 @@ static bool b2_run_lea_const_mul_checker(bool quiet)
         }
         if (!ok || lea_mi == UINT32_MAX)
         {
-            bad = !err.ok ? err.msg : "valid constant-mul LEA was not selected or failed verification";
+            if (!err.ok && err.msg[0] != '\0')
+            {
+                snprintf(why, sizeof(why), "%s", err.msg);
+                bad = why;
+            }
+            else
+            {
+                bad = "valid constant-mul LEA was not selected or failed verification";
+            }
             bad_fi = fi;
             ok = false;
         }
@@ -6214,7 +6222,15 @@ static bool b2_run_lea_const_mul_checker(bool quiet)
                 wf_opt_ir_arena_reset(&scratch);
                 if (!wf_b2_verify_match(&scratch, fn, fi, &out, &aerr) || !aerr.ok)
                 {
-                    bad = aerr.ok ? "K-Match rejected valid alternate constant-mul LEA" : aerr.msg;
+                    if (!aerr.ok && aerr.msg[0] != '\0')
+                    {
+                        snprintf(why, sizeof(why), "%s", aerr.msg);
+                        bad = why;
+                    }
+                    else
+                    {
+                        bad = "K-Match rejected valid alternate constant-mul LEA";
+                    }
                     bad_fi = fi;
                     ok = false;
                 }
@@ -6259,7 +6275,15 @@ static bool b2_run_lea_const_mul_checker(bool quiet)
                 wf_opt_ir_arena_reset(&scratch);
                 if (!wf_b2_verify_match(&scratch, fn, fi, &out, &rerr) || !rerr.ok)
                 {
-                    bad = "restored LEA_SIB failed K-Match re-verification";
+                    if (!rerr.ok && rerr.msg[0] != '\0')
+                    {
+                        snprintf(why, sizeof(why), "%s", rerr.msg);
+                        bad = why;
+                    }
+                    else
+                    {
+                        bad = "restored LEA_SIB failed K-Match re-verification";
+                    }
                     bad_fi = fi;
                     ok = false;
                 }

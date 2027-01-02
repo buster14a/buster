@@ -6976,7 +6976,7 @@ static bool wf_opt_code(const char* src, const char* dis, uint32_t* checked)
     return ok;
 }
 
-// The samples of the passes in front of B2, whose functions are there twice (samples/compiler/opt/exec/pairs.h): buster-opt's do what clang's do, for three builds, and
+// The samples of the passes in front of B2, whose functions are there twice (samples/compiler/opt/exec/pairs.h): buster-opt's do what clang's do, for four builds, and
 // -O2's look as the sample says.
 static bool wf_opt_pairs(const WfGateCfg* cfg)
 {
