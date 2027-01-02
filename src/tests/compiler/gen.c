@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Generated C expressions and initializers, from a compiler under test against clang and gcc (#5638).
 //
-//   wf_gen run --mode init|expr|wide|abi-v1|scope-v1 --cases A..B [options]    cases A to B, shrinking each failure
+//   wf_gen run --mode init|expr|wide|abi-v1|scope-v1|pp-v1 --cases A..B [options]    cases A to B, shrinking each failure
 //   wf_gen replay TOKEN [options]                         one program, and what each compiler makes of it
 //   wf_gen self-test [options]                            a sound compiler passes, and planted faults are found and shrunk
 //
@@ -24,6 +24,7 @@
 //          must evaluate itself. A mode of its own, so that the numbers of the `expr` cases keep their programs.
 //   abi-v1 the shared scalar types, forms and places of gen_model.h, with a value from the wide mode's tape.
 //   scope-v1 the sequence of values read across block entries and exits, as an argument or result.
+//   pp-v1 C17 macro rescanning, token pasting and stringification, as an argument or result.
 //
 // The judge (gen_judge) puts many cases in a unit. clang and gcc drop the lines that they refuse. The compiler under test must
 // accept the rest: a unit that it refuses is halved until the cases at fault are alone. One program prints every case's bytes,
@@ -90,13 +91,14 @@ enum GenMode
     GEN_WIDE,
     GEN_ABI_V1,
     GEN_SCOPE_V1,
+    GEN_PP_V1,
 };
 
-static const char* const gen_mode_names[] = { "init", "expr", "wide", "abi-v1", "scope-v1" };
+static const char* const gen_mode_names[] = { "init", "expr", "wide", "abi-v1", "scope-v1", "pp-v1" };
 
 static bool gen_shared_mode(GenMode mode)
 {
-    return mode == GEN_ABI_V1 || mode == GEN_SCOPE_V1;
+    return mode == GEN_ABI_V1 || mode == GEN_SCOPE_V1 || mode == GEN_PP_V1;
 }
 
 typedef struct GenCfg GenCfg;
@@ -315,6 +317,10 @@ static void gen_seed(GenTape* tape, GenMode mode, uint32_t number)
     else if (mode == GEN_SCOPE_V1)
     {
         tape->count = gen_scope_prefix(tape->draws, number);
+    }
+    else if (mode == GEN_PP_V1)
+    {
+        tape->count = gen_pp_prefix(tape->draws, number);
     }
 }
 
@@ -2044,6 +2050,29 @@ static void gen_scope_expression(Gen* g)
     }
 }
 
+static void gen_pp_expression(Gen* g)
+{
+    for (uint32_t i = 0; i < GEN_PP_DRAWS; i += 1)
+    {
+        (void)gen_pick(g, gen_pp_limits[i]);
+    }
+    GenPpCase row;
+    if (gen_pp_case(&row, g->tape->draws))
+    {
+        gen_put(g, g->locals, &g->locals_length, "%s", row.text);
+        const GenValue e = {
+            .text = "trace",
+            .type = GEN_T_ULONG,
+            .i = row.expected,
+        };
+        gen_in_place(g, gen_abi_places[g->tape->draws[GEN_PP_PLACE]].context, e.type, e);
+    }
+    else
+    {
+        g->overflow = true;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 5. Programs
 // ---------------------------------------------------------------------------
@@ -2114,6 +2143,10 @@ static bool gen_program(Gen* g, GenMode mode, GenTape* tape, uint32_t id)
     else if (mode == GEN_SCOPE_V1)
     {
         gen_scope_expression(g);
+    }
+    else if (mode == GEN_PP_V1)
+    {
+        gen_pp_expression(g);
     }
     else if (mode == GEN_WIDE && gen_pick(g, 5u) == 4u)
     {
@@ -2190,6 +2223,8 @@ struct GenUnit
     const char* dir;
     uint32_t count;
     char* lines[BUSTER_GEN_UNIT];
+    uint32_t line_begin[BUSTER_GEN_UNIT];
+    uint32_t line_end[BUSTER_GEN_UNIT];
     bool in_reference[BUSTER_GEN_UNIT];
     bool in_test[BUSTER_GEN_UNIT];
     uint64_t* expect[BUSTER_GEN_UNIT];
@@ -2242,16 +2277,30 @@ static void gen_write_main(const GenUnit* u, const char* path)
     }
 }
 
-// The cases of the unit that MASK has, one a line, so that a message's line tells the case. A case that is left out has an empty line.
-static bool gen_write_unit(const GenUnit* u, const bool* mask, uint32_t first, uint32_t count, const char* path)
+// The cases of the unit that MASK has, tracking each case's physical line range so multi-line
+// preprocessing cases map diagnostics back to the right case. A case that is left out has an empty line.
+static bool gen_write_unit(const GenUnit* u, const bool* mask, uint32_t first, uint32_t count, const char* path, uint32_t* line_begin, uint32_t* line_end)
 {
     FILE* const file = fopen(path, "w");
     if (file != NULL)
     {
+        uint32_t line = 2;
         fputs(gen_prelude, file);
-        for (uint32_t i = 0u; i < u->count; i += 1u)
+        for (uint32_t i = 0; i < u->count; i += 1)
         {
-            fprintf(file, "%s\n", mask[i] && i >= first && i < first + count ? u->lines[i] : "");
+            const char* const text = mask[i] && i >= first && i < first + count ? u->lines[i] : "";
+            uint32_t lines = 1;
+            for (const char* p = text; *p != '\0'; p += 1)
+            {
+                lines += *p == '\n' ? 1 : 0;
+            }
+            if (line_begin != NULL)
+            {
+                line_begin[i] = line;
+                line_end[i] = line + lines - 1;
+            }
+            line += lines;
+            fprintf(file, "%s\n", text);
         }
     }
     return file != NULL && fclose(file) == 0;
@@ -2269,12 +2318,19 @@ static uint32_t gen_drop_refused(GenUnit* u, const char* log, const char* by)
         const char* const error = strstr(line, "error: ");
         const char* const place = strstr(line, ".c:");
         const unsigned long number = error != NULL && place != NULL && place < error ? strtoul(place + 3, NULL, 10) : 0u;
-        if (number >= 2u && number - 2u < u->count && u->in_reference[number - 2u])
+        if (number >= 2)
         {
-            u->in_reference[number - 2u] = false;
-            u->verdicts[number - 2u].result = GEN_INVALID;
-            snprintf(u->verdicts[number - 2u].reason, BUSTER_GEN_REASON, "%s: %.150s", by, error + 7);
-            dropped += 1u;
+            for (uint32_t i = 0; i < u->count; i += 1)
+            {
+                if (u->in_reference[i] && number >= u->line_begin[i] && number <= u->line_end[i])
+                {
+                    u->in_reference[i] = false;
+                    u->verdicts[i].result = GEN_INVALID;
+                    snprintf(u->verdicts[i].reason, BUSTER_GEN_REASON, "%s: %.150s", by, error + 7);
+                    dropped += 1;
+                    break;
+                }
+            }
         }
     }
     free(text);
@@ -2291,7 +2347,7 @@ static uint32_t gen_drop_ref_crash(GenUnit* u, char* const argv[], const char* s
     {
         active += u->in_reference[i] ? 1 : 0;
     }
-    const bool reference_works = active > 0 && gen_write_unit(u, u->in_reference, 0, 0, source) && gen_exec(argv, out, log, BUSTER_GEN_SECONDS) == 0;
+    const bool reference_works = active > 0 && gen_write_unit(u, u->in_reference, 0, 0, source, u->line_begin, u->line_end) && gen_exec(argv, out, log, BUSTER_GEN_SECONDS) == 0;
     uint32_t stack[2 * BUSTER_GEN_UNIT][2];
     uint32_t top = 0;
     if (reference_works)
@@ -2319,7 +2375,7 @@ static uint32_t gen_drop_ref_crash(GenUnit* u, char* const argv[], const char* s
                 {
                     has = has || u->in_reference[i];
                 }
-                if (has && gen_write_unit(u, u->in_reference, parts[p][0], parts[p][1], source) && gen_exec(argv, out, log, BUSTER_GEN_SECONDS) != 0)
+                if (has && gen_write_unit(u, u->in_reference, parts[p][0], parts[p][1], source, u->line_begin, u->line_end) && gen_exec(argv, out, log, BUSTER_GEN_SECONDS) != 0)
                 {
                     const uint32_t found = gen_drop_refused(u, log, by);
                     dropped += found;
@@ -2332,7 +2388,7 @@ static uint32_t gen_drop_ref_crash(GenUnit* u, char* const argv[], const char* s
                 }
             }
         }
-        else if (u->in_reference[first] && gen_write_unit(u, u->in_reference, first, 1, source))
+        else if (u->in_reference[first] && gen_write_unit(u, u->in_reference, first, 1, source, u->line_begin, u->line_end))
         {
             const int status = gen_exec(argv, out, log, BUSTER_GEN_SECONDS);
             if (status != 0)
@@ -2376,7 +2432,7 @@ static bool gen_reference(GenUnit* u, bool both)
     while (again)
     {
         again = false;
-        ok = gen_write_unit(u, u->in_reference, 0u, u->count, source) && gen_exec(clang, out, log, BUSTER_GEN_SECONDS) == 0;
+        ok = gen_write_unit(u, u->in_reference, 0u, u->count, source, u->line_begin, u->line_end) && gen_exec(clang, out, log, BUSTER_GEN_SECONDS) == 0;
         if (!ok)
         {
             uint32_t dropped = gen_drop_refused(u, log, "clang");
@@ -2436,7 +2492,7 @@ static int gen_compile(const GenUnit* u, uint32_t first, uint32_t count, const c
     argv[n + 3] = (char*)object;
     argv[n + 4] = NULL;
     (void)unlink(object);
-    return gen_write_unit(u, u->in_test, first, count, source) ? gen_exec(argv, out, log, BUSTER_GEN_SECONDS) : -1;
+    return gen_write_unit(u, u->in_test, first, count, source, NULL, NULL) ? gen_exec(argv, out, log, BUSTER_GEN_SECONDS) : -1;
 }
 
 // The object under test, without the cases that its compiler refuses: a refused range is halved until one case is left.
@@ -3328,6 +3384,10 @@ static const GenFault gen_faults[] = {
     { "sound", GEN_SCOPE_V1, NULL, NULL, GEN_RIGHT, 0, GEN_SCOPE_CASES, false, false, false },
     { "outer", GEN_SCOPE_V1, "T x = 3 * step; trace = trace * 10 + x;", "T x = 3 * step; trace = trace * 10 + *outer;", GEN_WRONG, 1, 4, false, false, false },
     { "restart", GEN_SCOPE_V1, "n += 2 * step;", "n = 2 * step;", GEN_WRONG, 2, 16, false, false, false },
+    { "sound", GEN_PP_V1, NULL, NULL, GEN_RIGHT, 0, GEN_PP_CASES, false, false, false },
+    { "pp-rescan", GEN_PP_V1, "PP_H(PP_H(", "PP_H((", GEN_WRONG, 1, 9, false, false, false },
+    { "pp-paste", GEN_PP_V1, "PP_CAT(v_, PP_RAW)", "PP_CAT(v_, PP_EXP)", GEN_WRONG, 1, 9, false, false, false },
+    { "pp-space", GEN_PP_V1, "/**/", "", GEN_WRONG, 1, 9, false, false, false },
     { "wide and", GEN_WIDE, " & ", " | ", GEN_WRONG, 24u, 200u, false, false, false },
     { "trap", GEN_EXPR, " ^ ", " ^ *(volatile int *)0 ^ ", GEN_CRASH, 20u, 40u, false, false, false },
     { "batch", GEN_INIT, "'a'", "'b'", GEN_BESIDE, 0u, 30u, true, true, false },
@@ -3428,7 +3488,7 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
     }
     bool ok = passed == (fault->result == GEN_RIGHT) && model == 0u && (found > 0u) == (fault->result != GEN_RIGHT);
     ok = ok && (fault->longest == 0u || longest <= fault->longest);
-    if (fault->mode == GEN_SCOPE_V1 && fault->result == GEN_WRONG)
+    if ((fault->mode == GEN_SCOPE_V1 || fault->mode == GEN_PP_V1) && fault->result == GEN_WRONG)
     {
         ok = ok && found == 1;
         for (uint32_t i = 0; ok && i < count; i += 1)
@@ -3473,6 +3533,7 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
 // With a list, a case that a reference compiler starts to refuse must fail the run: a gcc that refuses the case 11 is put in gcc's place.
 static bool gen_check_dropped(GenCfg cfg)
 {
+    const char* const real_gcc = cfg.gcc;
     char gcc[PATH_MAX], known[PATH_MAX];
     snprintf(gcc, sizeof(gcc), "%s/refusing-gcc", cfg.dir);
     snprintf(known, sizeof(known), "%s/none.tsv", cfg.dir);
@@ -3506,11 +3567,42 @@ static bool gen_check_dropped(GenCfg cfg)
     cfg.gcc = gcc;
     ok = ok && !gen_run(&cfg, NULL);
     printf("  expr, a compared case that gcc starts to refuse: %s\n", ok ? "PASS" : "FAIL");
+    if (ok)
+    {
+        char pp_gcc[PATH_MAX];
+        snprintf(pp_gcc, sizeof(pp_gcc), "%s/refusing-pp-gcc", cfg.dir);
+        FILE* const pp_script = fopen(pp_gcc, "w");
+        ok = pp_script != NULL;
+        if (pp_script != NULL)
+        {
+            fprintf(pp_script,
+                    "#!/bin/sh\nfor a; do case $a in *ref.c) line=$(grep -n 'PP_CAT(v_, PP_RAW)' \"$a\" | head -n 1 | cut -d: -f1); "
+                    "if [ -n \"$line\" ]; then echo \"$a:$line:1: error: planted\" >&2; exit 1; fi;; esac; done\n"
+                    "exec '%s' \"$@\"\n",
+                    real_gcc);
+            ok = fclose(pp_script) == 0 && chmod(pp_gcc, 0755) == 0 && ok;
+        }
+        GenCase pp_cases[9];
+        memset(pp_cases, 0, sizeof(pp_cases));
+        GenCfg pp_cfg = cfg;
+        pp_cfg.gcc = pp_gcc;
+        pp_cfg.mode = GEN_PP_V1;
+        pp_cfg.first = 1;
+        pp_cfg.last = 9;
+        pp_cfg.known = NULL;
+        ok = ok && !gen_run(&pp_cfg, pp_cases);
+        for (uint32_t i = 0; ok && i < 9; i += 1)
+        {
+            ok = pp_cases[i].verdict.result == (i == 3 ? GEN_INVALID : GEN_RIGHT);
+        }
+        printf("  pp-v1, a multi-line case that gcc refuses drops only that case: %s\n", ok ? "PASS" : "FAIL");
+    }
     return ok;
 }
 
-// G1 at 886c9a140 and abi-v1 at 3725e507f, including positions in units of 200. No compiler or known verdict
-// participates in these digests: a compiler fix may change the verdict while the input stays frozen.
+// G1 at 886c9a140, abi-v1 at 3725e507f and scope-v1 at dc328c55f, including positions in units of 200.
+// No compiler or known verdict participates in these digests: a compiler fix may change the verdict while
+// the input stays frozen.
 static bool gen_check_frozen(Gen* g)
 {
     static const struct
@@ -3522,6 +3614,7 @@ static bool gen_check_frozen(Gen* g)
         [GEN_EXPR] = { 6000, UINT64_C(0x3c19ebc8575eba9c) },
         [GEN_WIDE] = { 4000, UINT64_C(0x1dfd6a5a961f170c) },
         [GEN_ABI_V1] = { 56, UINT64_C(0xe0d3d29461f4bee6) },
+        [GEN_SCOPE_V1] = { 320, UINT64_C(0x93283a954cf60567) },
     };
     bool ok = true;
     for (uint32_t m = 0; m < BUSTER_GEN_COUNT(frozen); m += 1)
@@ -3582,6 +3675,40 @@ static bool gen_check_scope(const Gen* g, uint32_t number)
            strstr(g->text, types[i / 20 % 4]) != NULL && strstr(g->text, read) != NULL && strstr(g->text, use) != NULL;
 }
 
+// Check which preprocessing rule, wrapper, type, form and place were drawn, independently of the
+// predictor and tape round trip.
+static bool gen_check_pp(const Gen* g, uint32_t number)
+{
+    static const char* const rules[] = {
+        "PP_H(PP_H(",
+        "PP_DEFER(PP_COMB)",
+        "#define pp_b",
+        "PP_XCAT(",
+        "PP_CAT3(PP_N, 2, K)",
+        "PP_XCAT(PP_SIGN, =)",
+        "PP_XSTR(PP_TOK)",
+        "/**/",
+        "'\"' '\\\\' +",
+    };
+    static const char* const types[] = { "typedef int T;", "typedef signed char T;", "typedef unsigned short T;", "typedef long T;" };
+    const uint32_t i = number == 0 ? GEN_PP_CASES - 1 : (number - 1) % GEN_PP_CASES;
+    const uint32_t rule = i % 9;
+    const uint32_t wrap = i / 9 % 4;
+    const uint32_t type = i / 36 % 4;
+    const uint32_t form = i / 144 % 2;
+    const bool has_splice = strstr(g->text, "\\\n") != NULL;
+    const bool has_redef = strstr(g->text, "pp_warm") != NULL;
+    const bool has_cond = strstr(g->text, "#elif PP_ON") != NULL;
+    const bool wrap_ok = wrap == 0 ? (!has_splice && !has_redef && !has_cond) :
+                         wrap == 1 ? (has_splice && !has_redef && !has_cond) :
+                         wrap == 2 ? (!has_splice && has_redef && !has_cond) :
+                                     (!has_splice && !has_redef && has_cond);
+    const bool form_ok = form == 0 ? (strstr(g->text, "*pb") == NULL && strstr(g->text, "*pe") == NULL && strstr(g->text, "*p_PP_RAW") == NULL && strstr(g->text, "*pl") == NULL) :
+                                     (strstr(g->text, "*pb") != NULL || strstr(g->text, "*pe") != NULL || strstr(g->text, "*p_PP_RAW") != NULL || strstr(g->text, "*pl") != NULL);
+    const char* const use = i < GEN_PP_CASES / 2 ? "id3(trace)" : "return trace;";
+    return g->expect_count == 1 && strstr(g->text, rules[rule]) != NULL && wrap_ok && strstr(g->text, types[type]) != NULL && form_ok && strstr(g->text, use) != NULL;
+}
+
 // A token must give its tape back, and a tape its program, whatever its choices were.
 static bool gen_check_tokens(void)
 {
@@ -3601,6 +3728,7 @@ static bool gen_check_tokens(void)
             const bool fits = gen_program(a, want, &tape, 0);
             ok = want != GEN_ABI_V1 || (fits && gen_check_abi(a, i));
             ok = ok && (want != GEN_SCOPE_V1 || (fits && gen_check_scope(a, i)));
+            ok = ok && (want != GEN_PP_V1 || (fits && gen_check_pp(a, i)));
             if (ok && fits)
             {
                 gen_token(want, &tape, token);
@@ -3620,7 +3748,8 @@ static bool gen_check_tokens(void)
         ok = !gen_parse_token("bogus:0", &mode, &rejected) && !gen_parse_token("widex:0", &mode, &rejected) && !gen_parse_token("init:!", &mode, &rejected) &&
              !gen_parse_token("wide:!", &mode, &rejected) && !gen_parse_token(overlong, &mode, &rejected) && !gen_parse_token("wide:~", &mode, &rejected) &&
              !gen_parse_token("wide:~1", &mode, &rejected) && !gen_parse_token("wide:~00", &mode, &rejected) && !gen_parse_token("wide:~48", &mode, &rejected) &&
-             !gen_parse_token("scope-v1:!", &mode, &rejected) && !gen_parse_token("scope-v1x:0", &mode, &rejected);
+             !gen_parse_token("scope-v1:!", &mode, &rejected) && !gen_parse_token("scope-v1x:0", &mode, &rejected) &&
+             !gen_parse_token("pp-v1:!", &mode, &rejected) && !gen_parse_token("pp-v1x:0", &mode, &rejected);
     }
     printf("  tokens replay their programs: %s\n", ok ? "PASS" : "FAIL");
     gen_delete(a);
@@ -3864,7 +3993,7 @@ int main(int argc, char** argv)
         ok = ok && length > 0 && modes_ok && level_ok && seed_ok && events_ok && shrink_ok && (!run || (cfg.has_mode && cfg.has_cases));
         if (!ok)
         {
-            fprintf(stderr, "usage: wf_gen run --mode init|expr|wide|abi-v1|scope-v1 --cases A..B | replay TOKEN | self-test\n"
+            fprintf(stderr, "usage: wf_gen run --mode init|expr|wide|abi-v1|scope-v1|pp-v1 --cases A..B | replay TOKEN | self-test\n"
                             "       [--wf-cc BIN] [--wf-arg ARG]... [--modes FILE --profile NAME --level O0..O3]\n"
                             "       [--seed N] [--events FILE] [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n");
         }
