@@ -2148,6 +2148,39 @@ static bool calls_run_pair(const CallsUnit* u, uint32_t caller, uint32_t callee)
     return ok;
 }
 
+// Adds what the type at NODE holds, at any depth: bit 0 for a `__float128`, bit 1 for an unnamed bit-field. The recursion is that of the type.
+static uint32_t calls_holds(const Calls* c, uint32_t node)
+{
+    const CallsNode* const n = &c->nodes[node];
+    uint32_t holds = n->kind == CALLS_PAD_BITS ? 2 : 0;
+    if (n->child != 0)
+    {
+        for (uint32_t m = n->child; m != 0; m = n->kind == CALLS_ARRAY ? 0 : c->nodes[m].next)
+        {
+            holds |= calls_holds(c, m);
+        }
+    }
+    else if (n->kind == CALLS_LEAF || n->kind == CALLS_ARRAY)
+    {
+        holds |= strcmp(calls_leaves[n->leaf].name, "__float128") == 0 ? 1 : 0;
+    }
+    return holds;
+}
+
+// Whether an argument or the result has a union with a `__float128` and an unnamed bit-field, on which clang and gcc can agree by two rules that the
+// other one doesn't have (#7246): `union { _Complex double a; __float128 b; int : 1; }` is in rdi and xmm0 for both, and System V has it in xmm0 and xmm1.
+// For gcc the bit-field is an int (known.tsv's `unnamed-bits`). clang passes the low half of each union of a `__float128` and another member
+// that reaches into the second eightbyte in an integer register, with or without the bit-field, and gcc doesn't.
+static bool calls_references_coincide(const Calls* c)
+{
+    bool result = false;
+    for (uint32_t i = 0; i < c->node_count; i += 1)
+    {
+        result = result || (c->nodes[i].kind == CALLS_UNION && calls_holds(c, i) == 3);
+    }
+    return result;
+}
+
 // Emits one independent search observation per refusal, crash, fallback, reference failure or wrong pairing.
 static bool calls_emit_case(const CallsCfg* cfg, const CallsTape* tape, const CallsVerdict* v, const CallsObs* obs)
 {
@@ -2205,7 +2238,8 @@ static bool calls_emit_case(const CallsCfg* cfg, const CallsTape* tape, const Ca
             }
             const bool refs_ok = (v->ran & BUSTER_CALLS_REFERENCES) == BUSTER_CALLS_REFERENCES
                 && (v->wrong & BUSTER_CALLS_REFERENCES) == 0
-                && ((v->refused[0] | v->refused[1]) & 3) == 0;
+                && ((v->refused[0] | v->refused[1]) & 3) == 0
+                && !calls_references_coincide(c);
             for (uint32_t pair = 0; pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1)
             {
                 if (((v->wrong >> pair) & 1) != 0)
@@ -4643,6 +4677,37 @@ static bool calls_check_tokens(void)
     return ok;
 }
 
+// The signature whose two references agree by accident, and the same without the bit-field, without the `__float128`, and as a structure.
+static bool calls_check_coincidence(void)
+{
+    static const struct
+    {
+        const char* types;
+        bool coincide;
+    } rows[] = {
+        { "v4:0100157300k000m0705", true },
+        { "v4:0100157300k000m0005", false },
+        { "v4:0100157300k000k0705", false },
+        { "v4:0100107300k000m0705", false },
+    };
+    Calls* const c = calls_new();
+    bool ok = c != NULL;
+    for (uint32_t i = 0; c != NULL && i < BUSTER_CALLS_COUNT(rows); i += 1)
+    {
+        CallsConfig config = CALLS_BASE;
+        CallsTape tape;
+        const bool drawn = calls_parse_token(rows[i].types, &config, &tape) && calls_draw(c, config, &tape, 0);
+        if (!drawn || calls_references_coincide(c) != rows[i].coincide)
+        {
+            fprintf(stderr, "wf_calls: %s: the references %s coincide: %s\n", rows[i].types, rows[i].coincide ? "don't" : "do", drawn ? c->types.text : "no case");
+            ok = false;
+        }
+    }
+    printf("  references that agree by accident: %s\n", ok ? "PASS" : "FAIL");
+    calls_delete(c);
+    return ok;
+}
+
 // Each fault's check is a process of its own, with a directory and one job, as most have only a unit or two.
 // Executes the backtick-quoted command from GROUP_REASON against SELF and verifies it reproduces WANT.
 static bool calls_replay_group_cmd(const CallsCfg* cfg, const char* group_reason, const char* modes_file, const char* out_log, const char* err_log, const char* want)
@@ -5171,6 +5236,7 @@ static bool calls_self_test(const CallsCfg* cfg)
 {
     bool ok = calls_check_tokens();
     ok = calls_check_rows() && ok;
+    ok = calls_check_coincidence() && ok;
     (void)fflush(NULL);
     for (uint32_t i = 0u; i < BUSTER_CALLS_COUNT(calls_faults); i += 1u)
     {
