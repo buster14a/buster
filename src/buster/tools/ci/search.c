@@ -3286,10 +3286,17 @@ static void search_parse_fuzz_crash(const char* log_text, char cause[64], char m
         }
         else
         {
-            const char* const frame = strstr(log_text, "src/");
+            // The lines in front of the error name functions that the corpus reached for the first time (`NEW_FUNC[1/1]: 0x... in f src/...`), not the fault's (#7254).
+            const char* const error = strstr(log_text, "ERROR: libFuzzer: ");
+            const char* const frame = strstr(error != NULL ? error : log_text, "src/buster/");
+            const bool timeout = error != NULL && strncmp(error + 18, "timeout", 7) == 0;
             if (frame != NULL)
             {
-                snprintf(message, 512, "%.*s", (int)strcspn(frame, "\r\n"), frame);
+                snprintf(message, 512, "%s%.*s", timeout ? "timeout in " : "", (int)strcspn(frame, "\r\n"), frame);
+            }
+            else if (timeout)
+            {
+                snprintf(message, 512, "%s", "libFuzzer timeout");
             }
         }
     }
@@ -5433,6 +5440,15 @@ static int search_self_test(void)
     char tfm[512];
     search_normalize_message("O0=foo:bar | O2=/dev/shm/wf_tokfuzz_123/w0.c:9: error: expected ';'", tfm, sizeof(tfm));
     ok = ok && strncmp(tfm, "O0=foo:bar | O2=<PATH>: error: expected ';'", 43) == 0;
+
+    // A timeout is named by the error's own stack, and not by the functions that were new before it (#7254).
+    char fuzz_cause[64];
+    char fuzz_message[512];
+    search_parse_fuzz_crash("\tNEW_FUNC[1/1]: 0x55 in wf_new /w/src/buster/compiler/pp.c:15555\n#9\tNEW    cov: 5\n"
+                            "==1== ERROR: libFuzzer: timeout after 21 seconds\n    #0 0x55 in Alarm /llvm/lib/fuzzer/FuzzerLoop.cpp:304:5\n"
+                            "    #4 0x55 in wf_slow /w/src/buster/compiler/lower_entity.c:1201:9\nSUMMARY: libFuzzer: timeout\n",
+                            fuzz_cause, fuzz_message);
+    ok = ok && strcmp(fuzz_cause, "fuzz-crash") == 0 && strcmp(fuzz_message, "timeout in src/buster/compiler/lower_entity.c:1201:9") == 0;
 
     // 3. Seed derivation is always non-zero 24-bit and distinct across slots.
     const uint32_t s0 = search_derive_seed("abc123", 42, 1, 0, 0);
