@@ -4461,7 +4461,7 @@ static int search_cmd_run(int argc, char** argv)
             SearchBuf run_tsv = { 0 };
             char rbuf[2560];
             snprintf(rbuf, sizeof(rbuf),
-                     "revision\t%s\nversion\t%s\nversion_hash\t%s\nmodes_hash\t%s\nhost\t%s\nslot\t%u\nattempt\t%u\nseed\t%u\nbudget_sec\t%u\n"
+                     "revision\t%s\nversion\t%s\nversion_hash\t%s\nmodes_hash\t%s\nhost\t%s\nslot\t%u\nattempt\t%u\nseed\t%u\nbudget_sec\t%u\njobs\t%u\n"
                      "discover_sec\t%.2f\nshrink_sec\t%.2f\nwall_sec\t%.2f\ncpu_hours\t%.4f\nchild_cpu_sec\t%.3f\nchild_cpu_hours\t%.6f\n"
                      "effective_tools\t%s\nmissing_tools\t%s\neffective_profiles\t%s\nall_host_profiles\t%u\n"
                      "max_batches\t%u\nbatch_cases\t%u\nscoring_eligible\t%u\n"
@@ -4472,7 +4472,7 @@ static int search_cmd_run(int argc, char** argv)
                      "new_refused\t%" PRIu64 "\nnew_fallback\t%" PRIu64 "\nnew_reportable_hits\t%" PRIu64 "\n"
                      "bucket_overflow\t%" PRIu64 "\n"
                      "unique_candidates\t%u\nshrunk_candidates\t%" PRIu64 "\n",
-                     cfg.revision, search_version_name(cfg.version), vhash, mhash, host, cfg.slot, cfg.attempt, cfg.seed, cfg.budget,
+                     cfg.revision, search_version_name(cfg.version), vhash, mhash, host, cfg.slot, cfg.attempt, cfg.seed, cfg.budget, cfg.jobs,
                      discover_elapsed, shrink_elapsed, wall_elapsed, (wall_elapsed * (double)cfg.jobs) / 3600.0,
                      child_cpu_clean, child_cpu_clean / 3600.0,
                      effective_tools, missing_tools, effective_profiles, all_host_profiles ? 1 : 0,
@@ -4564,10 +4564,23 @@ struct SearchSlotMeta
     bool has_slot;
     bool has_seed;
     bool has_budget;
+    bool has_jobs;
+    bool has_batches;
+    bool has_complete_batches;
+    bool has_incomplete_batches;
+    bool has_setup_errors;
+    bool has_cases_total;
+    bool has_cases_compared;
+    bool has_child_cpu_hours;
+    bool has_max_batches;
+    bool has_batch_cases;
+    bool has_unique_candidates;
+    bool has_shrunk_candidates;
     uint32_t slot;
     uint32_t attempt;
     uint32_t seed;
     uint32_t budget_sec;
+    uint32_t jobs;
     uint64_t batches;
     uint64_t complete_batches;
     uint64_t incomplete_batches;
@@ -4575,6 +4588,8 @@ struct SearchSlotMeta
     uint64_t bucket_overflow;
     uint64_t cases_total;
     uint64_t cases_compared;
+    uint64_t unique_candidates;
+    uint64_t shrunk_candidates;
     double wall_sec;
     double cpu_hours;
     double child_cpu_sec;
@@ -4790,6 +4805,8 @@ static bool search_slot_matches_plan_row(const SearchSlotMeta* m, const SearchPl
            rev_ok && vh_ok && mh_ok;
 }
 
+static bool search_parse_nonneg_double(const char* text, double* out);
+
 static void search_read_slot_meta(const char* dir, SearchSlotMeta* meta)
 {
     memset(meta, 0, sizeof(*meta));
@@ -4847,22 +4864,31 @@ static void search_read_slot_meta(const char* dir, SearchSlotMeta* meta)
                     meta->budget_sec = (uint32_t)num;
                     meta->has_budget = true;
                 }
+                else if (strcmp(p, "jobs") == 0 && search_parse_u64(val, &num) && num >= 1 && num <= 16)
+                {
+                    meta->jobs = (uint32_t)num;
+                    meta->has_jobs = true;
+                }
                 else if (strcmp(p, "batches") == 0 && search_parse_u64(val, &num))
                 {
                     meta->batches = num;
+                    meta->has_batches = true;
                 }
                 else if (strcmp(p, "complete_batches") == 0 && search_parse_u64(val, &num))
                 {
                     meta->complete_batches = num;
+                    meta->has_complete_batches = true;
                     saw_complete = true;
                 }
                 else if (strcmp(p, "incomplete_batches") == 0 && search_parse_u64(val, &num))
                 {
                     meta->incomplete_batches = num;
+                    meta->has_incomplete_batches = true;
                 }
                 else if (strcmp(p, "setup_errors") == 0 && search_parse_u64(val, &num))
                 {
                     meta->setup_errors = num;
+                    meta->has_setup_errors = true;
                 }
                 else if (strcmp(p, "bucket_overflow") == 0 && search_parse_u64(val, &num))
                 {
@@ -4871,10 +4897,22 @@ static void search_read_slot_meta(const char* dir, SearchSlotMeta* meta)
                 else if (strcmp(p, "cases_total") == 0 && search_parse_u64(val, &num))
                 {
                     meta->cases_total = num;
+                    meta->has_cases_total = true;
                 }
                 else if (strcmp(p, "cases_compared") == 0 && search_parse_u64(val, &num))
                 {
                     meta->cases_compared = num;
+                    meta->has_cases_compared = true;
+                }
+                else if (strcmp(p, "unique_candidates") == 0 && search_parse_u64(val, &num))
+                {
+                    meta->unique_candidates = num;
+                    meta->has_unique_candidates = true;
+                }
+                else if (strcmp(p, "shrunk_candidates") == 0 && search_parse_u64(val, &num))
+                {
+                    meta->shrunk_candidates = num;
+                    meta->has_shrunk_candidates = true;
                 }
                 else if (strcmp(p, "wall_sec") == 0)
                 {
@@ -4890,7 +4928,12 @@ static void search_read_slot_meta(const char* dir, SearchSlotMeta* meta)
                 }
                 else if (strcmp(p, "child_cpu_hours") == 0)
                 {
-                    meta->child_cpu_hours = strtod(val, NULL);
+                    double cch = 0.0;
+                    if (search_parse_nonneg_double(val, &cch))
+                    {
+                        meta->child_cpu_hours = cch;
+                        meta->has_child_cpu_hours = true;
+                    }
                 }
                 else if (strcmp(p, "version") == 0)
                 {
@@ -4916,10 +4959,12 @@ static void search_read_slot_meta(const char* dir, SearchSlotMeta* meta)
                 else if (strcmp(p, "max_batches") == 0 && search_parse_u64(val, &num) && num <= UINT32_MAX)
                 {
                     meta->max_batches = (uint32_t)num;
+                    meta->has_max_batches = true;
                 }
                 else if (strcmp(p, "batch_cases") == 0 && search_parse_u64(val, &num) && num <= UINT32_MAX)
                 {
                     meta->batch_cases = (uint32_t)num;
+                    meta->has_batch_cases = true;
                 }
                 else if (strcmp(p, "scoring_eligible") == 0 && search_parse_u64(val, &num) && num <= 1)
                 {
@@ -6407,6 +6452,8 @@ static bool search_arm_meta_matches(
     SearchVersion version,
     const char* vhash,
     const char* mhash,
+    uint32_t expected_slot,
+    uint32_t expected_jobs,
     uint32_t seed,
     uint32_t budget)
 {
@@ -6417,11 +6464,21 @@ static bool search_arm_meta_matches(
         meta->max_batches == 0 &&
         meta->batch_cases == 0;
     return meta->has_run_tsv &&
-           meta->batches > 0 &&
-           meta->incomplete_batches == 0 &&
-           meta->setup_errors == 0 &&
+           meta->has_slot && meta->slot == expected_slot &&
+           meta->has_jobs && meta->jobs == expected_jobs &&
            meta->has_budget && meta->budget_sec == budget &&
            meta->has_seed && meta->seed == seed &&
+           meta->has_batches && meta->batches > 0 &&
+           meta->has_complete_batches && meta->complete_batches == meta->batches &&
+           meta->has_incomplete_batches && meta->incomplete_batches == 0 &&
+           meta->has_setup_errors && meta->setup_errors == 0 &&
+           meta->has_child_cpu_hours &&
+           meta->has_cases_total &&
+           meta->has_cases_compared && meta->cases_compared <= meta->cases_total &&
+           meta->has_unique_candidates &&
+           meta->has_shrunk_candidates &&
+           meta->has_max_batches &&
+           meta->has_batch_cases &&
            meta->has_scoring_eligible &&
            meta->scoring_eligible == expected_scoring &&
            meta->has_all_host_profiles &&
@@ -6711,6 +6768,11 @@ static int search_cmd_compare_run(int argc, char** argv)
     }
     ok = ok && cfg.cohort_id != NULL && cfg.snapshot_id != NULL && cfg.out_dir != NULL &&
          cfg.order != NULL && cfg.old_seed != 0 && cfg.new_seed != 0 && cfg.budget >= 2;
+    if (ok && cfg.has_slot && cfg.slot != cfg.job)
+    {
+        fprintf(stderr, "search compare-run: --slot (%u) must match --job (%u)\n", cfg.slot, cfg.job);
+        ok = false;
+    }
     if (ok && cfg.old_seed == cfg.new_seed)
     {
         fprintf(stderr, "search compare-run: old-seed and new-seed must differ (%u)\n", cfg.old_seed);
@@ -6820,9 +6882,9 @@ static int search_cmd_compare_run(int argc, char** argv)
             search_read_slot_meta(old_dir, &old_meta);
             search_read_slot_meta(new_dir, &new_meta);
             const bool old_complete = old_exec_ok &&
-                                      search_arm_meta_matches(&old_meta, cfg.revision, cfg.old_version, old_vhash, mhash, cfg.old_seed, cfg.budget);
+                                      search_arm_meta_matches(&old_meta, cfg.revision, cfg.old_version, old_vhash, mhash, cfg.job, cfg.jobs, cfg.old_seed, cfg.budget);
             const bool new_complete = new_exec_ok &&
-                                      search_arm_meta_matches(&new_meta, cfg.revision, cfg.new_version, new_vhash, mhash, cfg.new_seed, cfg.budget);
+                                      search_arm_meta_matches(&new_meta, cfg.revision, cfg.new_version, new_vhash, mhash, cfg.job, cfg.jobs, cfg.new_seed, cfg.budget);
             const bool workload_match = old_complete && new_complete &&
                                         strcmp(old_meta.effective_tools, new_meta.effective_tools) == 0 &&
                                         strcmp(old_meta.effective_profiles, new_meta.effective_profiles) == 0 &&
@@ -6836,7 +6898,7 @@ static int search_cmd_compare_run(int argc, char** argv)
             SearchBuf paired = { 0 };
             char buf[3072];
             snprintf(buf, sizeof(buf),
-                     "cohort_id\t%s\nsnapshot_id\t%s\njob\t%u\nrevision\t%s\ntimestamp_utc\t%" PRIu64 "\norder\t%s\n"
+                     "cohort_id\t%s\nsnapshot_id\t%s\njob\t%u\nslot\t%u\njobs\t%u\nrevision\t%s\ntimestamp_utc\t%" PRIu64 "\norder\t%s\n"
                      "budget_sec_each\t%u\nold_version\t%s\nold_version_hash\t%s\nold_seed\t%u\n"
                      "new_version\t%s\nnew_version_hash\t%s\nnew_seed\t%u\nmodes_hash\t%s\n"
                      "effective_tools\t%s\neffective_profiles\t%s\nall_host_profiles\t%u\n"
@@ -6848,7 +6910,7 @@ static int search_cmd_compare_run(int argc, char** argv)
                      "old_wall_sec\t%.2f\nnew_wall_sec\t%.2f\nold_cpu_hours\t%.4f\nnew_cpu_hours\t%.4f\n"
                      "old_child_cpu_hours\t%.6f\nnew_child_cpu_hours\t%.6f\n"
                      "old_cases_total\t%" PRIu64 "\nnew_cases_total\t%" PRIu64 "\n",
-                     cfg.cohort_id, cfg.snapshot_id, cfg.job, cfg.revision, cfg.timestamp_utc, cfg.order,
+                     cfg.cohort_id, cfg.snapshot_id, cfg.job, cfg.job, cfg.jobs, cfg.revision, cfg.timestamp_utc, cfg.order,
                      cfg.budget, search_version_name(cfg.old_version), old_vhash, cfg.old_seed,
                      search_version_name(cfg.new_version), new_vhash, cfg.new_seed, mhash,
                      eff_tools, eff_profs, (workload_match && old_meta.all_host_profiles) ? 1 : 0,
@@ -6896,6 +6958,7 @@ struct SearchComparePlanMeta
     uint32_t jobs_per_snapshot;
     uint32_t per_version_budget_sec;
     uint32_t snapshot_wall_sec_each;
+    uint32_t cpus;
     SearchComparePlanJob jobs[BUSTER_SEARCH_MAX_IN_DIRS];
     uint32_t job_count;
 };
@@ -7021,6 +7084,12 @@ static bool search_read_compare_plan(const char* path, SearchComparePlanMeta* pl
                     plan->snapshot_wall_sec_each = (uint32_t)num;
                     seen |= 1u << 10;
                 }
+                else if (strcmp(p, "cpus") == 0)
+                {
+                    ok = search_parse_u64(val, &num) && num >= 1 && num <= 16 && (seen & (1u << 11)) == 0;
+                    plan->cpus = (uint32_t)num;
+                    seen |= 1u << 11;
+                }
             }
         }
         if (nl == NULL)
@@ -7029,7 +7098,7 @@ static bool search_read_compare_plan(const char* path, SearchComparePlanMeta* pl
         }
         p = nl + 1;
     }
-    ok = ok && seen == ((1u << 11) - 1u) &&
+    ok = ok && seen == ((1u << 12) - 1u) &&
          strcmp(plan->old_version_hash, plan->new_version_hash) != 0 &&
          plan->job_count == plan->jobs_per_snapshot &&
          plan->snapshot_wall_sec_each == plan->jobs_per_snapshot * plan->per_version_budget_sec &&
@@ -7050,6 +7119,10 @@ struct SearchPairedMeta
     char snapshot_id[64];
     bool has_job;
     uint32_t job;
+    bool has_slot;
+    uint32_t slot;
+    bool has_jobs;
+    uint32_t jobs;
     char revision[64];
     char order[16];
     uint32_t budget_sec_each;
@@ -7110,6 +7183,16 @@ static bool search_read_paired_meta(const char* dir, SearchPairedMeta* pm)
                     {
                         pm->job = (uint32_t)num;
                         pm->has_job = true;
+                    }
+                    else if (strcmp(p, "slot") == 0 && search_parse_u64(val, &num) && num < 1000)
+                    {
+                        pm->slot = (uint32_t)num;
+                        pm->has_slot = true;
+                    }
+                    else if (strcmp(p, "jobs") == 0 && search_parse_u64(val, &num) && num >= 1 && num <= 16)
+                    {
+                        pm->jobs = (uint32_t)num;
+                        pm->has_jobs = true;
                     }
                     else if (strcmp(p, "revision") == 0)
                     {
@@ -7359,6 +7442,8 @@ static int search_cmd_compare_aggregate(int argc, char** argv)
                     strcmp(pm.revision, plan.revision) == 0 &&
                     strcmp(pm.order, pj->order) == 0 &&
                     pm.budget_sec_each == pj->budget &&
+                    pm.has_slot && pm.slot == pj->job &&
+                    pm.has_jobs && pm.jobs == plan.cpus &&
                     strcmp(pm.old_version, search_version_name(plan.old_version)) == 0 &&
                     strcmp(pm.new_version, search_version_name(plan.new_version)) == 0 &&
                     strcmp(pm.old_version_hash, plan.old_version_hash) == 0 &&
@@ -7374,10 +7459,10 @@ static int search_cmd_compare_aggregate(int argc, char** argv)
                 }
                 const bool old_arm_ok = pm.old_complete &&
                                         search_arm_meta_matches(&om, plan.revision, plan.old_version, plan.old_version_hash,
-                                                                plan.modes_hash, pj->old_seed, pj->budget);
+                                                                plan.modes_hash, pj->job, plan.cpus, pj->old_seed, pj->budget);
                 const bool new_arm_ok = pm.new_complete &&
                                         search_arm_meta_matches(&nm, plan.revision, plan.new_version, plan.new_version_hash,
-                                                                plan.modes_hash, pj->new_seed, pj->budget);
+                                                                plan.modes_hash, pj->job, plan.cpus, pj->new_seed, pj->budget);
                 const bool arms_parity = old_arm_ok && new_arm_ok &&
                                          strcmp(om.effective_tools, nm.effective_tools) == 0 &&
                                          strcmp(om.effective_profiles, nm.effective_profiles) == 0 &&
@@ -7480,21 +7565,22 @@ static int search_cmd_compare_aggregate(int argc, char** argv)
             SearchBuf row = { 0 };
             char buf[2048];
             snprintf(buf, sizeof(buf),
-                     "%s\t%" PRIu64 "\t%s\t%s\t%s\t%s\t%" PRIu64 "\t%" PRIu64 "\t%.6f\t%.6f\t%s\t%u\t%u\t%s\t%s\t%u\t%s\n",
-                     snapshot_id, timestamp_utc, plan.revision, plan.old_version_hash, plan.new_version_hash, plan.modes_hash,
+                     "%s\t%s\t%u\t%" PRIu64 "\t%s\t%s\t%s\t%s\t%" PRIu64 "\t%" PRIu64 "\t%.6f\t%.6f\t%s\t%u\t%u\t%s\t%s\t%u\t%s\n",
+                     snapshot_id, plan.cohort_id, plan.snapshot_index, timestamp_utc, plan.revision,
+                     plan.old_version_hash, plan.new_version_hash, plan.modes_hash,
                      agg_budget, agg_budget, old_cpu_sum, new_cpu_sum, order_label,
                      plan.jobs_per_snapshot, valid_count, tools_out, profs_out, scoring_eligible ? 1 : 0, status);
             search_buf_puts(&row, buf);
             SearchBuf sum = { 0 };
             snprintf(buf, sizeof(buf),
-                     "cohort_id\t%s\nsnapshot_id\t%s\nrevision\t%s\ntimestamp_utc\t%" PRIu64 "\n"
+                     "cohort_id\t%s\nsnapshot_id\t%s\nsnapshot_index\t%u\ncpus\t%u\nrevision\t%s\ntimestamp_utc\t%" PRIu64 "\n"
                      "old_version_hash\t%s\nnew_version_hash\t%s\nmodes_hash\t%s\n"
                      "jobs_planned\t%u\njobs_complete\t%u\nscoring_jobs\t%u\nsmoke_jobs\t%u\n"
                      "missing_jobs\t%u\nduplicate_jobs\t%u\nmismatched_jobs\t%u\npartial_jobs\t%u\n"
                      "old_first_complete\t%u\nnew_first_complete\t%u\norder\t%s\n"
                      "budget_sec_each\t%" PRIu64 "\nold_cpu_h\t%.6f\nnew_cpu_h\t%.6f\n"
                      "effective_tools\t%s\neffective_profiles\t%s\nscoring_eligible\t%u\nstatus\t%s\n",
-                     plan.cohort_id, snapshot_id, plan.revision, timestamp_utc,
+                     plan.cohort_id, snapshot_id, plan.snapshot_index, plan.cpus, plan.revision, timestamp_utc,
                      plan.old_version_hash, plan.new_version_hash, plan.modes_hash,
                      plan.jobs_per_snapshot, valid_count, scoring_jobs, smoke_jobs,
                      missing_jobs, duplicate_jobs, mismatched_jobs, partial_jobs,
@@ -7722,6 +7808,7 @@ typedef struct SearchSnapRow SearchSnapRow;
 struct SearchSnapRow
 {
     char id[64];
+    uint64_t slot_index;
     uint64_t timestamp_utc;
     bool complete;
     bool eligible;
@@ -7766,6 +7853,19 @@ static const SearchSnapRow* search_find_snap_row(const SearchSnapSummary* s, con
     return found;
 }
 
+static const SearchSnapRow* search_find_snap_by_slot(const SearchSnapSummary* s, uint64_t slot_index)
+{
+    const SearchSnapRow* found = NULL;
+    for (uint32_t i = 0; found == NULL && i < s->row_count; i += 1)
+    {
+        if (s->rows[i].slot_index == slot_index)
+        {
+            found = &s->rows[i];
+        }
+    }
+    return found;
+}
+
 static bool search_parse_compare_snapshots(const char* path, const SearchCompareManifest* m, SearchSnapSummary* s)
 {
     memset(s, 0, sizeof(*s));
@@ -7785,12 +7885,13 @@ static bool search_parse_compare_snapshots(const char* path, const SearchCompare
         if (ok && p[0] != '#' && p[0] != '\0')
         {
             char* rest = p;
-            const char* cols[17];
+            const char* cols[19];
             uint32_t c = 0;
-            while (c < 17 && rest != NULL)
+            while (c < 19 && rest != NULL)
             {
                 cols[c++] = strsep(&rest, "\t");
             }
+            uint64_t slot_idx = 0;
             uint64_t ts = 0;
             uint64_t old_b = 0;
             uint64_t new_b = 0;
@@ -7799,33 +7900,38 @@ static bool search_parse_compare_snapshots(const char* path, const SearchCompare
             uint64_t j_plan = 0;
             uint64_t j_comp = 0;
             uint64_t sc_elig = 0;
-            ok = c == 17 && rest == NULL &&
+            ok = c == 19 && rest == NULL &&
                  search_is_simple_token(cols[0]) && strchr(cols[0], ',') == NULL && strlen(cols[0]) < 64 &&
-                 search_parse_u64(cols[1], &ts) && ts >= m->freeze_utc && ts <= m->snapshot_end_utc &&
-                 search_is_simple_token(cols[2]) &&
-                 search_is_sha256_hex(cols[3]) &&
-                 search_is_sha256_hex(cols[4]) &&
+                 strcmp(cols[1], m->cohort_id) == 0 &&
+                 search_parse_u64(cols[2], &slot_idx) &&
+                 search_parse_u64(cols[3], &ts) && ts >= m->entry_start_utc && ts < m->snapshot_end_utc &&
+                 (ts - m->entry_start_utc) / m->snapshot_interval_sec == slot_idx &&
+                 m->entry_start_utc + (slot_idx + 1) * m->snapshot_interval_sec <= m->snapshot_end_utc &&
+                 search_is_simple_token(cols[4]) &&
                  search_is_sha256_hex(cols[5]) &&
-                 search_parse_u64(cols[6], &old_b) &&
-                 search_parse_u64(cols[7], &new_b) &&
-                 search_parse_nonneg_double(cols[8], &old_c) &&
-                 search_parse_nonneg_double(cols[9], &new_c) &&
-                 (strcmp(cols[10], "balanced") == 0 || strcmp(cols[10], "old-first") == 0 || strcmp(cols[10], "new-first") == 0) &&
-                 search_parse_u64(cols[11], &j_plan) && j_plan >= 2 && (j_plan % 2) == 0 &&
-                 search_parse_u64(cols[12], &j_comp) && j_comp <= j_plan &&
-                 search_is_simple_token(cols[13]) &&
-                 search_is_simple_token(cols[14]) &&
-                 search_parse_u64(cols[15], &sc_elig) && sc_elig <= 1 &&
-                 (strcmp(cols[16], "complete") == 0 || strcmp(cols[16], "partial") == 0 ||
-                  strcmp(cols[16], "lost") == 0 || strcmp(cols[16], "smoke") == 0) &&
+                 search_is_sha256_hex(cols[6]) &&
+                 search_is_sha256_hex(cols[7]) &&
+                 search_parse_u64(cols[8], &old_b) &&
+                 search_parse_u64(cols[9], &new_b) &&
+                 search_parse_nonneg_double(cols[10], &old_c) &&
+                 search_parse_nonneg_double(cols[11], &new_c) &&
+                 (strcmp(cols[12], "balanced") == 0 || strcmp(cols[12], "old-first") == 0 || strcmp(cols[12], "new-first") == 0) &&
+                 search_parse_u64(cols[13], &j_plan) && j_plan >= 2 && (j_plan % 2) == 0 &&
+                 search_parse_u64(cols[14], &j_comp) && j_comp <= j_plan &&
+                 search_is_simple_token(cols[15]) &&
+                 search_is_simple_token(cols[16]) &&
+                 search_parse_u64(cols[17], &sc_elig) && sc_elig <= 1 &&
+                 (strcmp(cols[18], "complete") == 0 || strcmp(cols[18], "partial") == 0 ||
+                  strcmp(cols[18], "lost") == 0 || strcmp(cols[18], "smoke") == 0) &&
                  s->row_count < BUSTER_SEARCH_MAX_COMPARE_ROWS &&
-                 search_find_snap_row(s, cols[0]) == NULL;
+                 search_find_snap_row(s, cols[0]) == NULL &&
+                 search_find_snap_by_slot(s, slot_idx) == NULL;
             if (ok)
             {
                 s->total_rows += 1;
-                const bool drifted = strcmp(cols[3], m->old_version_hash) != 0 || strcmp(cols[4], m->new_version_hash) != 0;
-                const bool is_complete = strcmp(cols[16], "complete") == 0;
-                const bool is_smoke = strcmp(cols[16], "smoke") == 0;
+                const bool drifted = strcmp(cols[5], m->old_version_hash) != 0 || strcmp(cols[6], m->new_version_hash) != 0;
+                const bool is_complete = strcmp(cols[18], "complete") == 0;
+                const bool is_smoke = strcmp(cols[18], "smoke") == 0;
                 if (drifted)
                 {
                     s->version_drift_snapshots += 1;
@@ -7835,8 +7941,8 @@ static bool search_parse_compare_snapshots(const char* path, const SearchCompare
                 {
                     ok = old_b == new_b && old_b == m->budget_per_snapshot_sec &&
                          j_comp == j_plan && sc_elig == 1 &&
-                         strcmp(cols[10], "balanced") == 0 &&
-                         strcmp(cols[13], "gen,calls,tokfuzz,csmith,fuzz") == 0;
+                         strcmp(cols[12], "balanced") == 0 &&
+                         strcmp(cols[15], "gen,calls,tokfuzz,csmith,fuzz") == 0;
                     if (ok && !drifted)
                     {
                         s->complete_snapshots += 1;
@@ -7859,6 +7965,7 @@ static bool search_parse_compare_snapshots(const char* path, const SearchCompare
                 {
                     SearchSnapRow* const dst = &s->rows[s->row_count++];
                     snprintf(dst->id, sizeof(dst->id), "%s", cols[0]);
+                    dst->slot_index = slot_idx;
                     dst->timestamp_utc = ts;
                     dst->complete = is_complete;
                     dst->eligible = is_complete && !drifted;
@@ -7963,8 +8070,8 @@ static bool search_validate_defect_snap_ids(
     uint64_t* out_complete,
     uint64_t* out_noncomplete,
     uint64_t* out_total,
-    uint64_t* out_min_ts,
-    uint64_t* out_max_ts,
+    uint64_t* out_min_slot,
+    uint64_t* out_max_slot,
     const char* old_found_snap,
     bool* out_old_in_list,
     const char* new_found_snap,
@@ -7973,8 +8080,8 @@ static bool search_validate_defect_snap_ids(
     *out_complete = 0;
     *out_noncomplete = 0;
     *out_total = 0;
-    *out_min_ts = UINT64_MAX;
-    *out_max_ts = 0;
+    *out_min_slot = UINT64_MAX;
+    *out_max_slot = 0;
     *out_old_in_list = false;
     *out_new_in_list = false;
     const SearchSnapRow* seen[64];
@@ -8000,19 +8107,20 @@ static bool search_validate_defect_snap_ids(
             if (ok)
             {
                 seen[seen_n++] = sr;
-                const uint64_t max_snap_ts = pop == 2 ? m->entry_end_utc : m->snapshot_end_utc;
-                ok = sr->timestamp_utc >= m->entry_start_utc && sr->timestamp_utc <= max_snap_ts;
+                const uint64_t max_snap_end = pop == 2 ? m->entry_end_utc : m->snapshot_end_utc;
+                ok = sr->timestamp_utc >= m->entry_start_utc &&
+                     m->entry_start_utc + (sr->slot_index + 1) * m->snapshot_interval_sec <= max_snap_end;
             }
             if (ok)
             {
                 *out_total += 1;
-                if (sr->timestamp_utc < *out_min_ts)
+                if (sr->slot_index < *out_min_slot)
                 {
-                    *out_min_ts = sr->timestamp_utc;
+                    *out_min_slot = sr->slot_index;
                 }
-                if (sr->timestamp_utc > *out_max_ts)
+                if (sr->slot_index > *out_max_slot)
                 {
-                    *out_max_ts = sr->timestamp_utc;
+                    *out_max_slot = sr->slot_index;
                 }
                 if (sr->complete)
                 {
@@ -8207,14 +8315,11 @@ static bool search_parse_compare_defects(
                         if (ok && r->full_budget)
                         {
                             ok = noncomp_n == 0 && (r->pop != 1 || comp_n == 4);
-                            const uint64_t lo_ts = r->pop == 2 ? m->entry_start_utc : min_t;
-                            for (uint32_t s = 0; ok && s < snaps->row_count; s += 1)
+                            const uint64_t lo_slot = r->pop == 2 ? 0 : min_t;
+                            for (uint64_t s = lo_slot; ok && s <= max_t; s += 1)
                             {
-                                const SearchSnapRow* const sr = &snaps->rows[s];
-                                if (!sr->complete && sr->timestamp_utc >= lo_ts && sr->timestamp_utc <= max_t)
-                                {
-                                    ok = false;
-                                }
+                                const SearchSnapRow* const sr = search_find_snap_by_slot(snaps, s);
+                                ok = sr != NULL && sr->complete;
                             }
                         }
                     }
@@ -8330,6 +8435,23 @@ static uint64_t search_compare_primary_exposed(const SearchCompareTable* tbl)
     return best;
 }
 
+static uint64_t search_compare_total_exposed(const SearchCompareTable* tbl)
+{
+    uint64_t total = 0;
+    for (int dom = 0; dom < 2; dom += 1)
+    {
+        for (int st = 0; st < 2; st += 1)
+        {
+            for (int pop = 0; pop < 3; pop += 1)
+            {
+                const SearchFourWayCell* const c = &tbl->cells[dom][st][0][pop];
+                total += c->both + c->only_old + c->only_new + c->neither;
+            }
+        }
+    }
+    return total;
+}
+
 static const char* search_compare_checkpoint_status(uint64_t n, uint64_t min_exposed)
 {
     return n == 0 ? "empty" : n < min_exposed ? "extend_7d" : "ready_to_score";
@@ -8410,9 +8532,12 @@ static int search_cmd_compare_checkpoint(int argc, char** argv)
         static const char* const inc_names[2] = { "all", "confirmed" };
         static const char* const pop_names[3] = { "stopped", "introduced", "older" };
         const uint64_t primary_n = search_compare_primary_exposed(&tbl);
+        const uint64_t total_n = search_compare_total_exposed(&tbl);
         const char* const decision = !snaps.comparison_valid
                                          ? "invalid_version_drift"
-                                         : search_compare_checkpoint_status(primary_n, m.min_exposed);
+                                         : total_n == 0 ? "empty"
+                                         : primary_n < m.min_exposed ? "extend_7d"
+                                         : "ready_to_score";
         const bool order_balanced = snaps.old_first_count == snaps.new_first_count;
         SearchBuf tsv = { 0 };
         SearchBuf md = { 0 };
@@ -8423,13 +8548,13 @@ static int search_cmd_compare_checkpoint(int argc, char** argv)
                  "# min_exposed\t%" PRIu64 "\n# comparison_valid\t%u\n# complete_snapshots\t%" PRIu64 "\n"
                  "# lost_snapshots\t%" PRIu64 "\n# smoke_snapshots\t%" PRIu64 "\n# version_drift_snapshots\t%" PRIu64 "\n"
                  "# order_balanced\t%u\n# old_cpu_h\t%.6f\n# new_cpu_h\t%.6f\n# merged_aliases\t%" PRIu64 "\n"
-                 "# primary_exposed_judged\t%" PRIu64 "\n# checkpoint_decision\t%s\n"
+                 "# primary_exposed_judged\t%" PRIu64 "\n# total_exposed_judged\t%" PRIu64 "\n# checkpoint_decision\t%s\n"
                  "domain\tstratum\tinclusion\tpopulation\texposed_judged\tunexposed\tunjudged\tlate\tcheckpoint_status\n",
                  m.cohort_id, m.freeze_utc, m.entry_start_utc, m.entry_end_utc, m.detect_end_utc, m.snapshot_end_utc,
                  m.min_exposed, snaps.comparison_valid ? 1 : 0, snaps.complete_snapshots,
                  snaps.lost_snapshots, snaps.smoke_snapshots, snaps.version_drift_snapshots,
                  order_balanced ? 1 : 0, snaps.old_cpu_h, snaps.new_cpu_h, tbl.merged_aliases,
-                 primary_n, decision);
+                 primary_n, total_n, decision);
         search_buf_puts(&tsv, buf);
 
         snprintf(buf, sizeof(buf),
@@ -8559,12 +8684,13 @@ static int search_cmd_compare(int argc, char** argv)
     if (ok)
     {
         const uint64_t primary_n = search_compare_primary_exposed(&tbl);
-        if (snaps.comparison_valid && primary_n > 0 && primary_n < m.min_exposed && !final_after_extension)
+        const uint64_t total_n = search_compare_total_exposed(&tbl);
+        if (snaps.comparison_valid && total_n > 0 && primary_n < m.min_exposed && !final_after_extension)
         {
             fprintf(stderr,
-                    "search compare: blinded A8 checkpoint active (primary_exposed_judged=%" PRIu64 " < min_exposed=%" PRIu64
-                    "); run compare-checkpoint or pass --final-after-extension after the 7-day extension\n",
-                    primary_n, m.min_exposed);
+                    "search compare: blinded A8 checkpoint active (primary_exposed_judged=%" PRIu64 ", total_exposed_judged=%" PRIu64
+                    " < min_exposed=%" PRIu64 "); run compare-checkpoint or pass --final-after-extension after the 7-day extension\n",
+                    primary_n, total_n, m.min_exposed);
             ok = false;
         }
     }

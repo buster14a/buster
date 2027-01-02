@@ -616,38 +616,51 @@ G1 search defaults:
   Filtered or capped runs require `--allow-smoke`, remain visibly non-scoring (`scoring_eligible=0`,
   `status=smoke`), and write only a per-job `paired.tsv` (never a snapshot row).
 - **`compare-aggregate`**: reconciles all planned job directories (`0..jobs_per_snapshot-1`) against
-  a `compare-plan` TSV and both arms' `old/run.tsv` + `new/run.tsv` into one checked 6-hour snapshot
-  row (`old_budget_sec = new_budget_sec = jobs_complete * per_version_budget_sec`, e.g. `10800` for
-  12 × 900 s). Verifies `cohort_id`, `revision`, `snapshot_id`, job IDs, seeds, alternating order
-  balance, recomputed hashes, arm parity and recomputed `scoring_eligible`; missing, duplicated,
-  half-run, mismatched or smoke-only jobs never produce a `complete` snapshot.
+  a `compare-plan` TSV and both arms' `old/run.tsv` + `new/run.tsv` into one checked 19-column
+  6-hour snapshot row carrying `cohort_id`, `snapshot_index`, and summed budgets
+  (`old_budget_sec = new_budget_sec = jobs_complete * per_version_budget_sec`, e.g. `10800` for
+  12 × 900 s). Verifies `cohort_id`, `revision`, `snapshot_id`, job IDs, effective `slot == job`,
+  planned worker count (`jobs == cpus`), seeds, alternating order balance, complete non-truncated
+  arm counters, recomputed hashes, arm parity and recomputed `scoring_eligible`; missing, duplicated,
+  half-run, truncated, mismatched or smoke-only jobs never produce a `complete` snapshot.
 - **`compare-checkpoint`**: blinded A8 extension checkpoint (`--manifest`, `--snapshots`,
   `--defects`). Runs the full manifest, snapshot and defect validation and prints only exposure,
   unexposed, unjudged and late counts plus the `empty` / `extend_7d` / `ready_to_score` decision
-  (never summing separate populations and withholding `both`, `only_old`, `only_new`, `neither`,
-  rates, intervals, miss reasons and losses).
+  (never summing separate populations, distinguishing empty registrations from nonempty partial or
+  linker tables, and withholding `both`, `only_old`, `only_new`, `neither`, rates, intervals, miss
+  reasons and losses).
 - **`compare`**: final comparative four-way evaluator (`--manifest`, `--snapshots`, `--defects`,
-  optional `--final-after-extension`). Refuses to unblind a valid underpowered cohort
-  (`0 < primary_exposed_judged < min_exposed`) unless `--final-after-extension` is explicitly passed
-  after the 7-day extension window; rejects snapshots outside `freeze_utc..snapshot_end_utc`,
-  pre-entry defects, inconsistent exposure counts, hits attributed to `lost`/`partial`/`smoke`
-  snapshots, `full_budget=1` claims with lost or intervening non-complete snapshots, `older`
-  exposures after `entry_end_utc` and `introduced` full-budget claims with fewer than 4 complete
-  snapshots; classifies `older`/`stopped` reports after `entry_end_utc` and `introduced` reports
-  after `detect_end_utc` as `late`; enforces mid-cohort version-drift invalidation
-  (`comparison_valid=0`, `invalid_version_drift`), domain/stratum/inclusion/population separation,
-  merged-alias deduplication, required explanations for every `only_old` loss, 7-reason miss
-  accounting, Wilson 95% intervals and Newcombe 1998 method 10 paired 95% confidence intervals
+  optional `--final-after-extension`). Refuses to unblind any valid cohort with exposed defects when
+  `primary_exposed_judged < min_exposed` (including partial-only or linker-only inputs) unless
+  `--final-after-extension` is explicitly passed after the 7-day extension window; rejects foreign
+  cohorts, duplicate or out-of-bin 6-hour `snapshot_index` slots, snapshots outside
+  `entry_start_utc..snapshot_end_utc`, pre-entry defects, inconsistent exposure counts, hits
+  attributed to `lost`/`partial`/`smoke` snapshots, `full_budget=1` claims with lost or omitted
+  6-hour slots, `older` exposures after `entry_end_utc` and `introduced` full-budget claims with
+  fewer than 4 consecutive complete slots; classifies `older`/`stopped` reports after `entry_end_utc`
+  and `introduced` reports after `detect_end_utc` as `late`; enforces mid-cohort version-drift
+  invalidation (`comparison_valid=0`, `invalid_version_drift`), domain/stratum/inclusion/population
+  separation, merged-alias deduplication, required explanations for every `only_old` loss, 7-reason
+  miss accounting, Wilson 95% intervals and Newcombe 1998 method 10 paired 95% confidence intervals
   (`gain` iff `ci_lo > 0`, `loss` iff `ci_hi < 0`, `no_difference` otherwise).
 
 ```sh
 build/search version-hash --version v0
 build/search version-hash --version v1
 build/search compare-plan --cohort-id g2-2027-01-02 --revision HEAD --snapshot-index 0 --out-tsv build/cplan.tsv
-build/search compare-run --cohort-id g2-2027-01-02 --snapshot-id snap-00 --job 0 --revision HEAD \
-  --old-seed 571501 --new-seed 571502 --budget 900 --order old-first --out-dir build/snap-00/job-00
+old_hash=$(awk -F'\t' '$1=="old_version_hash"{print $2}' build/cplan.tsv)
+new_hash=$(awk -F'\t' '$1=="new_version_hash"{print $2}' build/cplan.tsv)
+cpus=$(awk -F'\t' '$1=="cpus"{print $2}' build/cplan.tsv)
+awk -F'\t' '$1=="job"{print $2, $3, $4, $5, $6}' build/cplan.tsv |
+while read -r job order budget old_seed new_seed; do
+    build/search compare-run --cohort-id g2-2027-01-02 --snapshot-id snap-00 --job "$job" \
+        --revision HEAD --timestamp-utc 1800000000 --jobs "$cpus" \
+        --expected-old-hash "$old_hash" --expected-new-hash "$new_hash" \
+        --old-seed "$old_seed" --new-seed "$new_seed" --budget "$budget" --order "$order" \
+        --out-dir "build/snap-00/job-$job"
+done
 build/search compare-aggregate --plan build/cplan.tsv --in-root build/snap-00 \
-  --snapshot-id snap-00 --timestamp-utc 1800021600 --out-row build/snap-00-row.tsv
+  --snapshot-id snap-00 --timestamp-utc 1800000000 --out-row build/snap-00-row.tsv
 build/search compare-checkpoint --manifest manifest.tsv --snapshots snapshots.tsv --defects defects.tsv \
   --out-tsv build/checkpoint.tsv --out-md build/checkpoint.md
 build/search compare --manifest manifest.tsv --snapshots snapshots.tsv --defects defects.tsv \

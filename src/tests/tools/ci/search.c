@@ -1950,22 +1950,29 @@ static int run_e2e_tests(int argc, char** argv)
             free(s2_oc);
             free(s2_nc);
 
-            // 6c. Full scoring-eligible 2-job snapshots (all 5 tools, all host profiles, uncapped) -> compare-aggregate
-            // -> blinded compare-checkpoint -> blocked compare -> --final-after-extension four-way report.
+            // 6c. Full scoring-eligible 2-job snapshots (all 5 tools, all host profiles, uncapped, cpus=1 matching --jobs 1)
+            // -> compare-aggregate -> blinded compare-checkpoint -> blocked compare -> --final-after-extension four-way report.
+            char cmp_plan_cpus4[PATH_MAX];
+            snprintf(cmp_plan_cpus4, sizeof(cmp_plan_cpus4), "%s/plan-cpus4.tsv", cmp_root);
             char* pl1[] = {
                 (char*)search_bin, "compare-plan", "--cohort-id", "g2-e2e", "--revision", "rev-pp",
-                "--snapshot-index", "0", "--jobs-per-snapshot", "2", "--job-budget", "6", "--seed", "571601",
+                "--snapshot-index", "0", "--jobs-per-snapshot", "2", "--job-budget", "6", "--cpus", "1", "--seed", "571601",
                 "--modes", cmp_modes_pp, "--out-tsv", cmp_plan1, NULL,
             };
             char* pl2[] = {
                 (char*)search_bin, "compare-plan", "--cohort-id", "g2-e2e", "--revision", "rev-ch",
-                "--snapshot-index", "1", "--jobs-per-snapshot", "2", "--job-budget", "6", "--seed", "571611",
+                "--snapshot-index", "1", "--jobs-per-snapshot", "2", "--job-budget", "6", "--cpus", "1", "--seed", "571611",
                 "--modes", cmp_modes_ch, "--out-tsv", cmp_plan2, NULL,
             };
-            ok = ok && expect_check(run_cmd(pl1, NULL) == 0 && run_cmd(pl2, NULL) == 0, "2-job scoring compare-plans succeed");
+            char* pl_c4[] = {
+                (char*)search_bin, "compare-plan", "--cohort-id", "g2-e2e", "--revision", "rev-pp",
+                "--snapshot-index", "0", "--jobs-per-snapshot", "2", "--job-budget", "6", "--cpus", "4", "--seed", "571601",
+                "--modes", cmp_modes_pp, "--out-tsv", cmp_plan_cpus4, NULL,
+            };
+            ok = ok && expect_check(run_cmd(pl1, NULL) == 0 && run_cmd(pl2, NULL) == 0 && run_cmd(pl_c4, NULL) == 0, "2-job scoring compare-plans succeed");
             char* j10[] = {
                 (char*)search_bin, "compare-run",
-                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-pp", "--job", "0", "--revision", "rev-pp", "--timestamp-utc", "1800021600",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-pp", "--job", "0", "--revision", "rev-pp", "--timestamp-utc", "1800000000",
                 "--modes", cmp_modes_pp, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
                 "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
                 "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
@@ -1974,7 +1981,7 @@ static int run_e2e_tests(int argc, char** argv)
             };
             char* j11[] = {
                 (char*)search_bin, "compare-run",
-                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-pp", "--job", "1", "--revision", "rev-pp", "--timestamp-utc", "1800021600",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-pp", "--job", "1", "--revision", "rev-pp", "--timestamp-utc", "1800000000",
                 "--modes", cmp_modes_pp, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
                 "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
                 "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
@@ -1983,7 +1990,7 @@ static int run_e2e_tests(int argc, char** argv)
             };
             char* j20[] = {
                 (char*)search_bin, "compare-run",
-                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-ch", "--job", "0", "--revision", "rev-ch", "--timestamp-utc", "1800043200",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-ch", "--job", "0", "--revision", "rev-ch", "--timestamp-utc", "1800021600",
                 "--modes", cmp_modes_ch, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
                 "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
                 "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
@@ -1992,7 +1999,7 @@ static int run_e2e_tests(int argc, char** argv)
             };
             char* j21[] = {
                 (char*)search_bin, "compare-run",
-                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-ch", "--job", "1", "--revision", "rev-ch", "--timestamp-utc", "1800043200",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-ch", "--job", "1", "--revision", "rev-ch", "--timestamp-utc", "1800021600",
                 "--modes", cmp_modes_ch, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
                 "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
                 "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
@@ -2004,24 +2011,38 @@ static int run_e2e_tests(int argc, char** argv)
                                     "full scoring-eligible compare-run jobs succeed with all 5 tools and uncapped budgets");
             char* agg1[] = {
                 (char*)search_bin, "compare-aggregate", "--plan", cmp_plan1, "--in-root", cmp_agg1_root,
-                "--snapshot-id", "snap-pp", "--timestamp-utc", "1800021600", "--out-row", cmp_row1, NULL,
+                "--snapshot-id", "snap-pp", "--timestamp-utc", "1800000000", "--out-row", cmp_row1, NULL,
             };
             char* agg2[] = {
                 (char*)search_bin, "compare-aggregate", "--plan", cmp_plan2, "--in-root", cmp_agg2_root,
-                "--snapshot-id", "snap-ch", "--timestamp-utc", "1800043200", "--out-row", cmp_row2, NULL,
+                "--snapshot-id", "snap-ch", "--timestamp-utc", "1800021600", "--out-row", cmp_row2, NULL,
+            };
+            char* agg_bad_cpus[] = {
+                (char*)search_bin, "compare-aggregate", "--plan", cmp_plan_cpus4, "--in-root", cmp_agg1_root,
+                "--snapshot-id", "snap-pp", "--timestamp-utc", "1800000000", "--out-row", cmp_bad, NULL,
             };
             ok = ok && expect_check(run_cmd(agg1, NULL) == 0 && run_cmd(agg2, NULL) == 0,
                                     "compare-aggregate builds complete balanced scoring snapshot rows from live compare-run jobs");
+            ok = ok && expect_check(run_cmd(agg_bad_cpus, NULL) != 0,
+                                    "compare-aggregate rejects jobs=1 live runs against a cpus=4 plan");
             char* const s1_rtxt = read_all(cmp_row1, NULL);
             char* const s2_rtxt = read_all(cmp_row2, NULL);
             ok = ok && expect_check(s1_rtxt != NULL && s2_rtxt != NULL &&
+                                    strncmp(s1_rtxt, "snap-pp\tg2-e2e\t0\t1800000000\trev-pp\t", 34) == 0 &&
+                                    strncmp(s2_rtxt, "snap-ch\tg2-e2e\t1\t1800021600\trev-ch\t", 34) == 0 &&
                                     strstr(s1_rtxt, "\t6\t6\t") != NULL && strstr(s1_rtxt, "\tbalanced\t2\t2\tgen,calls,tokfuzz,csmith,fuzz\tv3/base/plain\t1\tcomplete\n") != NULL &&
                                     strstr(s2_rtxt, "\t6\t6\t") != NULL && strstr(s2_rtxt, "\tbalanced\t2\t2\tgen,calls,tokfuzz,csmith,fuzz\tv3/base/plain\t1\tcomplete\n") != NULL,
-                                    "aggregated live snapshot rows record summed budget, balanced order, full tools and scoring_eligible=1");
+                                    "aggregated live snapshot rows carry cohort/slot, summed budget, balanced order, full tools and scoring_eligible=1");
 
-            // Negative controls on compare-run: shared corpus, equal seeds, wrong expected hash must fail.
+            // Negative controls on compare-run: mismatched --job/--slot, shared corpus, equal seeds, wrong expected hash must fail.
             char shared_corp[PATH_MAX];
             snprintf(shared_corp, sizeof(shared_corp), "%s/shared-corpus", cmp_root);
+            char* cr_bad_slot[] = {
+                (char*)search_bin, "compare-run", "--allow-smoke",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad0", "--job", "1", "--slot", "0", "--modes", cmp_modes_pp,
+                "--old-seed", "11", "--new-seed", "12", "--budget", "10", "--order", "old-first",
+                "--out-dir", cmp_bad, NULL,
+            };
             char* cr_bad_corp[] = {
                 (char*)search_bin, "compare-run", "--allow-smoke",
                 "--cohort-id", "g2-e2e", "--snapshot-id", "bad1", "--modes", cmp_modes_pp,
@@ -2041,6 +2062,7 @@ static int run_e2e_tests(int argc, char** argv)
                 "--old-seed", "11", "--new-seed", "12", "--budget", "10", "--order", "old-first",
                 "--out-dir", cmp_bad, NULL,
             };
+            ok = ok && expect_check(run_cmd(cr_bad_slot, NULL) != 0, "compare-run rejects --slot differing from --job");
             ok = ok && expect_check(run_cmd(cr_bad_corp, NULL) != 0, "compare-run rejects shared corpus directory");
             ok = ok && expect_check(run_cmd(cr_bad_seed, NULL) != 0, "compare-run rejects identical old and new seeds");
             ok = ok && expect_check(run_cmd(cr_bad_hash, NULL) != 0, "compare-run rejects expected version_hash mismatch");
@@ -2057,8 +2079,8 @@ static int run_e2e_tests(int argc, char** argv)
             char snaps_buf[4096];
             snprintf(snaps_buf, sizeof(snaps_buf), "%s%s", s1_rtxt != NULL ? s1_rtxt : "", s2_rtxt != NULL ? s2_rtxt : "");
             static const char defs_buf[] =
-                "D-PP-SPACE\t-\tcompiler\tolder\tconfirmed\t1800021600\t1\tsnap-pp\t1\t1\t0\t1\t-\tsnap-pp\tno_row\t-\tG2 pp-v1 caught comment separator bug\n"
-                "D-CHAR-FLT\t-\tcompiler\tolder\tconfirmed\t1800043200\t1\tsnap-ch\t1\t1\t1\t1\tsnap-ch\tsnap-ch\t-\t-\tShared G1/G2 character bug\n";
+                "D-PP-SPACE\t-\tcompiler\tolder\tconfirmed\t1800000000\t1\tsnap-pp\t1\t1\t0\t1\t-\tsnap-pp\tno_row\t-\tG2 pp-v1 caught comment separator bug\n"
+                "D-CHAR-FLT\t-\tcompiler\tolder\tconfirmed\t1800021600\t2\tsnap-pp,snap-ch\t1\t1\t1\t1\tsnap-ch\tsnap-ch\t-\t-\tShared G1/G2 character bug\n";
             ok = ok && write_str(cmp_man, man_buf) && write_str(cmp_snaps, snaps_buf) && write_str(cmp_defs, defs_buf);
             char* ck_cmd[] = {
                 (char*)search_bin, "compare-checkpoint", "--manifest", cmp_man, "--snapshots", cmp_snaps,
