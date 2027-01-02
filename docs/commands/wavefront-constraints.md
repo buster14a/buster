@@ -91,8 +91,9 @@ a function, but no `register` variable. The typer knows all of it (`wf_check_mod
   without marks, and an index leaves none, so they are of one operand.
 - An assignment tests the marks and the value's flags when its operator is read, before the right side, `++` and `--` when they are applied. The test is the
   same for every binary operator and nearly never holds: one that asked for an assignment first was mispredicted 5,000 times in `sqlite3.c`. Of its
-  18,000 stores 530 have a mark. `wf_place_check_store_warm` settles most by the last four tokens in front of the operator, a longer operand by the
-  last 64: whether names, members and elements make it up. A `[` that is still open ends that look, as in `y[t[i = 1]]` (#7287). If one of their types mentions a `const`, `wf_place_follow_cold` follows them. That one
+  18,000 stores 530 have a mark. `wf_place_check_store_warm` settles most by the last four tokens in front of the operator, a longer operand by the last 64:
+  whether names, members and elements make it up. A `[` that is still open ends that look, as in `y[t[i = 1]]` (#7287). If one of their types mentions a
+  `const`, `wf_place_follow_cold` follows them. That one
   can be another struct's member of the same name: `WfEngine.place_member` goes by names.
 - What is left, `(a, b)->c = 1`, `*(T*)x = 1`, `f(x)->y = 1` or `y ? z : x = 1`, goes to `wf_place_check_cold`, which reads the tokens, and from there to
   the typer. B1 asks about every store that way.

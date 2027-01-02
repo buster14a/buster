@@ -127,7 +127,8 @@ timed-out child preserves completed observations while `search` ignores any unte
 - `wf_tokfuzz`: adds `--modes`, `--profile`, `--clang BIN`, `--gcc BIN`, `--events FILE` and `--unit-file FILE` (for
   standalone `replay` from the recorded revision without ephemeral work files). Driver `split` rows are confirmed
   in-process on the full untruncated mutant with the unit's flags and `-iquote` directory against `clang` and `gcc`
-  (`-fsyntax-only`), separating reference crashes (`reference`) and setup errors (`setup-error`) from true splits.
+  (`-fsyntax-only`), separating reference crashes (`reference`) and setup errors (`setup-error`) from true splits. A driver that refuses
+  the mode, as `buster-opt` does with `-fPIE` until #7187's step 2, hasn't judged the unit: that is `refused` (#7232).
 - `wf_opt_diff`: adds `--modes`, `--profile`, `--events FILE` for `csmith`, `yarpgen` and `units`.
 - `wf_fuzz`: opt-in `-DBUSTER_WF_FUZZ_OPT=1` (built with `-fno-sanitize-recover=all`) runs both direct `-O0` and
   optimizing `-O2 --opt-verify` engines in process with `BUSTER_WF_FUZZ_OPT_PROBE=1` verifying optimized emission and

@@ -228,6 +228,9 @@ build/wf_gen self-test
   program. Equal shrunk programs are printed once.
 - **Unspecified bytes** aren't compared: the stack holds another value before each case for each compiler, so the padding of an
   automatic object differs between clang and gcc.
+- **A part of an address** isn't compared either. Clearing the padding of a `long double` in a union can leave two bytes of a pointer that is its
+  value, and those follow the image's layout (#7233, #7288). A wrong initializer is judged again with clang's program linked at another address,
+  without the bytes that changed.
 - **A failure is judged again alone**, since one wrong case can damage its neighbours. One that is right alone is `beside`: it fails the
   run too, and its report has the unit's `--cases` range and what was wrong there. A program under test that answers every case and
   then doesn't end with 0 fails its last case, or, where that case fails already, the run itself, which no list can allow; a reference
@@ -277,7 +280,9 @@ build/wf_calls self-test
 - **[`known.tsv`](../../src/samples/compiler/calls/known.tsv)** lists known failures by issue: refusals by their words and count, and wrong
   pairings
   by case. Where clang and gcc differ, the case names a split, a rule that the list defines with both answers, and its line
-  has all pairings that may go wrong, since that varies with their versions. One that buster gets wrong with both needs an issue too. A new failure fails the run, and so does a listed one that passes or changes.
+  has all pairings that may go wrong, since that varies with their versions. One that buster gets wrong with both needs an issue too.
+  The events of a search also name a split where clang and gcc agree by accident: a union with a `__float128` and an unnamed bit-field
+  (`calls_references_coincide`, #7246). A new failure fails the run, and so does a listed one that passes or changes.
 - **A failure shrinks** as `wf_gen`'s do. Read the reasons below the shrunk program: a mistake in one place shifts what comes after it.
 
 `self-test` puts faulty compilers in `cc`'s place, clang with a change: a convention that caller and callee share (each pairing with
