@@ -11936,12 +11936,13 @@ static void wf_cond_hdr_build_cold(
         {
             const uint8_t* const src = eng->src + src_start;
             const uint8_t* const src_end_p = src + len;
-            bool ok = true;
+            bool ok = src[len - 1u] != '\0' && src[len - 1u] != '\v' && src[len - 1u] != '\f' && src[len - 1u] != '\r';
             for (uint32_t i = 0u; ok && i + 1u < len; i += 1u)
             {
                 const uint8_t c0 = src[i];
                 const uint8_t c1 = src[i + 1u];
-                if ((c0 == '?' && c1 == '?') || (c0 == '\\' && (c1 == '\n' || c1 == '\r' || wf_nl_tail_lut[c1] != 0u)) || (c0 == '/' && c1 == '*'))
+                if (c0 == '\0' || c0 == '\v' || c0 == '\f' || (c0 == '\r' && c1 != '\n') ||
+                    (c0 == '?' && c1 == '?') || (c0 == '\\' && (c1 == '\n' || c1 == '\r' || wf_nl_tail_lut[c1] != 0u)) || (c0 == '/' && c1 == '*'))
                 {
                     ok = false;
                 }
