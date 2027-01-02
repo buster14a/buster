@@ -192,6 +192,78 @@ The first shrinks to `scope-v1:` and reads the outer 1 in place of the inner 3, 
 instead of 321. The second shrinks to `scope-v1:23` and produces 72721. `wf_calls self-test`
 plants these mistakes on the argument and result sides separately and checks which pairings fail.
 
+## Preprocessing (#5715, G2)
+
+In `pp-v1` the value crossing the call records the result of C17 macro rescanning, token pasting or
+stringification. For example, case 17 wraps stringification with phase-2 line splices:
+`PP_STR(  le\<newline>ft/**/ri\<newline>ght  )` concatenates with `|` and `PP_STR( a   /* c */   b )`.
+Phase 2 removes the line splices, phase 3 turns `/**/` into a single space, and phase 4 normalizes
+whitespace to `"left right|a b"`. Folding every byte and `sizeof(PP_LIT) - 1` with base 131 modulo
+`1000000007` and `bias = 3 * step` gives **225622170** at scale 1 (and **225622173** at scale 2).
+Dropping the comment separator yields `"leftright|a b"` and **103493721** at scale 1.
+
+The [shared tables](../../src/tests/compiler/gen_model.h) draw 576 cases per cycle, crossing nine
+preprocessing rules with four directive wrappers, four scalar types, two operand forms and two call
+positions.
+
+| First case | Rule | What it tests (C17) | Scale-1 value |
+| --- | --- | --- | ---: |
+| 1 | Rescan | Argument prescan vs self-referential hideset (`PP_H(PP_H(v))`, 6.10.3.1, 6.10.3.4) | 9 |
+| 2 | Rescan | Deferred invocation formed on rescan (`PP_EXPAND(PP_DEFER(PP_COMB)(...))`, 6.10.3.4) | 11 |
+| 3 | Rescan | Mutual object-like hideset propagation in both directions (`pp_a`, `pp_b`, 6.10.3.4) | 710 |
+| 4 | Paste | Direct `##` suppresses prescan vs indirect `PP_XCAT` prescans first (6.10.3.1, 6.10.3.3) | 307 |
+| 5 | Paste | Pasting (`##` and `a##b##c`) into a macro name rescanned with following `(` (6.10.3.3, 6.10.3.4) | 508 |
+| 6 | Paste | Empty-argument placemarker paste, operator paste (`+=`) and pp-number paste (`12`, 6.10.3.3) | 10412 |
+| 7 | Stringify | Direct `#` suppresses prescan vs indirect `PP_XSTR`, plus empty `#` (`"PP_TOK\|alpha\|"`, 6.10.3.2) | 669363769 |
+| 8 | Stringify | Comment-to-single-space and whitespace collapsing (`"left right\|a b"`, 5.1.1.2, 6.10.3.2) | 225622170 |
+| 9 | Stringify | Quote and backslash escaping in string and char literals (`"a\\b" '"' '\\' +`, 6.10.3.2) | 274128810 |
+
+Cases 1–9 define the active macros directly. Cases 10–18 splice `#define` directives and case-17
+stringification tokens across `\` + newline. Cases 19–27 first define wrong macros, expand them inside
+an unevaluated `sizeof` expression (or a dead `if (0)` block for the operator-paste rule), `#undef` them and redefine
+the active ones. Cases 28–36 wrap the definitions in `#if 0` / `#elif PP_ON` / `#else` / `#endif` with
+poison definitions in the inactive arms. Every group of 36 changes `T` across `int`, `signed char`,
+`unsigned short` and `long`. Cases 145–288 repeat 1–144 reading values through pointers. Cases 1–288
+pass `trace` as an argument; cases 289–576 return it from the callee. Every case `#undef`s its macros
+so batched units never leak definitions across cases.
+
+The first five tape choices select rule, wrapper, type, form and call position. The sixth choice scales
+`step` from 1 through 9 (largest `T` value `11 * 9 = 99`, fitting in `signed char`), independently in
+`wf_gen` and `wf_calls`. Use the [build instructions above](#shared-scalar-arguments-and-results-5715-first-part-of-g2).
+The commands below run a full cycle and replay case 17 at seed 5715 (`wf_gen` draws scale 2, `wf_calls`
+draws scale 1, and `wf_sema` checks `T` with `_Generic` at scale 1).
+
+```sh
+modes=src/samples/compiler/search/modes.tsv
+build/wf_gen run --mode pp-v1 --cases 1..576 --seed 5715 --modes "$modes" --profile vector/base/plain --level O2
+build/wf_calls run --config base --mode pp-v1 --cases 1..576 --seed 5715 --modes "$modes" --profile vector/base/plain
+build/wf_gen replay pp-v1:710001 --modes "$modes" --profile vector/base/plain --level O2
+build/wf_calls replay base:pp-v1:7100003 --modes "$modes" --profile vector/base/plain
+build/wf_sema --unit pp-v1 17 > build/pp.c
+clang -std=c17 build/pp.c -o build/pp && build/pp
+```
+
+`wf_gen` tracks each case's physical line range in batched units so multi-line preprocessing cases map
+reference diagnostics back to the exact case. `wf_calls` tokens carry `pp-v1:` after the configuration,
+including when shrinking removes every choice. The three self-tests fingerprint G1 (`886c9a140`),
+`abi-v1` (`3725e507f`) and `scope-v1` (`dc328c55f`). The new cases stay outside the frozen semantic
+matrices, numbered known lists and scheduled modes.
+
+To see planted expansion errors caught, shrunk and replayed, run the commands below. Each exits 1 with
+`wrong` on the stand-in compiler while the references run the original program.
+
+```sh
+build/wf_gen replay pp-v1:032117 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg pp-rescan --wf-arg clang
+build/wf_gen replay pp-v1:321015 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg pp-paste --wf-arg clang
+build/wf_gen replay pp-v1:712116 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg pp-space --wf-arg clang
+```
+
+`pp-rescan` suppresses inner argument prescan and shrinks to `pp-v1:` (5 instead of 9). `pp-paste`
+prescans the operand of `##` and shrinks to `pp-v1:3` (707 instead of 307). `pp-space` drops the
+comment separator `/**/` and shrinks to `pp-v1:7` (103493721 instead of 225622170). `wf_calls self-test`
+plants all three on the argument or result side and verifies that only the affected side's pairings fail
+and shrink (`base:pp-v1:`, `base:pp-v1:3`, `base:pp-v1:70001`).
+
 ## Fixtures and planted-fault proof
 
 ```sh
