@@ -492,7 +492,17 @@ jobs:
           total="$(find "$corpus" -maxdepth 1 -type f | wc -l)"
           if [ "$total" -gt 4096 ]; then
             excess=$((total - 4096))
-            find "$corpus" -maxdepth 1 -type f -printf '%T@ %p\n' | sort -n | head -n "$excess" | cut -d' ' -f2- | xargs -r rm -f --
+            list="$RUNNER_TEMP/corpus-sorted.zlist"
+            find "$corpus" -maxdepth 1 -type f -printf '%T@ %p\0' | sort -zn > "$list"
+            mapfile -d '' -t sorted_corpus < "$list"
+            rm -f -- "$list"
+            to_remove=()
+            for ((i = 0; i < excess && i < ${#sorted_corpus[@]}; i += 1)); do
+              to_remove+=("${sorted_corpus[i]#* }")
+            done
+            if [ "${#to_remove[@]}" -gt 0 ]; then
+              printf '%s\0' "${to_remove[@]}" | xargs -0r rm -f --
+            fi
           fi
           if [ "$added" -gt 0 ]; then
             printf 'changed=1\n' >> "$GITHUB_OUTPUT"
