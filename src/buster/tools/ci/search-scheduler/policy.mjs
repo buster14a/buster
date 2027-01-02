@@ -400,6 +400,26 @@ export async function listRelevantRuns(config, token, targetHourStartMs, options
     return Array.from(runsById.values());
 }
 
+function validateJobObject(job, runId)
+{
+    if (!job || typeof job !== 'object' || !Number.isInteger(job.id) || job.id <= 0)
+    {
+        throw new SchedulerError(`Malformed job entry for run ${runId}`);
+    }
+    if (typeof job.name !== 'string' || !job.name)
+    {
+        throw new SchedulerError(`Job ${job.id} missing name for run ${runId}`);
+    }
+    if (typeof job.status !== 'string' || !job.status)
+    {
+        throw new SchedulerError(`Job ${job.id} missing status for run ${runId}`);
+    }
+    if (job.status === 'completed' && (typeof job.conclusion !== 'string' || !job.conclusion))
+    {
+        throw new SchedulerError(`Completed job ${job.id} missing conclusion for run ${runId}`);
+    }
+}
+
 export async function listRunJobs(config, token, runId, options = {})
 {
     const apiBase = normalizeApiBase(config.apiBase);
@@ -409,7 +429,6 @@ export async function listRunJobs(config, token, runId, options = {})
 
     const jobs = [];
     const seenIds = new Set();
-    let allHaveIds = true;
     for (let page = 1; page <= maxJobPages; page += 1)
     {
         const url = `${apiBase}/repos/${fullName}/actions/runs/${runId}/jobs?per_page=${perPage}&page=${page}`;
@@ -424,30 +443,22 @@ export async function listRunJobs(config, token, runId, options = {})
         }
         for (const job of data.jobs)
         {
-            if (job && typeof job === 'object' && Number.isInteger(job.id) && job.id > 0)
+            validateJobObject(job, runId);
+            if (!seenIds.has(job.id))
             {
-                if (!seenIds.has(job.id))
-                {
-                    seenIds.add(job.id);
-                    jobs.push(job);
-                }
-            }
-            else
-            {
-                allHaveIds = false;
+                seenIds.add(job.id);
                 jobs.push(job);
             }
         }
-        const uniqueCount = allHaveIds ? seenIds.size : jobs.length;
         if (data.jobs.length < perPage)
         {
-            if (uniqueCount < data.total_count)
+            if (seenIds.size < data.total_count)
             {
-                throw new SchedulerError(`Jobs listing incomplete for run ${runId} (${uniqueCount}/${data.total_count})`);
+                throw new SchedulerError(`Jobs listing incomplete for run ${runId} (${seenIds.size}/${data.total_count})`);
             }
             return jobs;
         }
-        if (uniqueCount >= data.total_count)
+        if (seenIds.size >= data.total_count)
         {
             return jobs;
         }

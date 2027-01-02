@@ -98,21 +98,21 @@ function makeRun(id, overrides = {})
 function fullJobs()
 {
     return [
-        { name: 'Guard hourly search concurrency', status: 'completed', conclusion: 'success' },
-        { name: 'Hosted search fixtures and planted-fault proof', status: 'completed', conclusion: 'success' },
-        { name: PLAN_JOB_NAME, status: 'completed', conclusion: 'success' },
-        { name: 'Search slot 0 (spare=0)', status: 'completed', conclusion: 'success' },
-        { name: REPORT_JOB_NAME, status: 'completed', conclusion: 'success' },
+        { id: 1001, name: 'Guard hourly search concurrency', status: 'completed', conclusion: 'success' },
+        { id: 1002, name: 'Hosted search fixtures and planted-fault proof', status: 'completed', conclusion: 'success' },
+        { id: 1003, name: PLAN_JOB_NAME, status: 'completed', conclusion: 'success' },
+        { id: 1004, name: 'Search slot 0 (spare=0)', status: 'completed', conclusion: 'success' },
+        { id: 1005, name: REPORT_JOB_NAME, status: 'completed', conclusion: 'success' },
     ];
 }
 
 function skippedJobs()
 {
     return [
-        { name: 'Guard hourly search concurrency', status: 'completed', conclusion: 'success' },
-        { name: 'Hosted search fixtures and planted-fault proof', status: 'completed', conclusion: 'skipped' },
-        { name: PLAN_JOB_NAME, status: 'completed', conclusion: 'skipped' },
-        { name: REPORT_JOB_NAME, status: 'completed', conclusion: 'skipped' },
+        { id: 2001, name: 'Guard hourly search concurrency', status: 'completed', conclusion: 'success' },
+        { id: 2002, name: 'Hosted search fixtures and planted-fault proof', status: 'completed', conclusion: 'skipped' },
+        { id: 2003, name: PLAN_JOB_NAME, status: 'completed', conclusion: 'skipped' },
+        { id: 2004, name: REPORT_JOB_NAME, status: 'completed', conclusion: 'skipped' },
     ];
 }
 
@@ -401,6 +401,7 @@ test('worker handles multi-page workflow_runs and jobs pagination', async () =>
         created_at: '2027-01-02T10:02:00Z',
     });
     const jobPage1 = Array.from({ length: 100 }, (_, i) => ({
+        id: 3000 + i,
         name: `Noise job ${i}`,
         status: 'completed',
         conclusion: 'success',
@@ -417,8 +418,8 @@ test('worker handles multi-page workflow_runs and jobs pagination', async () =>
                     {
                         total_count: 102,
                         jobs: [
-                            { name: PLAN_JOB_NAME, status: 'completed', conclusion: 'success' },
-                            { name: REPORT_JOB_NAME, status: 'completed', conclusion: 'success' },
+                            { id: 3101, name: PLAN_JOB_NAME, status: 'completed', conclusion: 'success' },
+                            { id: 3102, name: REPORT_JOB_NAME, status: 'completed', conclusion: 'success' },
                         ],
                     },
                 ],
@@ -755,6 +756,98 @@ test('API failures fail closed, transient 503 recovers, and dispatch POST is nev
                         total_count: 2,
                         jobs: [{ id: 1, name: PLAN_JOB_NAME, status: 'completed', conclusion: 'success' }],
                     }],
+                },
+            },
+        });
+        await assert.rejects(
+            () => runScheduledCheck(makeEnv(), now1025, {
+                fetchImpl: mock.fetchImpl,
+                retryBaseDelayMs: 0,
+            }),
+            /incomplete/,
+        );
+        assert.equal(mock.requests.filter((r) => r.url.endsWith('/dispatches')).length, 0);
+    }
+
+    // Malformed job entries on a full-length page ({total_count: 2, jobs: [plan, null]})
+    // must fail closed for BOTH guard (no admission) and worker (zero dispatch POSTs).
+    {
+        const malformedCases = [
+            [
+                { id: 1, name: PLAN_JOB_NAME, status: 'completed', conclusion: 'success' },
+                null,
+            ],
+            [
+                { id: 1, name: PLAN_JOB_NAME, status: 'completed', conclusion: 'success' },
+                { name: REPORT_JOB_NAME, status: 'completed', conclusion: 'success' },
+            ],
+            [
+                { id: 1, name: PLAN_JOB_NAME, status: 'completed', conclusion: 'success' },
+                { id: 2, name: '', status: 'completed', conclusion: 'success' },
+            ],
+            [
+                { id: 1, name: PLAN_JOB_NAME, status: 'completed', conclusion: 'success' },
+                { id: 2, name: REPORT_JOB_NAME, status: 'completed', conclusion: null },
+            ],
+        ];
+        for (const jobs of malformedCases)
+        {
+            const coveringCandidate = makeRun(405, { created_at: '2027-01-02T10:11:00Z' });
+            const selfGuard = makeRun(406, {
+                event: 'schedule',
+                display_title: RUN_TITLE_SCHEDULED,
+                status: 'in_progress',
+                conclusion: null,
+                created_at: '2027-01-02T10:25:00Z',
+            });
+            const mockGuard = makeMockFetch({
+                runs: [coveringCandidate, selfGuard],
+                jobsByRunId: {
+                    405: { pages: [{ total_count: 2, jobs }] },
+                },
+            });
+            await assert.rejects(
+                () => evaluateGuardDecision(BASE_CONFIG, 'tok', 406, {
+                    fetchImpl: mockGuard.fetchImpl,
+                    retryBaseDelayMs: 0,
+                }),
+                /Malformed job|missing/,
+            );
+            const mockWorker = makeMockFetch({
+                runs: [coveringCandidate],
+                jobsByRunId: {
+                    405: { pages: [{ total_count: 2, jobs }] },
+                },
+            });
+            await assert.rejects(
+                () => runScheduledCheck(makeEnv(), now1025, {
+                    fetchImpl: mockWorker.fetchImpl,
+                    retryBaseDelayMs: 0,
+                }),
+                /Malformed job|missing/,
+            );
+            assert.equal(mockWorker.requests.filter((r) => r.url.endsWith('/dispatches')).length, 0);
+        }
+    }
+
+    // Duplicate-padded multi-page jobs listing (101 total_count, page 2 repeats job id from page 1)
+    // must fail closed with zero dispatches.
+    {
+        const coveringCandidate = makeRun(407, { created_at: '2027-01-02T10:11:00Z' });
+        const jobPage1 = Array.from({ length: 100 }, (_, i) => ({
+            id: 5000 + i,
+            name: `Noise job ${i}`,
+            status: 'completed',
+            conclusion: 'success',
+        }));
+        const mock = makeMockFetch({
+            runs: [coveringCandidate],
+            jobsByRunId: {
+                407: {
+                    pages: [
+                        { total_count: 101, jobs: jobPage1 },
+                        { total_count: 101, jobs: [jobPage1[0]] },
+                    ],
                 },
             },
         });
