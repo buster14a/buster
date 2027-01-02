@@ -571,6 +571,40 @@ static void nightly_test_observe(NightlyTest* test)
     report = nightly_observer_test_report(&fixture->input, &result);
     nightly_expect(test, result == 2, "observer: exceeding the bounded cohort never silently drops old missing cycles");
     free(report);
+    // Two skipped prepare-hosted-tools jobs on an unharvested failed attempt keep the failed history and let the retry complete.
+    static const char* const dual_prepare_cases[] = {
+        "job\t1001\tcompleted\tskipped\tprepare-hosted-tools\njob\t1001\tcompleted\tskipped\tprepare-hosted-tools\njob\t1001\tcompleted\tfailure\tNative measurement block (wavefront)\n",
+        "job\t1001\tcompleted\tskipped\tprepare-hosted-tools\njob\t1001\tcompleted\tskipped\tprepare-hosted-tools\njob\t1001\tcompleted\tskipped\tprepare-hosted-tools\njob\t1001\tcompleted\tfailure\tNative measurement block (wavefront)\n",
+        "job\t1001\tcompleted\tskipped\tprepare-hosted-tools\njob\t1001\tcompleted\tfailure\tprepare-hosted-tools\njob\t1001\tcompleted\tfailure\tNative measurement block (wavefront)\n",
+        "job\t1001\tcompleted\tskipped\tNative measurement block (wavefront)\njob\t1001\tcompleted\tskipped\tNative measurement block (wavefront)\n",
+    };
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(dual_prepare_cases); i += 1)
+    {
+        nightly_observer_test_reset(fixture, 2027, 1, 2);
+        nightly_observer_test_attempt(fixture, 0, 0, 2027, 1, 2, 1001, 1);
+        nightly_observer_test_attempt(fixture, 1, 0, 2027, 1, 2, 1002, 1);
+        fixture->rows[0] = fixture->rows[1];
+        fixture->ledger.row_count = 1;
+        fixture->attempts[0].run.conclusion = NIGHTLY_CONCLUSION_FAILURE;
+        fixture->attempts[0].hardware_conclusion = NIGHTLY_CONCLUSION_FAILURE;
+        nightly_copy(fixture->records[0].values[NIGHTLY_FIELD_BENCHMARK_RESULT], BUSTER_NIGHTLY_VALUE, "failure");
+        nightly_copy(fixture->records[0].values[NIGHTLY_FIELD_OUTCOME], BUSTER_NIGHTLY_VALUE, "failed");
+        NightlyFacts parsed = nightly_facts_new();
+        fixture->attempts[0].facts_valid = nightly_facts_parse(&parsed, nightly_test_text(dual_prepare_cases[i]));
+        nightly_facts_free(&parsed);
+        report = nightly_observer_test_report(&fixture->input, &result);
+        const NightlyObserverCycle cycle = nightly_observe_cycle(&fixture->input, fixture->since);
+        if (i == 0)
+        {
+            nightly_expect(test, result == 0 && strcmp(cycle.status, "complete-at-pin") == 0 && cycle.failures == 1 && cycle.interruptions == 0, "observer: dual skipped prepare-hosted-tools preserves the failed attempt and completes on the retry");
+        }
+        else
+        {
+            nightly_expect(test, result == 2 && strcmp(cycle.status, "awaiting-evidence") == 0, "observer: third skipped prepare-hosted-tools, mixed prepare status or duplicate measurement block still withholds the cycle");
+        }
+        free(report);
+    }
+
     free(fixture);
 }
 
