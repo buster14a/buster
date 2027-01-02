@@ -4858,16 +4858,19 @@ static const char wf_test_passes_ir[] =
     "  ret %26\n"
     "}\n";
 
-// The bytes of FN's rows, blocks and edges, one behind the other, in TO, which has ROOM for them. Returns how many there are.
+// The bytes of FN's rows, blocks, edges and side tables, one behind the other, in TO, which has ROOM for them. Returns how many there are.
 static size_t wf_test_passes_bytes(const WfOptFunc* fn, uint8_t* to, size_t room)
 {
-    const void* const from[] = { fn->insts, fn->aux, fn->blocks, fn->preds, fn->succs, fn->home_writes, fn->home_tys };
-    const size_t sizes[] = { fn->inst_count * sizeof(*fn->insts), fn->inst_count * sizeof(*fn->aux), fn->block_count * sizeof(*fn->blocks), fn->pred_count * sizeof(*fn->preds),
-                             fn->succ_count * sizeof(*fn->succs), fn->home_write_count * sizeof(*fn->home_writes), fn->home_count * sizeof(*fn->home_tys) };
+    const void* const from[] = { fn->insts, fn->aux, fn->blocks, fn->preds, fn->succs, fn->phi_args, fn->call_args, fn->home_writes, fn->home_tys };
+    const size_t sizes[] = { fn->inst_count * sizeof(*fn->insts),         fn->inst_count * sizeof(*fn->aux),
+                             fn->block_count * sizeof(*fn->blocks),       fn->pred_count * sizeof(*fn->preds),
+                             fn->succ_count * sizeof(*fn->succs),         fn->phi_arg_count * sizeof(*fn->phi_args),
+                             fn->call_arg_count * sizeof(*fn->call_args), fn->home_write_count * sizeof(*fn->home_writes),
+                             fn->home_count * sizeof(*fn->home_tys) };
     size_t at = 0;
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i += 1)
     {
-        if (at + sizes[i] <= room)
+        if (sizes[i] != 0 && at + sizes[i] <= room)
         {
             memcpy(to + at, from[i], sizes[i]);
         }
@@ -4969,6 +4972,7 @@ struct WfTestHoistCase
     uint64_t want;
     uint32_t want_guards;
     bool check_untouched_ends;
+    bool check_phi_args;
 };
 
 // Runs wf_hoist_run on CASE's @work function in three storage modes (0: unshared at mod->insts_buf tail, 1: unshared non-tail, 2: shared),
@@ -5058,6 +5062,10 @@ static bool wf_test_hoist_case(const WfTestHoistCase* tc, uint32_t mode, size_t 
                 {
                     ok = ok && work->blocks[0].inst_off == orig_first_off && work->blocks[0].inst_count == orig_first_cnt &&
                          work->blocks[orig_nb - 1].inst_off == orig_last_off && work->blocks[orig_nb - 1].inst_count == orig_last_cnt;
+                }
+                if (tc->check_phi_args)
+                {
+                    ok = ok && work->phi_arg_count >= 3;
                 }
             }
             if (ok && (mode == 2 || !changed))
@@ -5307,7 +5315,7 @@ static bool test_hoist_ranges(void)
         "  %19:i64 = add %18, %17\n"
         "  ret %19\n"
         "}\n";
-    // Two disjoint guarded loops both with positive delta (4-row header test, 1 hoisted faulting load -> delta=+2 each),
+    // Two disjoint guarded loops both with positive delta (5-row header test, 1 hoisted faulting load -> delta=+3 each),
     // exercising shift_in, gap memmove, tail memmove, home_delta, call_args and home_writes remapping.
     static const char ir_multi_pos_delta[] =
         "fn @work(ptr, ptr, i64, i64) -> i64 [loop_count=2] {\n"
@@ -5588,15 +5596,92 @@ static bool test_hoist_ranges(void)
         "  %7:i64 = add %3, %6\n"
         "  ret %7\n"
         "}\n";
+    // Three-predecessor PHI (out-of-line fn->phi_args, not PHI2) at outer header bb1 < first_lo reading an untouched param,
+    // an inner-loop early-hoisted value, and a home shifted by positive-delta guarded hoisting, alongside call_args in bb5.
+    static const char ir_phi3_out_of_line[] =
+        "fn @work(ptr, i64, i64, i64) -> i64 [loop_count=1] {\n"
+        "homes [i64, i64, i64]\n"
+        "bb0:\n"
+        "  %0:ptr = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = param 2\n"
+        "  %3:i64 = param 3\n"
+        "  %4:i64 = iconst 0\n"
+        "  home_write %h0 = %4\n"
+        "  home_write %h1 = %4\n"
+        "  br bb1#0\n"
+        "bb1:\n"
+        "  %6:i64 = phi %3, %11, %h0\n"
+        "  %7:i1 = icmp slt %h1, %1\n"
+        "  cond_br %7, bb2#0, bb7#0\n"
+        "bb2:\n"
+        "  %9:i64 = iconst 0\n"
+        "  home_write %h2 = %9\n"
+        "  br bb3#0\n"
+        "bb3:\n"
+        "  %11:i64 = add %6, %1\n"
+        "  %12:i64 = iconst 1\n"
+        "  %13:i64 = add %h2, %12\n"
+        "  %14:i64 = sub %13, %12\n"
+        "  %15:i1 = icmp slt %14, %2\n"
+        "  cond_br %15, bb4#0, bb5#0\n"
+        "bb4:\n"
+        "  %17:i64 = load %0 align 8 alias 0\n"
+        "  %18:i64 = add %17, %11\n"
+        "  %19:i64 = add %h0, %18\n"
+        "  %20:i64 = iconst 1\n"
+        "  %21:i64 = add %h2, %20\n"
+        "  home_write %h0 = %19\n"
+        "  home_write %h2 = %21\n"
+        "  br bb3#1\n"
+        "bb5:\n"
+        "  %23:i64 = call @step(%h0, %11)\n"
+        "  %24:i64 = iconst 1\n"
+        "  %25:i64 = add %h1, %24\n"
+        "  %26:i64 = and %h1, %24\n"
+        "  %27:i64 = iconst 0\n"
+        "  %28:i1 = icmp eq %26, %27\n"
+        "  home_write %h0 = %23\n"
+        "  home_write %h1 = %25\n"
+        "  cond_br %28, bb1#1, bb6#0\n"
+        "bb6:\n"
+        "  br bb1#2\n"
+        "bb7:\n"
+        "  %31:i64 = add %h0, %6\n"
+        "  ret %31\n"
+        "}\n"
+        "fn @step(i64, i64) -> i64 [leaf, acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = xor %0, %1\n"
+        "  ret %2\n"
+        "}\n"
+        "fn @go() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:ptr = alloca size 8 align 8\n"
+        "  %1:i64 = iconst 19\n"
+        "  store %0, %1 align 8 alias 0\n"
+        "  %3:i64 = iconst 0\n"
+        "  %4:ptr = inttoptr %3\n"
+        "  %5:i64 = iconst 3\n"
+        "  %6:i64 = iconst 4\n"
+        "  %7:i64 = iconst 5\n"
+        "  %8:i64 = call @work(%4, %5, %3, %7)\n"
+        "  %9:i64 = call @work(%0, %6, %5, %7)\n"
+        "  %10:i64 = add %8, %9\n"
+        "  ret %10\n"
+        "}\n";
     static const WfTestHoistCase cases[] = {
-        { "disjoint_unguarded", ir_disjoint, 8807, 0, true },
-        { "nested_unguarded", ir_nested_unguarded, 5090, 0, false },
-        { "nested_guarded", ir_nested_guarded, 954, 2, false },
-        { "multi_pos_delta", ir_multi_pos_delta, 242, 2, false },
-        { "outer_short_last", ir_outer_short_last, 770, 0, false },
-        { "intervening_block", ir_intervening, 282, 0, false },
-        { "backedge_phi", ir_backedge_phi, 167, 0, false },
-        { "scatter_pad", ir_scatter_pad, 180, 1, false },
+        { "disjoint_unguarded", ir_disjoint, 8807, 0, true, false },
+        { "nested_unguarded", ir_nested_unguarded, 5090, 0, false, false },
+        { "nested_guarded", ir_nested_guarded, 954, 2, false, false },
+        { "multi_pos_delta", ir_multi_pos_delta, 242, 2, false, false },
+        { "outer_short_last", ir_outer_short_last, 770, 0, false, false },
+        { "intervening_block", ir_intervening, 282, 0, false, false },
+        { "backedge_phi", ir_backedge_phi, 167, 0, false, false },
+        { "scatter_pad", ir_scatter_pad, 180, 1, false, false },
+        { "phi3_out_of_line", ir_phi3_out_of_line, 3423, 1, false, true },
     };
     bool ok = true;
     for (uint32_t c = 0; c < sizeof(cases) / sizeof(cases[0]) && ok; c += 1)
@@ -5607,18 +5692,19 @@ static bool test_hoist_ranges(void)
             ok = wf_test_hoist_case(&cases[c], mode, SIZE_MAX, &changed);
         }
     }
-    // Constrained-arena OOM sweep over nested_guarded in both unshared-tail (mode 0) and shared (mode 2).
+    // Constrained-arena OOM sweep over nested_guarded (unshared-tail & shared) and phi3_out_of_line (shared, covering phi_args/call_args).
+    static const uint32_t oom_cases[3] = { 2, 2, 8 };
+    static const uint32_t oom_modes[3] = { 0, 2, 2 };
     size_t oom_max = 0;
-    for (uint32_t m = 0; m < 2 && ok; m += 1)
+    for (uint32_t m = 0; m < 3 && ok; m += 1)
     {
-        const uint32_t mode = m == 0 ? 0 : 2;
         bool saw_fail = false;
         bool saw_pass = false;
         size_t room = 0;
         for (; ok && !saw_pass && room < (size_t)1 << 16; room += 64)
         {
             bool changed = false;
-            ok = wf_test_hoist_case(&cases[2], mode, room, &changed);
+            ok = wf_test_hoist_case(&cases[oom_cases[m]], oom_modes[m], room, &changed);
             saw_fail = saw_fail || !changed;
             saw_pass = saw_pass || changed;
         }
