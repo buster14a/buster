@@ -2241,9 +2241,9 @@ struct GenVerdict
     GenResult result;
     int unit_status; // of its unit's last case, or of the case alone: the program ended with this, and no case's result tells it
     bool ref_crash;  // clang or gcc crashed or failed without a located error on this case
-    bool batch_parity_fail;
-    bool group_only;
+    uint8_t batch_fail_kind;
     char reason[BUSTER_GEN_REASON];
+    char group_reason[512];
 };
 
 static bool gen_failed(GenResult result)
@@ -2994,8 +2994,7 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
     }
     ok = ok && gen_main_object(u) && (quick || gen_batch_reference(u, scenario, flags, ref_dir, target_src, true));
     bool need_isolate = false;
-    bool group_is_parity = false;
-    int group_fail_status = 0;
+    GenBatchCheckKind group_fail_kind = GEN_BATCH_CHECK_NONE;
     char group_reason[BUSTER_GEN_REASON] = "";
     if (ok)
     {
@@ -3011,47 +3010,63 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
             gen_batch_clean_out(batch_dir);
             ok = gen_write_unit_ex(u, gen_batch_scenarios[scenario].target_prologue, u->in_test, 0, m, target_src, NULL, NULL);
             char obj_reason[BUSTER_GEN_REASON] = "";
-            bool parity_ok = true;
+            GenBatchCheckKind fail_kind = GEN_BATCH_CHECK_NONE;
             int st_alone = ok ? gen_batch_run_driver(cfg, alone_dir, flags, false, "../batch_src/cur/target.c", NULL, NULL, out_log, err_log) : -1;
             const char* fail_stage = "alone";
             int fail_status = st_alone;
-            if (ok && st_alone == 0)
+            if (ok && st_alone != 0)
             {
-                parity_ok = gen_batch_check_object(alone_obj, "alone object", obj_reason, sizeof(obj_reason)) &&
-                            (flags != 3 || gen_batch_check_depfile(alone_dep, "alone depfile", obj_reason, sizeof(obj_reason)));
-                if (parity_ok)
+                fail_kind = GEN_BATCH_CHECK_ALONE_COMPILE;
+            }
+            else if (ok)
+            {
+                if (!gen_batch_check_object(alone_obj, "alone object", obj_reason, sizeof(obj_reason)) ||
+                    (flags == 3 && !gen_batch_check_depfile(alone_dep, "alone depfile", obj_reason, sizeof(obj_reason))))
+                {
+                    fail_kind = GEN_BATCH_CHECK_ALONE_OUT;
+                }
+                else
                 {
                     const int st_pre = gen_batch_run_driver(cfg, batch_dir, flags, true, "../batch_src/pre/pre.c", NULL, "target.o", out_log, err_log);
                     if (st_pre != 0)
                     {
                         fail_stage = "pre-flags";
                         fail_status = st_pre;
+                        fail_kind = GEN_BATCH_CHECK_PRE_COMPILE;
+                    }
+                    else if (!gen_batch_check_object(batch_obj, "stale predecessor object", obj_reason, sizeof(obj_reason)) ||
+                             (flags == 3 && !gen_batch_check_depfile(batch_dep, "stale predecessor depfile", obj_reason, sizeof(obj_reason))))
+                    {
+                        fail_kind = GEN_BATCH_CHECK_STALE_OUT;
                     }
                     else
                     {
-                        parity_ok = gen_batch_check_object(batch_obj, "stale predecessor object", obj_reason, sizeof(obj_reason)) &&
-                                    (flags != 3 || gen_batch_check_depfile(batch_dep, "stale predecessor depfile", obj_reason, sizeof(obj_reason)));
-                        if (parity_ok)
+                        (void)unlink(pre_obj);
+                        (void)unlink(pre_dep);
+                        const int st_batch = gen_batch_run_driver(cfg, batch_dir, flags, false, "../batch_src/pre/pre.c", "../batch_src/cur/target.c", NULL, out_log, err_log);
+                        if (st_batch != 0)
                         {
-                            (void)unlink(pre_obj);
-                            (void)unlink(pre_dep);
-                            const int st_batch = gen_batch_run_driver(cfg, batch_dir, flags, false, "../batch_src/pre/pre.c", "../batch_src/cur/target.c", NULL, out_log, err_log);
-                            if (st_batch != 0)
-                            {
-                                fail_stage = "batch";
-                                fail_status = st_batch;
-                            }
-                            else
-                            {
-                                parity_ok = gen_batch_check_object(pre_obj, "predecessor object", obj_reason, sizeof(obj_reason)) &&
-                                            (flags != 3 || gen_batch_check_depfile(pre_dep, "predecessor depfile", obj_reason, sizeof(obj_reason))) &&
-                                            gen_batch_compare_files(alone_obj, batch_obj, "object", obj_reason, sizeof(obj_reason)) &&
-                                            (flags != 3 || gen_batch_compare_files(alone_dep, batch_dep, "depfile", obj_reason, sizeof(obj_reason)));
-                            }
+                            fail_stage = "batch";
+                            fail_status = st_batch;
+                            fail_kind = GEN_BATCH_CHECK_BATCH_COMPILE;
+                        }
+                        else if (!gen_batch_check_object(pre_obj, "predecessor object", obj_reason, sizeof(obj_reason)) ||
+                                 (flags == 3 && !gen_batch_check_depfile(pre_dep, "predecessor depfile", obj_reason, sizeof(obj_reason))))
+                        {
+                            fail_kind = GEN_BATCH_CHECK_PRE_OUT;
+                        }
+                        else if (!gen_batch_compare_files(alone_obj, batch_obj, "object", obj_reason, sizeof(obj_reason)))
+                        {
+                            fail_kind = GEN_BATCH_CHECK_TARGET_OBJ;
+                        }
+                        else if (flags == 3 && !gen_batch_compare_files(alone_dep, batch_dep, "depfile", obj_reason, sizeof(obj_reason)))
+                        {
+                            fail_kind = GEN_BATCH_CHECK_TARGET_DEP;
                         }
                     }
                 }
             }
+            const bool parity_ok = fail_kind == GEN_BATCH_CHECK_NONE;
             if (ok && fail_status != 0)
             {
                 if (fail_status == 127 || fail_status < 0)
@@ -3062,14 +3077,14 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
                 {
                     GenVerdict tmp = { 0 };
                     gen_batch_record_fail(&tmp, fail_stage, fail_status, err_log);
-                    group_is_parity = false;
-                    group_fail_status = fail_status;
+                    group_fail_kind = fail_kind;
                     snprintf(group_reason, sizeof(group_reason), "%s", tmp.reason);
                     need_isolate = true;
                 }
                 else
                 {
                     u->in_test[0] = false;
+                    local[0].batch_fail_kind = (uint8_t)fail_kind;
                     gen_batch_record_fail(&local[0], fail_stage, fail_status, err_log);
                 }
             }
@@ -3077,15 +3092,14 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
             {
                 if (!parity_ok && m > 1)
                 {
-                    group_is_parity = true;
-                    group_fail_status = 0;
+                    group_fail_kind = fail_kind;
                     snprintf(group_reason, sizeof(group_reason), "%s", obj_reason);
                     need_isolate = true;
                 }
                 else if (!parity_ok && access(batch_obj, F_OK) != 0)
                 {
                     local[0].result = GEN_WRONG;
-                    local[0].batch_parity_fail = true;
+                    local[0].batch_fail_kind = (uint8_t)fail_kind;
                     snprintf(local[0].reason, BUSTER_GEN_REASON, "%s", obj_reason);
                 }
                 else
@@ -3126,7 +3140,7 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
                     }
                     if (ok && !parity_ok && m == 1 && local[0].result != GEN_CRASH && local[0].result != GEN_MODEL && local[0].result != GEN_DISAGREE)
                     {
-                        local[0].batch_parity_fail = true;
+                        local[0].batch_fail_kind = (uint8_t)fail_kind;
                         if (local[0].result == GEN_WRONG && local[0].reason[0] != '\0')
                         {
                             char val_reason[BUSTER_GEN_REASON];
@@ -3171,51 +3185,34 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
             ok = gen_judge_batch_group(cfg, dir, quick, unit_first, unit_last, scenario, flags, tapes, &one, 1, verdicts);
         }
         bool reproduced = false;
-        const GenResult want_res = group_fail_status == 1 ? GEN_REFUSED : GEN_CRASH;
         uint32_t pick = idx[0];
         bool picked_clean = false;
         for (uint32_t i = 0; ok && i < m; i += 1)
         {
             const GenVerdict* const v = &verdicts[idx[i]];
-            if (group_is_parity)
-            {
-                reproduced = reproduced || v->batch_parity_fail;
-            }
-            else
-            {
-                reproduced = reproduced || v->result == want_res;
-            }
+            reproduced = reproduced || v->batch_fail_kind == (uint8_t)group_fail_kind;
             if (!picked_clean && v->result == GEN_RIGHT)
             {
                 pick = idx[i];
                 picked_clean = true;
             }
         }
-        if (ok && !reproduced)
+        if (ok && !reproduced && group_fail_kind != GEN_BATCH_CHECK_NONE)
         {
-            char cfg_note[96] = "";
-            if (cfg->search.profile != NULL)
+            char seed_note[32] = "";
+            char modes_note[256] = "";
+            if (cfg->search.seed != 0)
             {
-                snprintf(cfg_note, sizeof(cfg_note), " --profile %s --level O%u", cfg->search.profile, (unsigned)cfg->level);
+                snprintf(seed_note, sizeof(seed_note), " --seed %u", (unsigned)cfg->search.seed);
             }
-            if (picked_clean)
+            if (cfg->search.modes != NULL && cfg->search.profile != NULL)
             {
-                verdicts[pick].result = GEN_BESIDE;
-                verdicts[pick].group_only = true;
-                snprintf(verdicts[pick].reason, BUSTER_GEN_REASON,
-                         "right alone; --mode batch-v1 --cases %u..%u --seed %u%s: %.95s",
-                         unit_first, unit_last, (unsigned)cfg->search.seed, cfg_note, group_reason);
+                snprintf(modes_note, sizeof(modes_note), " --modes %s --profile %s --level O%u",
+                         cfg->search.modes, cfg->search.profile, (unsigned)cfg->level);
             }
-            else
-            {
-                char prev[64];
-                snprintf(prev, sizeof(prev), "%.60s", verdicts[pick].reason);
-                verdicts[pick].result = GEN_BESIDE;
-                verdicts[pick].group_only = true;
-                snprintf(verdicts[pick].reason, BUSTER_GEN_REASON,
-                         "%s; group --mode batch-v1 --cases %u..%u --seed %u%s: %.65s",
-                         prev, unit_first, unit_last, (unsigned)cfg->search.seed, cfg_note, group_reason);
-            }
+            snprintf(verdicts[pick].group_reason, sizeof(verdicts[pick].group_reason),
+                     "in `--mode batch-v1 --cases %u..%u%s%s`: %s",
+                     unit_first, unit_last, seed_note, modes_note, group_reason);
         }
     }
     return ok;
@@ -3642,9 +3639,11 @@ static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* n
                 GenCase* const c = &cases[begin + i];
                 c->verdict = verdicts[i];
                 c->tape = tapes[i];
-                if (gen_failed(verdicts[i].result) && verdicts[i].result != GEN_REFUSED && !verdicts[i].group_only)
+                if (gen_failed(verdicts[i].result) && verdicts[i].result != GEN_REFUSED)
                 {
                     const int unit_status = verdicts[i].unit_status;
+                    char saved_group[sizeof(verdicts[i].group_reason)];
+                    memcpy(saved_group, verdicts[i].group_reason, sizeof(saved_group));
                     ok = gen_judge(cfg, cfg->mode, dir, false, &c->tape, 1u, &c->verdict);
                     if (ok && !gen_failed(c->verdict.result))
                     {
@@ -3654,6 +3653,7 @@ static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* n
                                  gen_result_names[verdicts[i].result], verdicts[i].reason);
                     }
                     c->verdict.unit_status = unit_status != 0 ? unit_status : c->verdict.unit_status; // either one fails the run
+                    memcpy(c->verdict.group_reason, saved_group, sizeof(saved_group));
                 }
                 c->judged = ok;
             }
@@ -3720,7 +3720,7 @@ static void gen_emit_events(const GenCfg* cfg, GenMode mode, const GenTape* tape
     if (cfg->search.output != NULL)
     {
         const bool failed = gen_failed(v->result) || v->result == GEN_BESIDE || v->result == GEN_MODEL || (gen_needs_answer(mode, v->result) && !v->ref_crash);
-        if (failed || v->ref_crash || v->unit_status != 0)
+        if (failed || v->ref_crash || v->unit_status != 0 || v->group_reason[0] != '\0')
         {
             Gen* const g = gen_new();
             GenTape copy = *tape;
@@ -3745,6 +3745,11 @@ static void gen_emit_events(const GenCfg* cfg, GenMode mode, const GenTape* tape
                 snprintf(msg, sizeof(msg), "program ended with status %d", v->unit_status);
                 wf_search_event(&cfg->search, token, "crash", cause, msg, g->text);
             }
+            if (v->group_reason[0] != '\0')
+            {
+                snprintf(cause, sizeof(cause), "%s-O%u-group", gen_mode_names[mode], cfg->has_level ? cfg->level : 0);
+                wf_search_event(&cfg->search, token, "beside", cause, v->group_reason, g->text);
+            }
             gen_delete(g);
         }
     }
@@ -3754,6 +3759,7 @@ static void gen_emit_events(const GenCfg* cfg, GenMode mode, const GenTape* tape
 static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, GenKnown* known, uint32_t known_count)
 {
     uint32_t totals[GEN_RESULTS] = { 0u };
+    uint32_t group_beside = 0u;
     uint32_t left_out = 0u;
     uint32_t listed = 0u;
     uint32_t unexpected = 0u;
@@ -3771,6 +3777,15 @@ static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, 
             unexpected += 1u;
             (void)fflush(stdout);
             fprintf(stderr, "the program of the unit that ends with case %u, or of that case alone, answered every case and ended with status %d\n", number, v->unit_status);
+        }
+        if (v->group_reason[0] != '\0')
+        {
+            group_beside += 1u;
+            unexpected += 1u;
+            if (!cfg->quiet)
+            {
+                printf("%s\t%u\tbeside\tgroup\n    %s\n", gen_mode_names[cfg->mode], number, v->group_reason);
+            }
         }
         if (k != NULL)
         {
@@ -3821,7 +3836,7 @@ static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, 
     wf_search_total(&cfg->search, count, completed);
     printf("wf_gen %s: %u cases; clang and gcc completed %u and agree on %u; the compiler under test completed %u: %u right, %u wrong; %u crashed, %u refused\n", gen_mode_names[cfg->mode], count, references,
            references - totals[GEN_DISAGREE], completed, totals[GEN_RIGHT], totals[GEN_WRONG], totals[GEN_CRASH], totals[GEN_REFUSED]);
-    printf("wf_gen %s: %u failures and %u left-out cases are listed; %u failed only beside others; %u unexpected\n", gen_mode_names[cfg->mode], listed, left_out, totals[GEN_BESIDE], unexpected);
+    printf("wf_gen %s: %u failures and %u left-out cases are listed; %u failed only beside others; %u unexpected\n", gen_mode_names[cfg->mode], listed, left_out, totals[GEN_BESIDE] + group_beside, unexpected);
     const bool enough = completed >= (count + 1u) / 2u;
     if (!enough)
     {
@@ -3949,8 +3964,6 @@ static const GenFault gen_faults[] = {
     { "batch-pack", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
     { "batch-flag", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 2, 24, false, false, false },
     { "batch-obj", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
-    { "batch-group-obj", GEN_BATCH_V1, NULL, NULL, GEN_BESIDE, 0, 25, false, true, false },
-    { "batch-group-mix", GEN_BATCH_V1, NULL, NULL, GEN_BESIDE, 0, 25, false, true, false },
     { "wide and", GEN_WIDE, " & ", " | ", GEN_WRONG, 24u, 200u, false, false, false },
     { "trap", GEN_EXPR, " ^ ", " ^ *(volatile int *)0 ^ ", GEN_CRASH, 20u, 40u, false, false, false },
     { "batch", GEN_INIT, "'a'", "'b'", GEN_BESIDE, 0u, 30u, true, true, false },
@@ -3986,6 +3999,8 @@ static int gen_faulty_batch_cc(int argc, char** argv)
     const char* out_path = NULL;
     bool has_drop_def = false;
     bool has_drop_undef = false;
+    bool has_cli_def = false;
+    bool has_md = false;
     for (int i = 4; i < argc; i += 1)
     {
         const char* const a = argv[i];
@@ -4006,6 +4021,8 @@ static int gen_faulty_batch_cc(int argc, char** argv)
             {
                 has_drop_def = has_drop_def || strncmp(a, "-DBATCH_DROP=", 13) == 0;
                 has_drop_undef = has_drop_undef || strcmp(a, "-UBATCH_DROP") == 0;
+                has_cli_def = has_cli_def || strncmp(a, "-DBATCH_CLI=", 12) == 0;
+                has_md = has_md || strcmp(a, "-MD") == 0;
                 flags[flag_count++] = argv[i];
             }
             else if (a[0] != '-' && in_count < 4)
@@ -4029,11 +4046,16 @@ static int gen_faulty_batch_cc(int argc, char** argv)
             }
         }
         bool refuse_single = false;
-        if (strcmp(name, "batch-group-mix") == 0 && out_path == NULL)
+        if (out_path == NULL && (strcmp(name, "batch-group-mix") == 0 || strcmp(name, "batch-group-both-refuse") == 0))
         {
             size_t len = 0;
             char* const text = gen_read(inputs[0], &len);
-            refuse_single = text != NULL && strstr(text, "typedef signed char T;") != NULL && strstr(text, " f1(") == NULL;
+            if (text != NULL && strstr(text, " f1(") == NULL)
+            {
+                refuse_single = strcmp(name, "batch-group-mix") == 0
+                    ? strstr(text, "typedef signed char T;") != NULL
+                    : (!has_cli_def && strstr(text, "batch_sc0_probe()") != NULL);
+            }
             free(text);
         }
         if (refuse_single)
@@ -4119,6 +4141,21 @@ static int gen_faulty_batch_cc(int argc, char** argv)
                 tgt_cmd[tn++] = (char*)inputs[1];
                 tgt_cmd[tn] = NULL;
                 status = gen_exec(tgt_cmd, "/dev/null", "/dev/null", BUSTER_GEN_SECONDS);
+                if (status == 0 && strcmp(name, "batch-group-dep") == 0 && has_md && tgt_text != NULL &&
+                    strstr(tgt_text, " f1(") == NULL && strstr(tgt_text, "batch_sc0_probe()") != NULL &&
+                    strstr(tgt_text, "typedef signed char T;") != NULL)
+                {
+                    FILE* const df = fopen("target.d", "a");
+                    if (df != NULL)
+                    {
+                        fputs("\n# planted-dep-leak\n", df);
+                        status = fclose(df) == 0 ? 0 : 1;
+                    }
+                    else
+                    {
+                        status = 1;
+                    }
+                }
             }
             if (replaced && tgt_text != NULL)
             {
@@ -4206,10 +4243,6 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
     cfg.known = NULL;
     cfg.quiet = true;
     cfg.shrink = fault->longest > 0u ? 3u : 0u;
-    if (fault->mode == GEN_BATCH_V1 && fault->batch)
-    {
-        cfg.search.seed = 5715;
-    }
     const bool passed = cases != NULL && gen_run(&cfg, cases);
     uint32_t found = 0u;
     uint32_t hits = 0u;
@@ -4270,18 +4303,6 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
             ok = ok && !gen_replay(&rep);
             rep.wf_args[1] = "sound";
             ok = ok && gen_replay(&rep);
-        }
-    }
-    else if (fault->mode == GEN_BATCH_V1 && fault->result == GEN_BESIDE)
-    {
-        const bool mixed = strcmp(fault->name, "batch-group-mix") == 0;
-        ok = ok && found == 1 && cases[0].verdict.result == GEN_BESIDE && cases[0].verdict.group_only &&
-             strstr(cases[0].verdict.reason, "--mode batch-v1 --cases 1..25 --seed 5715") != NULL &&
-             strstr(cases[0].verdict.reason, "batch object differs from alone") != NULL &&
-             cases[24].verdict.result == (mixed ? GEN_REFUSED : GEN_RIGHT);
-        for (uint32_t i = 1; ok && i < count - 1; i += 1)
-        {
-            ok = cases[i].verdict.result == GEN_RIGHT;
         }
     }
     printf("  %s %s: %u found, the longest of %u choices: %s\n", gen_mode_names[fault->mode], fault->name, found, longest, ok ? "PASS" : "FAIL");
@@ -4665,6 +4686,226 @@ static bool gen_check_search(GenCfg cfg)
     return ok;
 }
 
+// Executes the backtick-quoted command from GROUP_REASON against SELF and verifies it reproduces WANT.
+static bool gen_replay_group_cmd(const GenCfg* cfg, const char* group_reason, const char* fault_name, const char* out_log, const char* err_log, const char* want)
+{
+    const char* const open = strchr(group_reason, '`');
+    const char* const close = open != NULL ? strchr(open + 1, '`') : NULL;
+    char copy[512];
+    char* argv[48];
+    uint32_t n = 0;
+    bool ok = open != NULL && close != NULL && (size_t)(close - open - 1) < sizeof(copy);
+    if (ok)
+    {
+        memcpy(copy, open + 1, (size_t)(close - open - 1));
+        copy[close - open - 1] = '\0';
+        argv[n++] = (char*)cfg->self;
+        argv[n++] = "run";
+        char* save = NULL;
+        for (char* tok = strtok_r(copy, " ", &save); tok != NULL && n + 10 < BUSTER_GEN_COUNT(argv); tok = strtok_r(NULL, " ", &save))
+        {
+            argv[n++] = tok;
+        }
+        if (fault_name != NULL)
+        {
+            argv[n++] = "--wf-cc";
+            argv[n++] = (char*)cfg->self;
+            argv[n++] = "--wf-arg";
+            argv[n++] = "fault";
+            argv[n++] = "--wf-arg";
+            argv[n++] = (char*)fault_name;
+            argv[n++] = "--wf-arg";
+            argv[n++] = (char*)cfg->clang;
+        }
+        argv[n++] = "--clang";
+        argv[n++] = (char*)cfg->clang;
+        argv[n++] = "--gcc";
+        argv[n++] = (char*)cfg->gcc;
+        argv[n++] = "--jobs";
+        argv[n++] = "1";
+        argv[n] = NULL;
+        const int st = gen_exec(argv, out_log, err_log, BUSTER_GEN_SECONDS);
+        size_t bytes = 0;
+        char* const text = gen_read(out_log, &bytes);
+        ok = st == 1 && text != NULL && strstr(text, want) != NULL;
+        free(text);
+    }
+    return ok;
+}
+
+// Group-only batch isolation: default vs seeded/profile reproducers, depfile-vs-object separation, and dual-refusal preservation.
+static bool gen_check_batch_groups(GenCfg cfg)
+{
+    bool ok = true;
+    GenCase* const cases = calloc(25, sizeof(GenCase));
+    char out_log[PATH_MAX];
+    char err_log[PATH_MAX];
+    char events[PATH_MAX];
+    char modes[PATH_MAX];
+    snprintf(out_log, sizeof(out_log), "%s/group.out", cfg.dir);
+    snprintf(err_log, sizeof(err_log), "%s/group.err", cfg.dir);
+    ok = cases != NULL;
+    // 1. Default seed (no --seed printed) + real subprocess replay of the reported invocation.
+    if (ok)
+    {
+        GenCfg c = cfg;
+        snprintf(events, sizeof(events), "%s/group_default.tsv", cfg.dir);
+        c.wf_cc = cfg.self;
+        c.wf_args[0] = "fault";
+        c.wf_args[1] = "batch-group-obj";
+        c.wf_args[2] = cfg.clang;
+        c.wf_arg_count = 3;
+        c.mode = GEN_BATCH_V1;
+        c.first = 1;
+        c.last = 25;
+        c.known = NULL;
+        c.quiet = true;
+        c.shrink = 0;
+        c.jobs = 1;
+        c.search.events = events;
+        const bool opened = wf_search_open(&c.search, 0);
+        const bool passed = opened && gen_run(&c, cases);
+        const bool closed = opened && wf_search_close(&c.search);
+        size_t ebytes = 0;
+        char* const etext = closed ? gen_read(events, &ebytes) : NULL;
+        ok = closed && !passed && cases[0].verdict.result == GEN_RIGHT &&
+             strstr(cases[0].verdict.group_reason, "`--mode batch-v1 --cases 1..25`") != NULL &&
+             strstr(cases[0].verdict.group_reason, "--seed") == NULL &&
+             strstr(cases[0].verdict.group_reason, "batch object differs from alone") != NULL &&
+             etext != NULL && strstr(etext, "\tbeside\tbatch-v1-O0-group\t") != NULL &&
+             strstr(etext, "\ntotal\t25\t25\n") != NULL &&
+             gen_replay_group_cmd(&cfg, cases[0].verdict.group_reason, "batch-group-obj", out_log, err_log, "batch object differs from alone");
+        for (uint32_t i = 1; ok && i < 25; i += 1)
+        {
+            ok = cases[i].verdict.result == GEN_RIGHT && cases[i].verdict.group_reason[0] == '\0';
+        }
+        free(etext);
+        printf("  batch-v1 batch-group-obj (default seed + replay): %s\n", ok ? "PASS" : "FAIL");
+    }
+    // 2. Seeded + --modes/--profile/--level reproducer + real subprocess replay without extra driver flags.
+    if (ok)
+    {
+        snprintf(modes, sizeof(modes), "%s/group_modes.tsv", cfg.dir);
+        FILE* const mf = fopen(modes, "w");
+        ok = mf != NULL;
+        if (mf != NULL)
+        {
+            fprintf(mf, "vector/base/plain\tO0\t%s\tfault\tsound\t%s\n", cfg.self, cfg.clang);
+            fprintf(mf, "vector/base/plain\tO1\t%s\tfault\tbatch-group-obj\t%s\n", cfg.self, cfg.clang);
+            fprintf(mf, "vector/base/plain\tO2\t%s\tfault\tbatch-group-obj\t%s\n", cfg.self, cfg.clang);
+            fprintf(mf, "vector/base/plain\tO3\t%s\tfault\tbatch-group-obj\t%s\n", cfg.self, cfg.clang);
+            ok = fclose(mf) == 0;
+        }
+        GenCfg c = cfg;
+        c.mode = GEN_BATCH_V1;
+        c.first = 1;
+        c.last = 25;
+        c.known = NULL;
+        c.quiet = true;
+        c.shrink = 0;
+        c.jobs = 1;
+        c.level = 2;
+        c.has_level = true;
+        c.search.seed = 5715;
+        c.search.modes = modes;
+        c.search.profile = "vector/base/plain";
+        memset(cases, 0, 25 * sizeof(GenCase));
+        const bool opened = ok && wf_search_open(&c.search, 2);
+        const bool passed = opened && gen_run(&c, cases);
+        const bool closed = opened && wf_search_close(&c.search);
+        ok = closed && !passed && cases[0].verdict.result == GEN_RIGHT &&
+             strstr(cases[0].verdict.group_reason, "--mode batch-v1 --cases 1..25 --seed 5715 --modes ") != NULL &&
+             strstr(cases[0].verdict.group_reason, "--profile vector/base/plain --level O2") != NULL &&
+             strstr(cases[0].verdict.group_reason, "batch object differs from alone") != NULL &&
+             gen_replay_group_cmd(&cfg, cases[0].verdict.group_reason, NULL, out_log, err_log, "batch object differs from alone");
+        printf("  batch-v1 batch-group-obj (seed + modes/profile replay): %s\n", ok ? "PASS" : "FAIL");
+    }
+    // 3. Cases 19 and 43 (-MD bucket): group object mismatch survives singleton depfile-only mismatch on case 43.
+    if (ok)
+    {
+        GenCfg c = cfg;
+        snprintf(events, sizeof(events), "%s/group_dep.tsv", cfg.dir);
+        c.wf_cc = cfg.self;
+        c.wf_args[0] = "fault";
+        c.wf_args[1] = "batch-group-dep";
+        c.wf_args[2] = cfg.clang;
+        c.wf_arg_count = 3;
+        c.mode = GEN_BATCH_V1;
+        c.first = 19;
+        c.last = 43;
+        c.known = NULL;
+        c.quiet = true;
+        c.shrink = 0;
+        c.jobs = 1;
+        c.search.events = events;
+        memset(cases, 0, 25 * sizeof(GenCase));
+        const bool opened = wf_search_open(&c.search, 0);
+        const bool passed = opened && gen_run(&c, cases);
+        const bool closed = opened && wf_search_close(&c.search);
+        size_t ebytes = 0;
+        char* const etext = closed ? gen_read(events, &ebytes) : NULL;
+        ok = closed && !passed && cases[0].verdict.result == GEN_RIGHT &&
+             strstr(cases[0].verdict.group_reason, "batch object differs from alone") != NULL &&
+             cases[24].verdict.result == GEN_WRONG && cases[24].verdict.batch_fail_kind == GEN_BATCH_CHECK_TARGET_DEP &&
+             strstr(cases[24].verdict.reason, "batch depfile differs") != NULL &&
+             etext != NULL && strstr(etext, "\tbeside\tbatch-v1-O0-group\t") != NULL &&
+             strstr(etext, "batch object differs from alone") != NULL &&
+             strstr(etext, "\twrong\tbatch-v1-O0\t") != NULL &&
+             strstr(etext, "batch depfile differs") != NULL &&
+             strstr(etext, "\ntotal\t25\t25\n") != NULL;
+        for (uint32_t i = 1; ok && i < 24; i += 1)
+        {
+            ok = cases[i].verdict.result == GEN_RIGHT && cases[i].verdict.group_reason[0] == '\0';
+        }
+        free(etext);
+        printf("  batch-v1 batch-group-dep (object vs depfile isolation + events): %s\n", ok ? "PASS" : "FAIL");
+    }
+    // 4. Cases 1 and 25: both refuse alone, differ in object bytes together; keep both refusals, group event and completed=23.
+    if (ok)
+    {
+        GenCfg c = cfg;
+        snprintf(events, sizeof(events), "%s/group_both_refuse.tsv", cfg.dir);
+        c.wf_cc = cfg.self;
+        c.wf_args[0] = "fault";
+        c.wf_args[1] = "batch-group-both-refuse";
+        c.wf_args[2] = cfg.clang;
+        c.wf_arg_count = 3;
+        c.mode = GEN_BATCH_V1;
+        c.first = 1;
+        c.last = 25;
+        c.known = NULL;
+        c.quiet = true;
+        c.shrink = 0;
+        c.jobs = 1;
+        c.search.events = events;
+        memset(cases, 0, 25 * sizeof(GenCase));
+        const bool opened = wf_search_open(&c.search, 0);
+        const bool passed = opened && gen_run(&c, cases);
+        const bool closed = opened && wf_search_close(&c.search);
+        size_t ebytes = 0;
+        char* const etext = closed ? gen_read(events, &ebytes) : NULL;
+        const char* const ref1 = etext != NULL ? strstr(etext, "\trefused\tbatch-v1-O0\t") : NULL;
+        const char* const ref2 = ref1 != NULL ? strstr(ref1 + 1, "\trefused\tbatch-v1-O0\t") : NULL;
+        ok = closed && !passed &&
+             cases[0].verdict.result == GEN_REFUSED && cases[0].verdict.batch_fail_kind == GEN_BATCH_CHECK_ALONE_COMPILE &&
+             strstr(cases[0].verdict.group_reason, "batch object differs from alone") != NULL &&
+             cases[24].verdict.result == GEN_REFUSED && cases[24].verdict.batch_fail_kind == GEN_BATCH_CHECK_ALONE_COMPILE &&
+             cases[24].verdict.group_reason[0] == '\0' &&
+             ref1 != NULL && ref2 != NULL &&
+             strstr(etext, "\tbeside\tbatch-v1-O0-group\t") != NULL &&
+             strstr(etext, "batch object differs from alone") != NULL &&
+             strstr(etext, "\ntotal\t25\t23\n") != NULL;
+        for (uint32_t i = 1; ok && i < 24; i += 1)
+        {
+            ok = cases[i].verdict.result == GEN_RIGHT && cases[i].verdict.group_reason[0] == '\0';
+        }
+        free(etext);
+        printf("  batch-v1 batch-group-both-refuse (dual refusals + group + completed=23): %s\n", ok ? "PASS" : "FAIL");
+    }
+    free(cases);
+    return ok;
+}
+
 static bool gen_self_test(const GenCfg* cfg)
 {
     bool ok = gen_check_tokens();
@@ -4672,6 +4913,7 @@ static bool gen_self_test(const GenCfg* cfg)
     {
         ok = gen_check_fault(*cfg, i) && ok;
     }
+    ok = gen_check_batch_groups(*cfg) && ok;
     ok = gen_check_dropped(*cfg) && ok;
     ok = gen_check_search(*cfg) && ok;
     printf("wf_gen self-test: %s\n", ok ? "PASS" : "FAIL");

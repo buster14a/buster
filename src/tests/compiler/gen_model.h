@@ -1401,6 +1401,19 @@ static inline unsigned char* gen_batch_read_bytes(const char* path, size_t* out_
     return data;
 }
 
+typedef enum GenBatchCheckKind
+{
+    GEN_BATCH_CHECK_NONE = 0,
+    GEN_BATCH_CHECK_ALONE_COMPILE,
+    GEN_BATCH_CHECK_PRE_COMPILE,
+    GEN_BATCH_CHECK_BATCH_COMPILE,
+    GEN_BATCH_CHECK_ALONE_OUT,
+    GEN_BATCH_CHECK_STALE_OUT,
+    GEN_BATCH_CHECK_PRE_OUT,
+    GEN_BATCH_CHECK_TARGET_OBJ,
+    GEN_BATCH_CHECK_TARGET_DEP,
+} GenBatchCheckKind;
+
 static inline bool gen_batch_check_object(const char* path, const char* what, char* reason, size_t cap)
 {
     size_t len = 0;
@@ -1564,7 +1577,8 @@ static inline bool gen_batch_inject_leak(const char* name, const char* pre_text,
             leaked = true;
         }
     }
-    else if ((strcmp(name, "batch-group-obj") == 0 || strcmp(name, "batch-group-mix") == 0) &&
+    else if ((strcmp(name, "batch-group-obj") == 0 || strcmp(name, "batch-group-mix") == 0 ||
+              strcmp(name, "batch-group-dep") == 0 || strcmp(name, "batch-group-both-refuse") == 0) &&
              (strstr(target_text, " f1(") != NULL || strstr(target_text, " c1(") != NULL))
     {
         const size_t len = strlen(target_text);
