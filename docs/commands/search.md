@@ -196,10 +196,11 @@ plants these mistakes on the argument and result sides separately and checks whi
 
 In `pp-v1` the value crossing the call records the result of C17 macro rescanning, token pasting or
 stringification. For example, case 17 wraps stringification with phase-2 line splices:
-`PP_STR(  le\<newline>ft/**/ri\<newline>ght  )` concatenates with `|` and `PP_STR( a   /* c */   b )`.
-Phase 2 removes the line splices, phase 3 turns `/**/` into a single space, and phase 4 normalizes
-whitespace to `"left right|a b"`. Folding every byte and `sizeof(PP_LIT) - 1` with base 131 modulo
-`1000000007` and `bias = 3 * step` gives **225622170** at scale 1 (and **225622173** at scale 2).
+`PP_STR(  le\<newline>ft/**/ri\<newline>ght  )`, `"|"`, and `PP_STR( a   /* c */   b )`.
+Phase 2 deletes the line splices, phase 3 turns `/**/` into a single space, phase 4 stringifies the
+two arguments separately (`"left right"` and `"a b"`), and phase 6 joins the adjacent literals into
+`"left right|a b"`. Starting from 1, folding all `sizeof(PP_LIT) - 1` bytes and then `bias = 3 * step`
+with base 131 modulo `1000000007` gives **225622170** at scale 1 (and **225622173** at scale 2).
 Dropping the comment separator yields `"leftright|a b"` and **103493721** at scale 1.
 
 The [shared tables](../../src/tests/compiler/gen_model.h) draw 576 cases per cycle, crossing nine
