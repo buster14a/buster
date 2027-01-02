@@ -5,16 +5,18 @@
 //
 //   search host
 //   search version-hash [--version v0|v1] [--version-root DIR] [--known FILE] [--modes FILE]
+//   search tool-record [--version v0|v1] [--version-root DIR] [--known FILE] [--search BIN]
+//                 [--wf-gen BIN] [--wf-calls BIN] [--wf-tokfuzz BIN] [--wf-opt-diff BIN] [--out FILE]
 //   search plan   [--version v0|v1] [--repo OWNER/REPO] [--branch NAME] [--revision SHA] [--run-id N]
 //                 [--attempt N] [--guaranteed N] [--spare N] [--budget S] [--seed N] [--modes FILE]
 //                 [--known FILE] [--version-root DIR] [--queue-count N] [--api-base URL]
 //                 [--out-matrix FILE] [--out-tsv FILE] [--github-output FILE]
 //   search run    --seed N --out-dir DIR [--version v0|v1] [--slot N] [--attempt N] [--budget S]
-//                 [--modes FILE] [--known FILE] [--version-root DIR] [--host auto|v3|vector]
-//                 [--revision SHA] [--version-hash HEX] [--modes-hash HEX] [--corpus DIR]
-//                 [--wf-gen BIN] [--wf-calls BIN] [--wf-tokfuzz BIN] [--tokfuzz-list FILE]
-//                 [--wf-opt-diff BIN] [--wf-fuzz BIN] [--clang BIN] [--gcc BIN] [--csmith BIN]
-//                 [--csmith-include DIR] [--tools LIST] [--profiles LIST] [--jobs N]
+//                 [--modes FILE] [--known FILE] [--version-root DIR] [--tools-record FILE]
+//                 [--tools-hash HEX] [--host auto|v3|vector] [--revision SHA] [--version-hash HEX]
+//                 [--modes-hash HEX] [--corpus DIR] [--wf-gen BIN] [--wf-calls BIN] [--wf-tokfuzz BIN]
+//                 [--tokfuzz-list FILE] [--wf-opt-diff BIN] [--wf-fuzz BIN] [--clang BIN] [--gcc BIN]
+//                 [--csmith BIN] [--csmith-include DIR] [--tools LIST] [--profiles LIST] [--jobs N]
 //                 [--batch-cases N] [--max-batches N] [--strict-tools] [--strict-scoring]
 //   search report --out-dir DIR (--in-dir DIR)... [--in-root DIR] [--plan FILE] [--repo OWNER/REPO]
 //                 [--revision SHA] [--known FILE] [--api-base URL] [--issues-file FILE] [--max-issues N]
@@ -23,10 +25,11 @@
 //   search compare-plan --cohort-id ID [--revision SHA] [--snapshot-index N] [--run-id N] [--attempt N]
 //                 [--jobs-per-snapshot N] [--job-budget S] [--cpus N] [--old-version v0|v1]
 //                 [--new-version v0|v1] [--old-version-root DIR] [--new-version-root DIR]
-//                 [--old-known FILE] [--new-known FILE] [--modes FILE] [--seed N]
-//                 [--out-tsv FILE] [--out-matrix FILE]
+//                 [--old-known FILE] [--new-known FILE] [--old-tools-record FILE] [--new-tools-record FILE]
+//                 [--modes FILE] [--seed N] [--out-tsv FILE] [--out-matrix FILE]
 //   search compare-run --cohort-id ID --snapshot-id ID --out-dir DIR --old-seed N --new-seed N
-//                 --budget S --order old-first|new-first [--job N] [--allow-smoke] [run options...]
+//                 --budget S --order old-first|new-first [--job N] [--old-tools-record FILE]
+//                 [--new-tools-record FILE] [--old-search BIN] [--new-search BIN] [--allow-smoke] [run options...]
 //   search compare-aggregate --plan FILE --snapshot-id ID --timestamp-utc N (--in-root DIR | --in-dir DIR...)
 //                 [--out-row FILE] [--out-summary FILE] [--allow-smoke]
 //   search compare-checkpoint --manifest FILE --snapshots FILE --defects FILE [--out-tsv FILE] [--out-md FILE]
@@ -68,6 +71,7 @@
 #define BUSTER_SEARCH_MAX_ARGS 16
 #define BUSTER_SEARCH_LINE_CAP 4096
 #define BUSTER_SEARCH_MAX_IN_DIRS 128
+#define BUSTER_SEARCH_MAX_JOBS 16
 #define BUSTER_SEARCH_MAX_PAGES 200
 #define BUSTER_SEARCH_BUCKET_WITNESSES 16
 #define BUSTER_SEARCH_KEY_HEX 64
@@ -533,6 +537,298 @@ static bool search_write_file(const char* path, const char* data, size_t len)
     {
         ok = fclose(f) == 0 && ok;
     }
+    return ok;
+}
+
+static bool search_is_hex(char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+static bool search_is_sha256_hex(const char* text)
+{
+    bool ok = text != NULL && strlen(text) == 64;
+    for (size_t i = 0; ok && i < 64; i += 1)
+    {
+        ok = search_is_hex(text[i]);
+    }
+    return ok;
+}
+
+static bool search_is_simple_token(const char* text)
+{
+    bool ok = text != NULL && text[0] != '\0';
+    for (const char* p = text; ok && *p != '\0'; p += 1)
+    {
+        const unsigned char c = (unsigned char)*p;
+        ok = c > 0x20 && c < 0x7F && c != '\t' && c != '\n' && c != '\r';
+    }
+    return ok;
+}
+
+static bool search_resolve_exec_path(const char* bin, char out[PATH_MAX])
+{
+    bool ok = false;
+    if (out != NULL)
+    {
+        out[0] = '\0';
+    }
+    if (bin != NULL && bin[0] != '\0' && out != NULL)
+    {
+        struct stat st;
+        if (strchr(bin, '/') != NULL)
+        {
+            if (stat(bin, &st) == 0 && S_ISREG(st.st_mode) && access(bin, X_OK) == 0)
+            {
+                const int n = snprintf(out, PATH_MAX, "%s", bin);
+                ok = n > 0 && (size_t)n < PATH_MAX;
+            }
+        }
+        else
+        {
+            const char* const path_env = getenv("PATH");
+            if (path_env != NULL)
+            {
+                const char* p = path_env;
+                while (!ok && *p != '\0')
+                {
+                    const char* const colon = strchr(p, ':');
+                    const size_t dlen = colon != NULL ? (size_t)(colon - p) : strlen(p);
+                    char cand[PATH_MAX];
+                    const int n = dlen == 0
+                                      ? snprintf(cand, sizeof(cand), "./%s", bin)
+                                      : snprintf(cand, sizeof(cand), "%.*s/%s", (int)dlen, p, bin);
+                    if (n > 0 && (size_t)n < sizeof(cand) &&
+                        stat(cand, &st) == 0 && S_ISREG(st.st_mode) && access(cand, X_OK) == 0)
+                    {
+                        snprintf(out, PATH_MAX, "%s", cand);
+                        ok = true;
+                    }
+                    p = colon != NULL ? colon + 1 : p + dlen;
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+static bool search_self_exe_path(const char* argv0, char out[PATH_MAX])
+{
+    bool ok = false;
+    if (out != NULL)
+    {
+        out[0] = '\0';
+        const ssize_t n = readlink("/proc/self/exe", out, PATH_MAX - 1);
+        struct stat st;
+        if (n > 0 && (size_t)n < PATH_MAX)
+        {
+            out[n] = '\0';
+            ok = stat(out, &st) == 0 && S_ISREG(st.st_mode) && access(out, X_OK) == 0;
+        }
+        if (!ok && argv0 != NULL)
+        {
+            ok = search_resolve_exec_path(argv0, out);
+        }
+    }
+    return ok;
+}
+
+static bool search_sha256_file_hex(const char* path, char hex[65])
+{
+    struct stat st;
+    PerfSha256 h = perf_sha256_start();
+    const bool ok = path != NULL && stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+                    search_sha256_file_into(&h, path);
+    if (ok)
+    {
+        perf_sha256_finish(&h, hex);
+    }
+    return ok;
+}
+
+typedef struct SearchToolRecord SearchToolRecord;
+struct SearchToolRecord
+{
+    SearchVersion version;
+    char version_hash[65];
+    char known_sha256[65];
+    char search_sha256[65];
+    char wf_gen_sha256[65];
+    char wf_calls_sha256[65];
+    char wf_tokfuzz_sha256[65];
+    char wf_opt_diff_sha256[65];
+    char tools_hash[65];
+};
+
+static bool search_compute_tools_hash(const SearchToolRecord* r, char hex[65])
+{
+    char buf[1024];
+    const int n = snprintf(buf, sizeof(buf),
+                           "buster-search-tools-record-0\n"
+                           "version\t%s\n"
+                           "version_hash\t%s\n"
+                           "known_sha256\t%s\n"
+                           "search_sha256\t%s\n"
+                           "wf_gen_sha256\t%s\n"
+                           "wf_calls_sha256\t%s\n"
+                           "wf_tokfuzz_sha256\t%s\n"
+                           "wf_opt_diff_sha256\t%s\n",
+                           search_version_name(r->version), r->version_hash, r->known_sha256,
+                           r->search_sha256, r->wf_gen_sha256, r->wf_calls_sha256,
+                           r->wf_tokfuzz_sha256, r->wf_opt_diff_sha256);
+    return n > 0 && (size_t)n < sizeof(buf) && search_sha256_bytes(buf, (size_t)n, hex);
+}
+
+static bool search_load_tool_record(const char* path, SearchToolRecord* r)
+{
+    memset(r, 0, sizeof(*r));
+    char* const text = search_read_file(path, NULL);
+    bool ok = text != NULL;
+    uint32_t seen = 0;
+    char* p = text;
+    while (ok && p != NULL && *p != '\0')
+    {
+        char* const nl = strchr(p, '\n');
+        if (nl != NULL)
+        {
+            *nl = '\0';
+        }
+        ok = strchr(p, '\r') == NULL;
+        if (ok && p[0] != '#' && p[0] != '\0')
+        {
+            char* const tab = strchr(p, '\t');
+            ok = tab != NULL && strchr(tab + 1, '\t') == NULL;
+            if (ok)
+            {
+                *tab = '\0';
+                const char* const val = tab + 1;
+                uint32_t bit = 32;
+                if (strcmp(p, "version") == 0)
+                {
+                    bit = 0;
+                    ok = search_parse_version(val, &r->version);
+                }
+                else if (strcmp(p, "version_hash") == 0)
+                {
+                    bit = 1;
+                    ok = search_is_sha256_hex(val);
+                    snprintf(r->version_hash, sizeof(r->version_hash), "%s", val);
+                }
+                else if (strcmp(p, "known_sha256") == 0)
+                {
+                    bit = 2;
+                    ok = search_is_sha256_hex(val);
+                    snprintf(r->known_sha256, sizeof(r->known_sha256), "%s", val);
+                }
+                else if (strcmp(p, "search_sha256") == 0)
+                {
+                    bit = 3;
+                    ok = search_is_sha256_hex(val);
+                    snprintf(r->search_sha256, sizeof(r->search_sha256), "%s", val);
+                }
+                else if (strcmp(p, "wf_gen_sha256") == 0)
+                {
+                    bit = 4;
+                    ok = search_is_sha256_hex(val);
+                    snprintf(r->wf_gen_sha256, sizeof(r->wf_gen_sha256), "%s", val);
+                }
+                else if (strcmp(p, "wf_calls_sha256") == 0)
+                {
+                    bit = 5;
+                    ok = search_is_sha256_hex(val);
+                    snprintf(r->wf_calls_sha256, sizeof(r->wf_calls_sha256), "%s", val);
+                }
+                else if (strcmp(p, "wf_tokfuzz_sha256") == 0)
+                {
+                    bit = 6;
+                    ok = search_is_sha256_hex(val);
+                    snprintf(r->wf_tokfuzz_sha256, sizeof(r->wf_tokfuzz_sha256), "%s", val);
+                }
+                else if (strcmp(p, "wf_opt_diff_sha256") == 0)
+                {
+                    bit = 7;
+                    ok = search_is_sha256_hex(val);
+                    snprintf(r->wf_opt_diff_sha256, sizeof(r->wf_opt_diff_sha256), "%s", val);
+                }
+                else if (strcmp(p, "tools_hash") == 0)
+                {
+                    bit = 8;
+                    ok = search_is_sha256_hex(val);
+                    snprintf(r->tools_hash, sizeof(r->tools_hash), "%s", val);
+                }
+                else
+                {
+                    ok = false;
+                }
+                if (ok)
+                {
+                    ok = bit < 9 && (seen & ((uint32_t)1 << bit)) == 0;
+                    seen |= (uint32_t)1 << bit;
+                }
+            }
+        }
+        if (nl == NULL)
+        {
+            break;
+        }
+        p = nl + 1;
+    }
+    char computed[65] = { 0 };
+    ok = ok && seen == (((uint32_t)1 << 9) - 1) &&
+         search_compute_tools_hash(r, computed) &&
+         strcmp(computed, r->tools_hash) == 0;
+    free(text);
+    return ok;
+}
+
+static bool search_verify_one_tool(const char* label, const char* bin, const char* expected_sha, char resolved[PATH_MAX])
+{
+    char actual[65] = { 0 };
+    bool ok = search_resolve_exec_path(bin, resolved) && search_sha256_file_hex(resolved, actual);
+    if (!ok)
+    {
+        fprintf(stderr, "search: frozen tool %s unavailable (%s)\n", label, bin != NULL ? bin : "(null)");
+    }
+    else if (strcmp(actual, expected_sha) != 0)
+    {
+        fprintf(stderr, "search: frozen tool %s SHA-256 mismatch for %s (expected %s, got %s)\n",
+                label, resolved, expected_sha, actual);
+        ok = false;
+    }
+    return ok;
+}
+
+static bool search_verify_tools_against_record(
+    const SearchToolRecord* r,
+    const char* known_path,
+    const char* search_bin,
+    const char* wf_gen,
+    const char* wf_calls,
+    const char* wf_tokfuzz,
+    const char* wf_opt_diff,
+    char res_search[PATH_MAX],
+    char res_gen[PATH_MAX],
+    char res_calls[PATH_MAX],
+    char res_tokfuzz[PATH_MAX],
+    char res_opt_diff[PATH_MAX])
+{
+    char known_sha[65] = { 0 };
+    bool ok = search_sha256_file_hex(known_path, known_sha);
+    if (!ok)
+    {
+        fprintf(stderr, "search: frozen known.tsv unavailable (%s)\n", known_path != NULL ? known_path : "(null)");
+    }
+    else if (strcmp(known_sha, r->known_sha256) != 0)
+    {
+        fprintf(stderr, "search: frozen known.tsv SHA-256 mismatch (expected %s, got %s)\n", r->known_sha256, known_sha);
+        ok = false;
+    }
+    ok = ok &&
+         search_verify_one_tool("search", search_bin, r->search_sha256, res_search) &&
+         search_verify_one_tool("wf_gen", wf_gen, r->wf_gen_sha256, res_gen) &&
+         search_verify_one_tool("wf_calls", wf_calls, r->wf_calls_sha256, res_calls) &&
+         search_verify_one_tool("wf_tokfuzz", wf_tokfuzz, r->wf_tokfuzz_sha256, res_tokfuzz) &&
+         search_verify_one_tool("wf_opt_diff", wf_opt_diff, r->wf_opt_diff_sha256, res_opt_diff);
     return ok;
 }
 
@@ -1114,11 +1410,6 @@ static const SearchKnownRule* search_match_known(const SearchKnown* known, const
         }
     }
     return found;
-}
-
-static bool search_is_hex(char c)
-{
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
 // Normalizes volatile case-specific details (temp file paths, line/column numbers, hex literals/addresses,
@@ -2661,6 +2952,9 @@ struct SearchRunCfg
     const char* modes_path;
     const char* known_path;
     const char* version_root;
+    bool has_version_root;
+    const char* tools_record;
+    const char* tools_hash;
     const char* host_opt;
     const char* revision;
     const char* version_hash;
@@ -2685,37 +2979,8 @@ struct SearchRunCfg
 
 static bool search_bin_available(const char* bin)
 {
-    bool ok = false;
-    if (bin != NULL && bin[0] != '\0')
-    {
-        if (strchr(bin, '/') != NULL)
-        {
-            ok = access(bin, X_OK) == 0;
-        }
-        else
-        {
-            const char* const path_env = getenv("PATH");
-            if (path_env != NULL)
-            {
-                const char* p = path_env;
-                while (!ok && *p != '\0')
-                {
-                    const char* const colon = strchr(p, ':');
-                    const size_t dlen = colon != NULL ? (size_t)(colon - p) : strlen(p);
-                    char cand[PATH_MAX];
-                    const int n = dlen == 0
-                                      ? snprintf(cand, sizeof(cand), "./%s", bin)
-                                      : snprintf(cand, sizeof(cand), "%.*s/%s", (int)dlen, p, bin);
-                    if (n > 0 && (size_t)n < sizeof(cand) && access(cand, X_OK) == 0)
-                    {
-                        ok = true;
-                    }
-                    p = colon != NULL ? colon + 1 : p + dlen;
-                }
-            }
-        }
-    }
-    return ok;
+    char resolved[PATH_MAX];
+    return search_resolve_exec_path(bin, resolved);
 }
 
 static bool search_validate_tools_csv(const char* csv)
@@ -3888,7 +4153,7 @@ static int search_cmd_run(int argc, char** argv)
         }
         else if (strcmp(k, "--jobs") == 0)
         {
-            ok = search_parse_u64(v, &num) && num >= 1 && num <= 16;
+            ok = search_parse_u64(v, &num) && num >= 1 && num <= BUSTER_SEARCH_MAX_JOBS;
             cfg.jobs = (uint32_t)num;
         }
         else if (strcmp(k, "--batch-cases") == 0)
@@ -3912,6 +4177,16 @@ static int search_cmd_run(int argc, char** argv)
         else if (strcmp(k, "--version-root") == 0)
         {
             cfg.version_root = v;
+            cfg.has_version_root = true;
+        }
+        else if (strcmp(k, "--tools-record") == 0)
+        {
+            cfg.tools_record = v;
+        }
+        else if (strcmp(k, "--tools-hash") == 0)
+        {
+            ok = search_is_sha256_hex(v);
+            cfg.tools_hash = v;
         }
         else if (strcmp(k, "--host") == 0)
         {
@@ -3997,13 +4272,64 @@ static int search_cmd_run(int argc, char** argv)
     ok = ok && cfg.seed != 0 && cfg.out_dir != NULL;
     SearchModes modes;
     SearchKnown known;
+    SearchToolRecord tool_rec = { 0 };
+    bool tools_verified = false;
     char computed_vhash[65] = { 0 };
+    char computed_thash[65] = "none";
     char computed_mhash[65] = { 0 };
+    char self_exe[PATH_MAX] = { 0 };
+    char res_search[PATH_MAX] = { 0 };
+    char res_gen[PATH_MAX] = { 0 };
+    char res_calls[PATH_MAX] = { 0 };
+    char res_tokfuzz[PATH_MAX] = { 0 };
+    char res_opt_diff[PATH_MAX] = { 0 };
     ok = ok &&
          search_load_modes(cfg.modes_path, &modes) &&
          search_load_known(cfg.known_path, &known) &&
-         search_version_hash_for(cfg.version, cfg.version_root, cfg.known_path, computed_vhash) &&
          search_modes_hash(cfg.modes_path, computed_mhash);
+    if (ok && cfg.tools_record != NULL)
+    {
+        ok = search_load_tool_record(cfg.tools_record, &tool_rec) &&
+             tool_rec.version == cfg.version &&
+             search_self_exe_path(argv[0], self_exe) &&
+             search_verify_tools_against_record(&tool_rec, cfg.known_path, self_exe,
+                                                cfg.wf_gen, cfg.wf_calls, cfg.wf_tokfuzz, cfg.wf_opt_diff,
+                                                res_search, res_gen, res_calls, res_tokfuzz, res_opt_diff);
+        if (ok && cfg.has_version_root)
+        {
+            char root_vhash[65] = { 0 };
+            ok = search_version_hash_for(cfg.version, cfg.version_root, cfg.known_path, root_vhash) &&
+                 strcmp(root_vhash, tool_rec.version_hash) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "search run: version-root hash does not match tools record (%s)\n", tool_rec.version_hash);
+            }
+        }
+        if (ok && cfg.tools_hash != NULL && strcmp(cfg.tools_hash, tool_rec.tools_hash) != 0)
+        {
+            fprintf(stderr, "search run: tools-hash mismatch (supplied %s, record %s)\n", cfg.tools_hash, tool_rec.tools_hash);
+            ok = false;
+        }
+        if (ok)
+        {
+            snprintf(computed_vhash, sizeof(computed_vhash), "%s", tool_rec.version_hash);
+            snprintf(computed_thash, sizeof(computed_thash), "%s", tool_rec.tools_hash);
+            cfg.wf_gen = res_gen;
+            cfg.wf_calls = res_calls;
+            cfg.wf_tokfuzz = res_tokfuzz;
+            cfg.wf_opt_diff = res_opt_diff;
+            tools_verified = true;
+        }
+    }
+    else if (ok)
+    {
+        if (cfg.tools_hash != NULL)
+        {
+            fprintf(stderr, "search run: --tools-hash requires --tools-record\n");
+            ok = false;
+        }
+        ok = ok && search_version_hash_for(cfg.version, cfg.version_root, cfg.known_path, computed_vhash);
+    }
     if (ok && cfg.version_hash != NULL && strcmp(cfg.version_hash, computed_vhash) != 0)
     {
         fprintf(stderr, "search run: version-hash mismatch (supplied %s, computed %s)\n", cfg.version_hash, computed_vhash);
@@ -4018,6 +4344,7 @@ static int search_cmd_run(int argc, char** argv)
     {
         const char* const host = strcmp(cfg.host_opt, "auto") == 0 ? (search_host_is_vector() ? "vector" : "v3") : cfg.host_opt;
         const char* const vhash = computed_vhash;
+        const char* const thash = computed_thash;
         const char* const mhash = computed_mhash;
         char default_fuzz[64];
         snprintf(default_fuzz, sizeof(default_fuzz), "build/wf_fuzz_opt_%s", host);
@@ -4137,7 +4464,8 @@ static int search_cmd_run(int argc, char** argv)
         {
             snprintf(missing_tools, sizeof(missing_tools), "none");
         }
-        const bool scoring_eligible = strcmp(effective_tools, "gen,calls,tokfuzz,csmith,fuzz") == 0 &&
+        const bool scoring_eligible = tools_verified &&
+                                      strcmp(effective_tools, "gen,calls,tokfuzz,csmith,fuzz") == 0 &&
                                       strcmp(missing_tools, "none") == 0 &&
                                       all_host_profiles &&
                                       cfg.max_batches == 0 &&
@@ -4162,8 +4490,8 @@ static int search_cmd_run(int argc, char** argv)
         }
         if (ok && cfg.strict_scoring && !scoring_eligible)
         {
-            fprintf(stderr, "search run: workload is not scoring-eligible (tools=%s missing=%s all_profiles=%u max_batches=%u batch_cases=%u)\n",
-                    effective_tools, missing_tools, all_host_profiles ? 1 : 0, cfg.max_batches, cfg.batch_cases);
+            fprintf(stderr, "search run: workload is not scoring-eligible (tools_verified=%u tools=%s missing=%s all_profiles=%u max_batches=%u batch_cases=%u)\n",
+                    tools_verified ? 1 : 0, effective_tools, missing_tools, all_host_profiles ? 1 : 0, cfg.max_batches, cfg.batch_cases);
             ok = false;
         }
         FILE* const events_out = ok ? fopen(events_path, "wb") : NULL;
@@ -4282,6 +4610,11 @@ static int search_cmd_run(int argc, char** argv)
                 {
                     break;
                 }
+                const bool tail_guard = cfg.budget >= 240 && batch > 0 && rem < 60.0;
+                if (tail_guard && !use_fuzz)
+                {
+                    break;
+                }
                 const uint32_t pass = batch / task_count;
                 const uint32_t t_idx = (cfg.slot * 3 + batch) % task_count;
                 const SearchTask* const task = &tasks[t_idx];
@@ -4296,7 +4629,12 @@ static int search_cmd_run(int argc, char** argv)
                 bool batch_complete = true;
                 bool batch_setup_err = false;
                 static const uint32_t g2_cycles[6] = { 56, 320, 576, 384, 896, 384 };
-                if (task->tool_kind == 0)
+                if (tail_guard)
+                {
+                    const uint32_t fslice = slice > 20 ? 20 : slice;
+                    batch_complete = search_run_fuzz_slice(&cfg, &known, events_out, &cands, &stats, host, work_dir, batch, bseed, fslice);
+                }
+                else if (task->tool_kind == 0)
                 {
                     const uint32_t gm = task->sub_idx < 9 ? task->sub_idx : (task->sub_idx % 3);
                     const uint32_t lv = (pass + task->profile_idx + gm + cfg.slot) % 4;
@@ -4461,7 +4799,7 @@ static int search_cmd_run(int argc, char** argv)
             SearchBuf run_tsv = { 0 };
             char rbuf[2560];
             snprintf(rbuf, sizeof(rbuf),
-                     "revision\t%s\nversion\t%s\nversion_hash\t%s\nmodes_hash\t%s\nhost\t%s\nslot\t%u\nattempt\t%u\nseed\t%u\nbudget_sec\t%u\njobs\t%u\n"
+                     "revision\t%s\nversion\t%s\nversion_hash\t%s\ntools_hash\t%s\nmodes_hash\t%s\nhost\t%s\nslot\t%u\nattempt\t%u\nseed\t%u\nbudget_sec\t%u\njobs\t%u\n"
                      "discover_sec\t%.2f\nshrink_sec\t%.2f\nwall_sec\t%.2f\ncpu_hours\t%.4f\nchild_cpu_sec\t%.3f\nchild_cpu_hours\t%.6f\n"
                      "effective_tools\t%s\nmissing_tools\t%s\neffective_profiles\t%s\nall_host_profiles\t%u\n"
                      "max_batches\t%u\nbatch_cases\t%u\nscoring_eligible\t%u\n"
@@ -4472,7 +4810,7 @@ static int search_cmd_run(int argc, char** argv)
                      "new_refused\t%" PRIu64 "\nnew_fallback\t%" PRIu64 "\nnew_reportable_hits\t%" PRIu64 "\n"
                      "bucket_overflow\t%" PRIu64 "\n"
                      "unique_candidates\t%u\nshrunk_candidates\t%" PRIu64 "\n",
-                     cfg.revision, search_version_name(cfg.version), vhash, mhash, host, cfg.slot, cfg.attempt, cfg.seed, cfg.budget, cfg.jobs,
+                     cfg.revision, search_version_name(cfg.version), vhash, thash, mhash, host, cfg.slot, cfg.attempt, cfg.seed, cfg.budget, cfg.jobs,
                      discover_elapsed, shrink_elapsed, wall_elapsed, (wall_elapsed * (double)cfg.jobs) / 3600.0,
                      child_cpu_clean, child_cpu_clean / 3600.0,
                      effective_tools, missing_tools, effective_profiles, all_host_profiles ? 1 : 0,
@@ -4597,6 +4935,7 @@ struct SearchSlotMeta
     char version[16];
     char revision[64];
     char version_hash[65];
+    char tools_hash[65];
     char modes_hash[65];
     char effective_tools[128];
     char missing_tools[128];
@@ -4841,6 +5180,10 @@ static void search_read_slot_meta(const char* dir, SearchSlotMeta* meta)
                 {
                     snprintf(meta->version_hash, sizeof(meta->version_hash), "%s", val);
                 }
+                else if (strcmp(p, "tools_hash") == 0)
+                {
+                    snprintf(meta->tools_hash, sizeof(meta->tools_hash), "%s", val);
+                }
                 else if (strcmp(p, "modes_hash") == 0)
                 {
                     snprintf(meta->modes_hash, sizeof(meta->modes_hash), "%s", val);
@@ -4864,7 +5207,7 @@ static void search_read_slot_meta(const char* dir, SearchSlotMeta* meta)
                     meta->budget_sec = (uint32_t)num;
                     meta->has_budget = true;
                 }
-                else if (strcmp(p, "jobs") == 0 && search_parse_u64(val, &num) && num >= 1 && num <= 16)
+                else if (strcmp(p, "jobs") == 0 && search_parse_u64(val, &num) && num >= 1 && num <= BUSTER_SEARCH_MAX_JOBS)
                 {
                     meta->jobs = (uint32_t)num;
                     meta->has_jobs = true;
@@ -5927,29 +6270,8 @@ static int search_cmd_cohort(int argc, char** argv)
 }
 
 // ---------------------------------------------------------------------------
-// 8b. Subcommands: version-hash, compare-plan, compare-run, compare (#5715 G2)
+// 8b. Subcommands: version-hash, tool-record, compare-plan, compare-run, compare (#5715 G2)
 // ---------------------------------------------------------------------------
-
-static bool search_is_sha256_hex(const char* text)
-{
-    bool ok = text != NULL && strlen(text) == 64;
-    for (size_t i = 0; ok && i < 64; i += 1)
-    {
-        ok = search_is_hex(text[i]);
-    }
-    return ok;
-}
-
-static bool search_is_simple_token(const char* text)
-{
-    bool ok = text != NULL && text[0] != '\0';
-    for (const char* p = text; ok && *p != '\0'; p += 1)
-    {
-        const unsigned char c = (unsigned char)*p;
-        ok = c > 0x20 && c < 0x7F && c != '\t' && c != '\n' && c != '\r';
-    }
-    return ok;
-}
 
 static uint32_t search_derive_compare_seed(
     const char* cohort_id,
@@ -6035,6 +6357,123 @@ static int search_cmd_version_hash(int argc, char** argv)
     return ok ? 0 : 1;
 }
 
+static int search_cmd_tool_record(int argc, char** argv)
+{
+    SearchVersion version = SEARCH_VERSION_V0;
+    const char* version_root = ".";
+    const char* known_path = "src/samples/compiler/search/known.tsv";
+    const char* search_bin = NULL;
+    const char* wf_gen = "build/wf_gen";
+    const char* wf_calls = "build/wf_calls";
+    const char* wf_tokfuzz = "build/wf_tokfuzz";
+    const char* wf_opt_diff = "build/wf_opt_diff";
+    const char* out_path = NULL;
+    bool ok = true;
+    for (int i = 2; ok && i < argc; i += 2)
+    {
+        const char* const k = argv[i];
+        const char* const v = i + 1 < argc ? argv[i + 1] : NULL;
+        ok = v != NULL;
+        if (!ok)
+        {
+            fprintf(stderr, "search tool-record: missing value for %s\n", k);
+        }
+        else if (strcmp(k, "--version") == 0)
+        {
+            ok = search_parse_version(v, &version);
+        }
+        else if (strcmp(k, "--version-root") == 0)
+        {
+            version_root = v;
+        }
+        else if (strcmp(k, "--known") == 0)
+        {
+            known_path = v;
+        }
+        else if (strcmp(k, "--search") == 0)
+        {
+            search_bin = v;
+        }
+        else if (strcmp(k, "--wf-gen") == 0)
+        {
+            wf_gen = v;
+        }
+        else if (strcmp(k, "--wf-calls") == 0)
+        {
+            wf_calls = v;
+        }
+        else if (strcmp(k, "--wf-tokfuzz") == 0)
+        {
+            wf_tokfuzz = v;
+        }
+        else if (strcmp(k, "--wf-opt-diff") == 0)
+        {
+            wf_opt_diff = v;
+        }
+        else if (strcmp(k, "--out") == 0)
+        {
+            out_path = v;
+        }
+        else
+        {
+            fprintf(stderr, "search tool-record: unknown option %s\n", k);
+            ok = false;
+        }
+    }
+    SearchKnown known;
+    SearchToolRecord rec = {
+        .version = version,
+    };
+    char self_bin[PATH_MAX] = { 0 };
+    char r_search[PATH_MAX] = { 0 };
+    char r_gen[PATH_MAX] = { 0 };
+    char r_calls[PATH_MAX] = { 0 };
+    char r_tokfuzz[PATH_MAX] = { 0 };
+    char r_opt_diff[PATH_MAX] = { 0 };
+    if (ok && search_bin == NULL)
+    {
+        ok = search_self_exe_path(argv[0], self_bin);
+        search_bin = self_bin;
+    }
+    ok = ok &&
+         search_load_known(known_path, &known) &&
+         search_version_hash_for(version, version_root, known_path, rec.version_hash) &&
+         search_sha256_file_hex(known_path, rec.known_sha256) &&
+         search_resolve_exec_path(search_bin, r_search) && search_sha256_file_hex(r_search, rec.search_sha256) &&
+         search_resolve_exec_path(wf_gen, r_gen) && search_sha256_file_hex(r_gen, rec.wf_gen_sha256) &&
+         search_resolve_exec_path(wf_calls, r_calls) && search_sha256_file_hex(r_calls, rec.wf_calls_sha256) &&
+         search_resolve_exec_path(wf_tokfuzz, r_tokfuzz) && search_sha256_file_hex(r_tokfuzz, rec.wf_tokfuzz_sha256) &&
+         search_resolve_exec_path(wf_opt_diff, r_opt_diff) && search_sha256_file_hex(r_opt_diff, rec.wf_opt_diff_sha256) &&
+         search_compute_tools_hash(&rec, rec.tools_hash);
+    if (ok)
+    {
+        char buf[1024];
+        const int n = snprintf(buf, sizeof(buf),
+                               "version\t%s\n"
+                               "version_hash\t%s\n"
+                               "known_sha256\t%s\n"
+                               "search_sha256\t%s\n"
+                               "wf_gen_sha256\t%s\n"
+                               "wf_calls_sha256\t%s\n"
+                               "wf_tokfuzz_sha256\t%s\n"
+                               "wf_opt_diff_sha256\t%s\n"
+                               "tools_hash\t%s\n",
+                               search_version_name(rec.version), rec.version_hash, rec.known_sha256,
+                               rec.search_sha256, rec.wf_gen_sha256, rec.wf_calls_sha256,
+                               rec.wf_tokfuzz_sha256, rec.wf_opt_diff_sha256, rec.tools_hash);
+        ok = n > 0 && (size_t)n < sizeof(buf);
+        if (ok && out_path != NULL)
+        {
+            ok = search_write_file(out_path, buf, (size_t)n);
+        }
+        else if (ok)
+        {
+            fputs(buf, stdout);
+        }
+    }
+    return ok ? 0 : 1;
+}
+
 typedef struct SearchComparePlanCfg SearchComparePlanCfg;
 struct SearchComparePlanCfg
 {
@@ -6050,8 +6489,12 @@ struct SearchComparePlanCfg
     SearchVersion new_version;
     const char* old_version_root;
     const char* new_version_root;
+    bool has_old_version_root;
+    bool has_new_version_root;
     const char* old_known_path;
     const char* new_known_path;
+    const char* old_tools_record;
+    const char* new_tools_record;
     const char* modes_path;
     uint32_t fixed_seed;
     const char* out_tsv;
@@ -6122,7 +6565,7 @@ static int search_cmd_compare_plan(int argc, char** argv)
         }
         else if (strcmp(k, "--cpus") == 0)
         {
-            ok = search_parse_u64(v, &num) && num >= 1 && num <= 64;
+            ok = search_parse_u64(v, &num) && num >= 1 && num <= BUSTER_SEARCH_MAX_JOBS;
             cfg.cpus = (uint32_t)num;
         }
         else if (strcmp(k, "--old-version") == 0)
@@ -6136,10 +6579,12 @@ static int search_cmd_compare_plan(int argc, char** argv)
         else if (strcmp(k, "--old-version-root") == 0)
         {
             cfg.old_version_root = v;
+            cfg.has_old_version_root = true;
         }
         else if (strcmp(k, "--new-version-root") == 0)
         {
             cfg.new_version_root = v;
+            cfg.has_new_version_root = true;
         }
         else if (strcmp(k, "--old-known") == 0)
         {
@@ -6148,6 +6593,14 @@ static int search_cmd_compare_plan(int argc, char** argv)
         else if (strcmp(k, "--new-known") == 0)
         {
             cfg.new_known_path = v;
+        }
+        else if (strcmp(k, "--old-tools-record") == 0)
+        {
+            cfg.old_tools_record = v;
+        }
+        else if (strcmp(k, "--new-tools-record") == 0)
+        {
+            cfg.new_tools_record = v;
         }
         else if (strcmp(k, "--modes") == 0)
         {
@@ -6171,23 +6624,68 @@ static int search_cmd_compare_plan(int argc, char** argv)
             ok = false;
         }
     }
-    ok = ok && cfg.cohort_id != NULL && cfg.cohort_id[0] != '\0';
+    ok = ok && cfg.cohort_id != NULL && cfg.cohort_id[0] != '\0' &&
+         ((cfg.old_tools_record == NULL) == (cfg.new_tools_record == NULL));
     SearchModes modes;
     SearchKnown old_known;
     SearchKnown new_known;
+    SearchToolRecord old_rec = { 0 };
+    SearchToolRecord new_rec = { 0 };
     char old_vhash[65] = { 0 };
     char new_vhash[65] = { 0 };
+    char old_thash[65] = "none";
+    char new_thash[65] = "none";
     char mhash[65] = { 0 };
     ok = ok &&
          search_load_modes(cfg.modes_path, &modes) &&
          search_load_known(cfg.old_known_path, &old_known) &&
          search_load_known(cfg.new_known_path, &new_known) &&
-         search_version_hash_for(cfg.old_version, cfg.old_version_root, cfg.old_known_path, old_vhash) &&
-         search_version_hash_for(cfg.new_version, cfg.new_version_root, cfg.new_known_path, new_vhash) &&
          search_modes_hash(cfg.modes_path, mhash);
+    if (ok && cfg.old_tools_record != NULL)
+    {
+        char old_ksha[65] = { 0 };
+        char new_ksha[65] = { 0 };
+        ok = search_load_tool_record(cfg.old_tools_record, &old_rec) &&
+             search_load_tool_record(cfg.new_tools_record, &new_rec) &&
+             old_rec.version == cfg.old_version &&
+             new_rec.version == cfg.new_version &&
+             search_sha256_file_hex(cfg.old_known_path, old_ksha) &&
+             search_sha256_file_hex(cfg.new_known_path, new_ksha) &&
+             strcmp(old_ksha, old_rec.known_sha256) == 0 &&
+             strcmp(new_ksha, new_rec.known_sha256) == 0;
+        if (ok && cfg.has_old_version_root)
+        {
+            char chk[65] = { 0 };
+            ok = search_version_hash_for(cfg.old_version, cfg.old_version_root, cfg.old_known_path, chk) &&
+                 strcmp(chk, old_rec.version_hash) == 0;
+        }
+        if (ok && cfg.has_new_version_root)
+        {
+            char chk[65] = { 0 };
+            ok = search_version_hash_for(cfg.new_version, cfg.new_version_root, cfg.new_known_path, chk) &&
+                 strcmp(chk, new_rec.version_hash) == 0;
+        }
+        if (ok)
+        {
+            snprintf(old_vhash, sizeof(old_vhash), "%s", old_rec.version_hash);
+            snprintf(new_vhash, sizeof(new_vhash), "%s", new_rec.version_hash);
+            snprintf(old_thash, sizeof(old_thash), "%s", old_rec.tools_hash);
+            snprintf(new_thash, sizeof(new_thash), "%s", new_rec.tools_hash);
+        }
+    }
+    else if (ok)
+    {
+        ok = search_version_hash_for(cfg.old_version, cfg.old_version_root, cfg.old_known_path, old_vhash) &&
+             search_version_hash_for(cfg.new_version, cfg.new_version_root, cfg.new_known_path, new_vhash);
+    }
     if (ok && strcmp(old_vhash, new_vhash) == 0)
     {
         fprintf(stderr, "search compare-plan: old and new version hashes are identical (%s)\n", old_vhash);
+        ok = false;
+    }
+    if (ok && cfg.old_tools_record != NULL && strcmp(old_thash, new_thash) == 0)
+    {
+        fprintf(stderr, "search compare-plan: old and new tools hashes are identical (%s)\n", old_thash);
         ok = false;
     }
     if (ok)
@@ -6201,18 +6699,19 @@ static int search_cmd_compare_plan(int argc, char** argv)
         const double snapshot_shrink_cpu_each = ((double)cfg.jobs_per_snapshot * (double)shrink_each * (double)cfg.cpus) / 3600.0;
         SearchBuf tsv = { 0 };
         SearchBuf matrix = { 0 };
-        char hdr[1536];
+        char hdr[1792];
         snprintf(hdr, sizeof(hdr),
                  "cohort_id\t%s\nrevision\t%s\nsnapshot_index\t%u\nrun_id\t%" PRIu64 "\nattempt\t%u\n"
-                 "old_version\t%s\nold_version_hash\t%s\nnew_version\t%s\nnew_version_hash\t%s\nmodes_hash\t%s\n"
+                 "old_version\t%s\nold_version_hash\t%s\nold_tools_hash\t%s\n"
+                 "new_version\t%s\nnew_version_hash\t%s\nnew_tools_hash\t%s\nmodes_hash\t%s\n"
                  "jobs_per_snapshot\t%u\njob_budget_sec\t%u\nper_version_budget_sec\t%u\n"
                  "discover_sec_each\t%u\nshrink_sec_each\t%u\ncpus\t%u\n"
                  "snapshot_wall_sec_each\t%u\nsnapshot_cpu_hours_each\t%.4f\n"
                  "snapshot_discover_cpu_hours_each\t%.4f\nsnapshot_shrink_cpu_hours_each\t%.4f\n"
                  "stores\told,new\n",
                  cfg.cohort_id, cfg.revision, cfg.snapshot_index, cfg.run_id, cfg.attempt,
-                 search_version_name(cfg.old_version), old_vhash,
-                 search_version_name(cfg.new_version), new_vhash, mhash,
+                 search_version_name(cfg.old_version), old_vhash, old_thash,
+                 search_version_name(cfg.new_version), new_vhash, new_thash, mhash,
                  cfg.jobs_per_snapshot, cfg.job_budget, half_budget,
                  discover_each, shrink_each, cfg.cpus,
                  snapshot_wall_each, snapshot_cpu_each,
@@ -6276,10 +6775,18 @@ struct SearchCompareRunCfg
     SearchVersion new_version;
     const char* old_version_root;
     const char* new_version_root;
+    bool has_old_version_root;
+    bool has_new_version_root;
     const char* old_known_path;
     const char* new_known_path;
+    const char* old_tools_record;
+    const char* new_tools_record;
+    const char* old_search;
+    const char* new_search;
     const char* expected_old_hash;
     const char* expected_new_hash;
+    const char* expected_old_tools_hash;
+    const char* expected_new_tools_hash;
     const char* expected_modes_hash;
     const char* modes_path;
     uint32_t old_seed;
@@ -6331,12 +6838,17 @@ static bool search_same_resolved_path(const char* a, const char* b)
 }
 
 static bool search_exec_compare_arm(
-    const char* self_bin,
+    const char* arm_search_bin,
+    const char* arm_wf_gen,
+    const char* arm_wf_calls,
+    const char* arm_wf_tokfuzz,
+    const char* arm_wf_opt_diff,
     const SearchCompareRunCfg* cfg,
     bool is_new,
     const char* arm_out_dir,
     const char* arm_corpus,
     const char* vhash,
+    const char* thash,
     const char* mhash,
     const char* log_path,
     int* out_rc)
@@ -6355,9 +6867,9 @@ static bool search_exec_compare_arm(
     snprintf(jobs_s, sizeof(jobs_s), "%u", cfg->jobs);
     snprintf(bcases_s, sizeof(bcases_s), "%u", cfg->batch_cases);
     snprintf(mbatch_s, sizeof(mbatch_s), "%u", cfg->max_batches);
-    char* argv[84];
+    char* argv[96];
     uint32_t k = 0;
-    argv[k++] = (char*)self_bin;
+    argv[k++] = (char*)arm_search_bin;
     argv[k++] = "run";
     argv[k++] = "--strict-tools";
     if (!cfg->allow_smoke)
@@ -6380,8 +6892,20 @@ static bool search_exec_compare_arm(
     argv[k++] = (char*)cfg->modes_path;
     argv[k++] = "--known";
     argv[k++] = (char*)(is_new ? cfg->new_known_path : cfg->old_known_path);
-    argv[k++] = "--version-root";
-    argv[k++] = (char*)(is_new ? cfg->new_version_root : cfg->old_version_root);
+    const char* const arm_rec = is_new ? cfg->new_tools_record : cfg->old_tools_record;
+    const bool pass_vroot = arm_rec == NULL || (is_new ? cfg->has_new_version_root : cfg->has_old_version_root);
+    if (pass_vroot)
+    {
+        argv[k++] = "--version-root";
+        argv[k++] = (char*)(is_new ? cfg->new_version_root : cfg->old_version_root);
+    }
+    if (arm_rec != NULL)
+    {
+        argv[k++] = "--tools-record";
+        argv[k++] = (char*)arm_rec;
+        argv[k++] = "--tools-hash";
+        argv[k++] = (char*)thash;
+    }
     argv[k++] = "--host";
     argv[k++] = (char*)cfg->host_opt;
     argv[k++] = "--revision";
@@ -6395,13 +6919,13 @@ static bool search_exec_compare_arm(
     argv[k++] = "--corpus";
     argv[k++] = (char*)arm_corpus;
     argv[k++] = "--wf-gen";
-    argv[k++] = (char*)(is_new ? cfg->new_wf_gen : cfg->old_wf_gen);
+    argv[k++] = (char*)arm_wf_gen;
     argv[k++] = "--wf-calls";
-    argv[k++] = (char*)(is_new ? cfg->new_wf_calls : cfg->old_wf_calls);
+    argv[k++] = (char*)arm_wf_calls;
     argv[k++] = "--wf-tokfuzz";
-    argv[k++] = (char*)(is_new ? cfg->new_wf_tokfuzz : cfg->old_wf_tokfuzz);
+    argv[k++] = (char*)arm_wf_tokfuzz;
     argv[k++] = "--wf-opt-diff";
-    argv[k++] = (char*)(is_new ? cfg->new_wf_opt_diff : cfg->old_wf_opt_diff);
+    argv[k++] = (char*)arm_wf_opt_diff;
     argv[k++] = "--clang";
     argv[k++] = (char*)cfg->clang;
     argv[k++] = "--gcc";
@@ -6451,6 +6975,7 @@ static bool search_arm_meta_matches(
     const char* revision,
     SearchVersion version,
     const char* vhash,
+    const char* thash,
     const char* mhash,
     uint32_t expected_slot,
     uint32_t expected_jobs,
@@ -6458,6 +6983,7 @@ static bool search_arm_meta_matches(
     uint32_t budget)
 {
     const bool expected_scoring =
+        search_is_sha256_hex(meta->tools_hash) &&
         strcmp(meta->effective_tools, "gen,calls,tokfuzz,csmith,fuzz") == 0 &&
         strcmp(meta->missing_tools, "none") == 0 &&
         meta->all_host_profiles &&
@@ -6485,6 +7011,7 @@ static bool search_arm_meta_matches(
            strcmp(meta->revision, revision) == 0 &&
            strcmp(meta->version, search_version_name(version)) == 0 &&
            strcmp(meta->version_hash, vhash) == 0 &&
+           strcmp(meta->tools_hash, thash) == 0 &&
            strcmp(meta->modes_hash, mhash) == 0 &&
            strcmp(meta->missing_tools, "none") == 0 &&
            meta->effective_tools[0] != '\0' && strcmp(meta->effective_tools, "none") != 0 &&
@@ -6583,10 +7110,12 @@ static int search_cmd_compare_run(int argc, char** argv)
         else if (strcmp(k, "--old-version-root") == 0)
         {
             cfg.old_version_root = v;
+            cfg.has_old_version_root = true;
         }
         else if (strcmp(k, "--new-version-root") == 0)
         {
             cfg.new_version_root = v;
+            cfg.has_new_version_root = true;
         }
         else if (strcmp(k, "--old-known") == 0)
         {
@@ -6595,6 +7124,27 @@ static int search_cmd_compare_run(int argc, char** argv)
         else if (strcmp(k, "--new-known") == 0)
         {
             cfg.new_known_path = v;
+        }
+        else if (strcmp(k, "--old-tools-record") == 0)
+        {
+            cfg.old_tools_record = v;
+        }
+        else if (strcmp(k, "--new-tools-record") == 0)
+        {
+            cfg.new_tools_record = v;
+        }
+        else if (strcmp(k, "--search") == 0)
+        {
+            cfg.old_search = v;
+            cfg.new_search = v;
+        }
+        else if (strcmp(k, "--old-search") == 0)
+        {
+            cfg.old_search = v;
+        }
+        else if (strcmp(k, "--new-search") == 0)
+        {
+            cfg.new_search = v;
         }
         else if (strcmp(k, "--expected-old-hash") == 0)
         {
@@ -6605,6 +7155,16 @@ static int search_cmd_compare_run(int argc, char** argv)
         {
             ok = search_is_sha256_hex(v);
             cfg.expected_new_hash = v;
+        }
+        else if (strcmp(k, "--expected-old-tools-hash") == 0)
+        {
+            ok = search_is_sha256_hex(v);
+            cfg.expected_old_tools_hash = v;
+        }
+        else if (strcmp(k, "--expected-new-tools-hash") == 0)
+        {
+            ok = search_is_sha256_hex(v);
+            cfg.expected_new_tools_hash = v;
         }
         else if (strcmp(k, "--expected-modes-hash") == 0)
         {
@@ -6652,7 +7212,7 @@ static int search_cmd_compare_run(int argc, char** argv)
         }
         else if (strcmp(k, "--jobs") == 0)
         {
-            ok = search_parse_u64(v, &num) && num >= 1 && num <= 16;
+            ok = search_parse_u64(v, &num) && num >= 1 && num <= BUSTER_SEARCH_MAX_JOBS;
             cfg.jobs = (uint32_t)num;
         }
         else if (strcmp(k, "--batch-cases") == 0)
@@ -6778,6 +7338,21 @@ static int search_cmd_compare_run(int argc, char** argv)
         fprintf(stderr, "search compare-run: old-seed and new-seed must differ (%u)\n", cfg.old_seed);
         ok = false;
     }
+    if (ok && ((cfg.old_tools_record == NULL) != (cfg.new_tools_record == NULL)))
+    {
+        fprintf(stderr, "search compare-run: supply both --old-tools-record and --new-tools-record or neither\n");
+        ok = false;
+    }
+    if (ok && !cfg.allow_smoke && cfg.old_tools_record == NULL)
+    {
+        fprintf(stderr, "search compare-run: scoring runs require --old-tools-record and --new-tools-record (pass --allow-smoke for non-scoring probes)\n");
+        ok = false;
+    }
+    if (ok && cfg.old_tools_record == NULL && (cfg.expected_old_tools_hash != NULL || cfg.expected_new_tools_hash != NULL))
+    {
+        fprintf(stderr, "search compare-run: --expected-*-tools-hash requires --old-tools-record and --new-tools-record\n");
+        ok = false;
+    }
     if (ok && !cfg.allow_smoke &&
         (strcmp(cfg.tools_filter, "all") != 0 ||
          (cfg.profiles_filter != NULL && strcmp(cfg.profiles_filter, "all") != 0) ||
@@ -6789,19 +7364,98 @@ static int search_cmd_compare_run(int argc, char** argv)
     SearchModes modes;
     SearchKnown old_known;
     SearchKnown new_known;
+    SearchToolRecord old_rec = { 0 };
+    SearchToolRecord new_rec = { 0 };
     char old_vhash[65] = { 0 };
     char new_vhash[65] = { 0 };
+    char old_thash[65] = "none";
+    char new_thash[65] = "none";
     char mhash[65] = { 0 };
+    char self_bin[PATH_MAX] = { 0 };
+    char old_res_search[PATH_MAX] = { 0 };
+    char old_res_gen[PATH_MAX] = { 0 };
+    char old_res_calls[PATH_MAX] = { 0 };
+    char old_res_tokfuzz[PATH_MAX] = { 0 };
+    char old_res_opt_diff[PATH_MAX] = { 0 };
+    char new_res_search[PATH_MAX] = { 0 };
+    char new_res_gen[PATH_MAX] = { 0 };
+    char new_res_calls[PATH_MAX] = { 0 };
+    char new_res_tokfuzz[PATH_MAX] = { 0 };
+    char new_res_opt_diff[PATH_MAX] = { 0 };
     ok = ok &&
+         search_self_exe_path(argv[0], self_bin) &&
          search_load_modes(cfg.modes_path, &modes) &&
          search_load_known(cfg.old_known_path, &old_known) &&
          search_load_known(cfg.new_known_path, &new_known) &&
-         search_version_hash_for(cfg.old_version, cfg.old_version_root, cfg.old_known_path, old_vhash) &&
-         search_version_hash_for(cfg.new_version, cfg.new_version_root, cfg.new_known_path, new_vhash) &&
          search_modes_hash(cfg.modes_path, mhash);
+    if (ok && cfg.old_tools_record != NULL)
+    {
+        const char* const old_s = cfg.old_search != NULL ? cfg.old_search : self_bin;
+        const char* const new_s = cfg.new_search != NULL ? cfg.new_search : self_bin;
+        ok = search_load_tool_record(cfg.old_tools_record, &old_rec) &&
+             search_load_tool_record(cfg.new_tools_record, &new_rec) &&
+             old_rec.version == cfg.old_version &&
+             new_rec.version == cfg.new_version &&
+             search_verify_tools_against_record(&old_rec, cfg.old_known_path, old_s,
+                                                cfg.old_wf_gen, cfg.old_wf_calls, cfg.old_wf_tokfuzz, cfg.old_wf_opt_diff,
+                                                old_res_search, old_res_gen, old_res_calls, old_res_tokfuzz, old_res_opt_diff) &&
+             search_verify_tools_against_record(&new_rec, cfg.new_known_path, new_s,
+                                                cfg.new_wf_gen, cfg.new_wf_calls, cfg.new_wf_tokfuzz, cfg.new_wf_opt_diff,
+                                                new_res_search, new_res_gen, new_res_calls, new_res_tokfuzz, new_res_opt_diff);
+        if (ok && cfg.has_old_version_root)
+        {
+            char chk[65] = { 0 };
+            ok = search_version_hash_for(cfg.old_version, cfg.old_version_root, cfg.old_known_path, chk) &&
+                 strcmp(chk, old_rec.version_hash) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "search compare-run: old version-root hash does not match old tools record\n");
+            }
+        }
+        if (ok && cfg.has_new_version_root)
+        {
+            char chk[65] = { 0 };
+            ok = search_version_hash_for(cfg.new_version, cfg.new_version_root, cfg.new_known_path, chk) &&
+                 strcmp(chk, new_rec.version_hash) == 0;
+            if (!ok)
+            {
+                fprintf(stderr, "search compare-run: new version-root hash does not match new tools record\n");
+            }
+        }
+        if (ok)
+        {
+            snprintf(old_vhash, sizeof(old_vhash), "%s", old_rec.version_hash);
+            snprintf(new_vhash, sizeof(new_vhash), "%s", new_rec.version_hash);
+            snprintf(old_thash, sizeof(old_thash), "%s", old_rec.tools_hash);
+            snprintf(new_thash, sizeof(new_thash), "%s", new_rec.tools_hash);
+        }
+    }
+    else if (ok)
+    {
+        ok = search_version_hash_for(cfg.old_version, cfg.old_version_root, cfg.old_known_path, old_vhash) &&
+             search_version_hash_for(cfg.new_version, cfg.new_version_root, cfg.new_known_path, new_vhash);
+        if (ok)
+        {
+            snprintf(old_res_search, sizeof(old_res_search), "%s", cfg.old_search != NULL ? cfg.old_search : self_bin);
+            snprintf(new_res_search, sizeof(new_res_search), "%s", cfg.new_search != NULL ? cfg.new_search : self_bin);
+            snprintf(old_res_gen, sizeof(old_res_gen), "%s", cfg.old_wf_gen);
+            snprintf(new_res_gen, sizeof(new_res_gen), "%s", cfg.new_wf_gen);
+            snprintf(old_res_calls, sizeof(old_res_calls), "%s", cfg.old_wf_calls);
+            snprintf(new_res_calls, sizeof(new_res_calls), "%s", cfg.new_wf_calls);
+            snprintf(old_res_tokfuzz, sizeof(old_res_tokfuzz), "%s", cfg.old_wf_tokfuzz);
+            snprintf(new_res_tokfuzz, sizeof(new_res_tokfuzz), "%s", cfg.new_wf_tokfuzz);
+            snprintf(old_res_opt_diff, sizeof(old_res_opt_diff), "%s", cfg.old_wf_opt_diff);
+            snprintf(new_res_opt_diff, sizeof(new_res_opt_diff), "%s", cfg.new_wf_opt_diff);
+        }
+    }
     if (ok && strcmp(old_vhash, new_vhash) == 0)
     {
         fprintf(stderr, "search compare-run: old and new version hashes are identical (%s)\n", old_vhash);
+        ok = false;
+    }
+    if (ok && cfg.old_tools_record != NULL && strcmp(old_thash, new_thash) == 0)
+    {
+        fprintf(stderr, "search compare-run: old and new tools hashes are identical (%s)\n", old_thash);
         ok = false;
     }
     if (ok && cfg.expected_old_hash != NULL && strcmp(cfg.expected_old_hash, old_vhash) != 0)
@@ -6814,12 +7468,21 @@ static int search_cmd_compare_run(int argc, char** argv)
         fprintf(stderr, "search compare-run: new version hash mismatch (expected %s, got %s)\n", cfg.expected_new_hash, new_vhash);
         ok = false;
     }
+    if (ok && cfg.expected_old_tools_hash != NULL && strcmp(cfg.expected_old_tools_hash, old_thash) != 0)
+    {
+        fprintf(stderr, "search compare-run: old tools hash mismatch (expected %s, got %s)\n", cfg.expected_old_tools_hash, old_thash);
+        ok = false;
+    }
+    if (ok && cfg.expected_new_tools_hash != NULL && strcmp(cfg.expected_new_tools_hash, new_thash) != 0)
+    {
+        fprintf(stderr, "search compare-run: new tools hash mismatch (expected %s, got %s)\n", cfg.expected_new_tools_hash, new_thash);
+        ok = false;
+    }
     if (ok && cfg.expected_modes_hash != NULL && strcmp(cfg.expected_modes_hash, mhash) != 0)
     {
         fprintf(stderr, "search compare-run: modes hash mismatch (expected %s, got %s)\n", cfg.expected_modes_hash, mhash);
         ok = false;
     }
-    char self_bin[PATH_MAX] = { 0 };
     char old_dir[PATH_MAX];
     char new_dir[PATH_MAX];
     char old_corp_buf[PATH_MAX];
@@ -6829,15 +7492,6 @@ static int search_cmd_compare_run(int argc, char** argv)
     char paired_path[PATH_MAX];
     if (ok)
     {
-        const ssize_t n = readlink("/proc/self/exe", self_bin, sizeof(self_bin) - 1);
-        if (n > 0)
-        {
-            self_bin[n] = '\0';
-        }
-        else
-        {
-            snprintf(self_bin, sizeof(self_bin), "%s", argv[0]);
-        }
         snprintf(old_dir, sizeof(old_dir), "%s/old", cfg.out_dir);
         snprintf(new_dir, sizeof(new_dir), "%s/new", cfg.out_dir);
         snprintf(old_corp_buf, sizeof(old_corp_buf), "%s/corpus-old", cfg.out_dir);
@@ -6869,22 +7523,26 @@ static int search_cmd_compare_run(int argc, char** argv)
             bool new_exec_ok = false;
             if (new_first)
             {
-                new_exec_ok = search_exec_compare_arm(self_bin, &cfg, true, new_dir, new_corp, new_vhash, mhash, new_log, &new_rc);
-                old_exec_ok = search_exec_compare_arm(self_bin, &cfg, false, old_dir, old_corp, old_vhash, mhash, old_log, &old_rc);
+                new_exec_ok = search_exec_compare_arm(new_res_search, new_res_gen, new_res_calls, new_res_tokfuzz, new_res_opt_diff,
+                                                      &cfg, true, new_dir, new_corp, new_vhash, new_thash, mhash, new_log, &new_rc);
+                old_exec_ok = search_exec_compare_arm(old_res_search, old_res_gen, old_res_calls, old_res_tokfuzz, old_res_opt_diff,
+                                                      &cfg, false, old_dir, old_corp, old_vhash, old_thash, mhash, old_log, &old_rc);
             }
             else
             {
-                old_exec_ok = search_exec_compare_arm(self_bin, &cfg, false, old_dir, old_corp, old_vhash, mhash, old_log, &old_rc);
-                new_exec_ok = search_exec_compare_arm(self_bin, &cfg, true, new_dir, new_corp, new_vhash, mhash, new_log, &new_rc);
+                old_exec_ok = search_exec_compare_arm(old_res_search, old_res_gen, old_res_calls, old_res_tokfuzz, old_res_opt_diff,
+                                                      &cfg, false, old_dir, old_corp, old_vhash, old_thash, mhash, old_log, &old_rc);
+                new_exec_ok = search_exec_compare_arm(new_res_search, new_res_gen, new_res_calls, new_res_tokfuzz, new_res_opt_diff,
+                                                      &cfg, true, new_dir, new_corp, new_vhash, new_thash, mhash, new_log, &new_rc);
             }
             SearchSlotMeta old_meta;
             SearchSlotMeta new_meta;
             search_read_slot_meta(old_dir, &old_meta);
             search_read_slot_meta(new_dir, &new_meta);
             const bool old_complete = old_exec_ok &&
-                                      search_arm_meta_matches(&old_meta, cfg.revision, cfg.old_version, old_vhash, mhash, cfg.job, cfg.jobs, cfg.old_seed, cfg.budget);
+                                      search_arm_meta_matches(&old_meta, cfg.revision, cfg.old_version, old_vhash, old_thash, mhash, cfg.job, cfg.jobs, cfg.old_seed, cfg.budget);
             const bool new_complete = new_exec_ok &&
-                                      search_arm_meta_matches(&new_meta, cfg.revision, cfg.new_version, new_vhash, mhash, cfg.job, cfg.jobs, cfg.new_seed, cfg.budget);
+                                      search_arm_meta_matches(&new_meta, cfg.revision, cfg.new_version, new_vhash, new_thash, mhash, cfg.job, cfg.jobs, cfg.new_seed, cfg.budget);
             const bool workload_match = old_complete && new_complete &&
                                         strcmp(old_meta.effective_tools, new_meta.effective_tools) == 0 &&
                                         strcmp(old_meta.effective_profiles, new_meta.effective_profiles) == 0 &&
@@ -6896,11 +7554,11 @@ static int search_cmd_compare_run(int argc, char** argv)
             const char* const status = workload_match ? (scoring_eligible ? "complete" : "smoke")
                                        : (old_complete || new_complete) ? "partial" : "lost";
             SearchBuf paired = { 0 };
-            char buf[3072];
+            char buf[3584];
             snprintf(buf, sizeof(buf),
                      "cohort_id\t%s\nsnapshot_id\t%s\njob\t%u\nslot\t%u\njobs\t%u\nrevision\t%s\ntimestamp_utc\t%" PRIu64 "\norder\t%s\n"
-                     "budget_sec_each\t%u\nold_version\t%s\nold_version_hash\t%s\nold_seed\t%u\n"
-                     "new_version\t%s\nnew_version_hash\t%s\nnew_seed\t%u\nmodes_hash\t%s\n"
+                     "budget_sec_each\t%u\nold_version\t%s\nold_version_hash\t%s\nold_tools_hash\t%s\nold_seed\t%u\n"
+                     "new_version\t%s\nnew_version_hash\t%s\nnew_tools_hash\t%s\nnew_seed\t%u\nmodes_hash\t%s\n"
                      "effective_tools\t%s\neffective_profiles\t%s\nall_host_profiles\t%u\n"
                      "old_effective_tools\t%s\nnew_effective_tools\t%s\n"
                      "old_missing_tools\t%s\nnew_missing_tools\t%s\n"
@@ -6911,8 +7569,8 @@ static int search_cmd_compare_run(int argc, char** argv)
                      "old_child_cpu_hours\t%.6f\nnew_child_cpu_hours\t%.6f\n"
                      "old_cases_total\t%" PRIu64 "\nnew_cases_total\t%" PRIu64 "\n",
                      cfg.cohort_id, cfg.snapshot_id, cfg.job, cfg.job, cfg.jobs, cfg.revision, cfg.timestamp_utc, cfg.order,
-                     cfg.budget, search_version_name(cfg.old_version), old_vhash, cfg.old_seed,
-                     search_version_name(cfg.new_version), new_vhash, cfg.new_seed, mhash,
+                     cfg.budget, search_version_name(cfg.old_version), old_vhash, old_thash, cfg.old_seed,
+                     search_version_name(cfg.new_version), new_vhash, new_thash, cfg.new_seed, mhash,
                      eff_tools, eff_profs, (workload_match && old_meta.all_host_profiles) ? 1 : 0,
                      old_meta.effective_tools[0] != '\0' ? old_meta.effective_tools : "none",
                      new_meta.effective_tools[0] != '\0' ? new_meta.effective_tools : "none",
@@ -6952,8 +7610,10 @@ struct SearchComparePlanMeta
     uint32_t snapshot_index;
     SearchVersion old_version;
     char old_version_hash[65];
+    char old_tools_hash[65];
     SearchVersion new_version;
     char new_version_hash[65];
+    char new_tools_hash[65];
     char modes_hash[65];
     uint32_t jobs_per_snapshot;
     uint32_t per_version_budget_sec;
@@ -7086,9 +7746,21 @@ static bool search_read_compare_plan(const char* path, SearchComparePlanMeta* pl
                 }
                 else if (strcmp(p, "cpus") == 0)
                 {
-                    ok = search_parse_u64(val, &num) && num >= 1 && num <= 16 && (seen & (1u << 11)) == 0;
+                    ok = search_parse_u64(val, &num) && num >= 1 && num <= BUSTER_SEARCH_MAX_JOBS && (seen & ((uint32_t)1 << 11)) == 0;
                     plan->cpus = (uint32_t)num;
-                    seen |= 1u << 11;
+                    seen |= (uint32_t)1 << 11;
+                }
+                else if (strcmp(p, "old_tools_hash") == 0)
+                {
+                    ok = (search_is_sha256_hex(val) || strcmp(val, "none") == 0) && (seen & ((uint32_t)1 << 12)) == 0;
+                    snprintf(plan->old_tools_hash, sizeof(plan->old_tools_hash), "%s", val);
+                    seen |= (uint32_t)1 << 12;
+                }
+                else if (strcmp(p, "new_tools_hash") == 0)
+                {
+                    ok = (search_is_sha256_hex(val) || strcmp(val, "none") == 0) && (seen & ((uint32_t)1 << 13)) == 0;
+                    snprintf(plan->new_tools_hash, sizeof(plan->new_tools_hash), "%s", val);
+                    seen |= (uint32_t)1 << 13;
                 }
             }
         }
@@ -7098,8 +7770,12 @@ static bool search_read_compare_plan(const char* path, SearchComparePlanMeta* pl
         }
         p = nl + 1;
     }
-    ok = ok && seen == ((1u << 12) - 1u) &&
+    const bool old_t_none = strcmp(plan->old_tools_hash, "none") == 0;
+    const bool new_t_none = strcmp(plan->new_tools_hash, "none") == 0;
+    ok = ok && seen == (((uint32_t)1 << 14) - 1) &&
          strcmp(plan->old_version_hash, plan->new_version_hash) != 0 &&
+         old_t_none == new_t_none &&
+         (old_t_none || strcmp(plan->old_tools_hash, plan->new_tools_hash) != 0) &&
          plan->job_count == plan->jobs_per_snapshot &&
          plan->snapshot_wall_sec_each == plan->jobs_per_snapshot * plan->per_version_budget_sec &&
          old_first == new_first;
@@ -7128,9 +7804,11 @@ struct SearchPairedMeta
     uint32_t budget_sec_each;
     char old_version[16];
     char old_version_hash[65];
+    char old_tools_hash[65];
     uint32_t old_seed;
     char new_version[16];
     char new_version_hash[65];
+    char new_tools_hash[65];
     uint32_t new_seed;
     char modes_hash[65];
     char effective_tools[128];
@@ -7189,7 +7867,7 @@ static bool search_read_paired_meta(const char* dir, SearchPairedMeta* pm)
                         pm->slot = (uint32_t)num;
                         pm->has_slot = true;
                     }
-                    else if (strcmp(p, "jobs") == 0 && search_parse_u64(val, &num) && num >= 1 && num <= 16)
+                    else if (strcmp(p, "jobs") == 0 && search_parse_u64(val, &num) && num >= 1 && num <= BUSTER_SEARCH_MAX_JOBS)
                     {
                         pm->jobs = (uint32_t)num;
                         pm->has_jobs = true;
@@ -7214,6 +7892,10 @@ static bool search_read_paired_meta(const char* dir, SearchPairedMeta* pm)
                     {
                         snprintf(pm->old_version_hash, sizeof(pm->old_version_hash), "%s", val);
                     }
+                    else if (strcmp(p, "old_tools_hash") == 0)
+                    {
+                        snprintf(pm->old_tools_hash, sizeof(pm->old_tools_hash), "%s", val);
+                    }
                     else if (strcmp(p, "old_seed") == 0 && search_parse_u64(val, &num) && num <= UINT32_MAX)
                     {
                         pm->old_seed = (uint32_t)num;
@@ -7225,6 +7907,10 @@ static bool search_read_paired_meta(const char* dir, SearchPairedMeta* pm)
                     else if (strcmp(p, "new_version_hash") == 0)
                     {
                         snprintf(pm->new_version_hash, sizeof(pm->new_version_hash), "%s", val);
+                    }
+                    else if (strcmp(p, "new_tools_hash") == 0)
+                    {
+                        snprintf(pm->new_tools_hash, sizeof(pm->new_tools_hash), "%s", val);
                     }
                     else if (strcmp(p, "new_seed") == 0 && search_parse_u64(val, &num) && num <= UINT32_MAX)
                     {
@@ -7448,6 +8134,8 @@ static int search_cmd_compare_aggregate(int argc, char** argv)
                     strcmp(pm.new_version, search_version_name(plan.new_version)) == 0 &&
                     strcmp(pm.old_version_hash, plan.old_version_hash) == 0 &&
                     strcmp(pm.new_version_hash, plan.new_version_hash) == 0 &&
+                    strcmp(pm.old_tools_hash, plan.old_tools_hash) == 0 &&
+                    strcmp(pm.new_tools_hash, plan.new_tools_hash) == 0 &&
                     strcmp(pm.modes_hash, plan.modes_hash) == 0 &&
                     pm.old_seed == pj->old_seed &&
                     pm.new_seed == pj->new_seed &&
@@ -7459,10 +8147,10 @@ static int search_cmd_compare_aggregate(int argc, char** argv)
                 }
                 const bool old_arm_ok = pm.old_complete &&
                                         search_arm_meta_matches(&om, plan.revision, plan.old_version, plan.old_version_hash,
-                                                                plan.modes_hash, pj->job, plan.cpus, pj->old_seed, pj->budget);
+                                                                plan.old_tools_hash, plan.modes_hash, pj->job, plan.cpus, pj->old_seed, pj->budget);
                 const bool new_arm_ok = pm.new_complete &&
                                         search_arm_meta_matches(&nm, plan.revision, plan.new_version, plan.new_version_hash,
-                                                                plan.modes_hash, pj->job, plan.cpus, pj->new_seed, pj->budget);
+                                                                plan.new_tools_hash, plan.modes_hash, pj->job, plan.cpus, pj->new_seed, pj->budget);
                 const bool arms_parity = old_arm_ok && new_arm_ok &&
                                          strcmp(om.effective_tools, nm.effective_tools) == 0 &&
                                          strcmp(om.effective_profiles, nm.effective_profiles) == 0 &&
@@ -7552,6 +8240,9 @@ static int search_cmd_compare_aggregate(int argc, char** argv)
             const bool scoring_eligible = all_valid &&
                                           scoring_jobs == plan.jobs_per_snapshot &&
                                           all_jobs_all_profiles &&
+                                          search_is_sha256_hex(plan.old_tools_hash) &&
+                                          search_is_sha256_hex(plan.new_tools_hash) &&
+                                          strcmp(plan.old_tools_hash, plan.new_tools_hash) != 0 &&
                                           strcmp(common_tools, "gen,calls,tokfuzz,csmith,fuzz") == 0;
             const char* const status = scoring_eligible ? "complete"
                                        : all_valid ? "smoke"
@@ -7563,29 +8254,29 @@ static int search_cmd_compare_aggregate(int argc, char** argv)
                                           : (common_profiles[0] != '\0' ? common_profiles : "none");
             const uint64_t agg_budget = (uint64_t)valid_count * (uint64_t)plan.per_version_budget_sec;
             SearchBuf row = { 0 };
-            char buf[2048];
+            char buf[2560];
             snprintf(buf, sizeof(buf),
-                     "%s\t%s\t%u\t%" PRIu64 "\t%s\t%s\t%s\t%s\t%" PRIu64 "\t%" PRIu64 "\t%.6f\t%.6f\t%s\t%u\t%u\t%s\t%s\t%u\t%s\n",
+                     "%s\t%s\t%u\t%" PRIu64 "\t%s\t%s\t%s\t%s\t%s\t%s\t%u\t%" PRIu64 "\t%" PRIu64 "\t%.6f\t%.6f\t%s\t%u\t%u\t%s\t%s\t%u\t%s\n",
                      snapshot_id, plan.cohort_id, plan.snapshot_index, timestamp_utc, plan.revision,
-                     plan.old_version_hash, plan.new_version_hash, plan.modes_hash,
-                     agg_budget, agg_budget, old_cpu_sum, new_cpu_sum, order_label,
+                     plan.old_version_hash, plan.new_version_hash, plan.old_tools_hash, plan.new_tools_hash, plan.modes_hash,
+                     plan.cpus, agg_budget, agg_budget, old_cpu_sum, new_cpu_sum, order_label,
                      plan.jobs_per_snapshot, valid_count, tools_out, profs_out, scoring_eligible ? 1 : 0, status);
             search_buf_puts(&row, buf);
             SearchBuf sum = { 0 };
             snprintf(buf, sizeof(buf),
                      "cohort_id\t%s\nsnapshot_id\t%s\nsnapshot_index\t%u\ncpus\t%u\nrevision\t%s\ntimestamp_utc\t%" PRIu64 "\n"
-                     "old_version_hash\t%s\nnew_version_hash\t%s\nmodes_hash\t%s\n"
+                     "old_version_hash\t%s\nnew_version_hash\t%s\nold_tools_hash\t%s\nnew_tools_hash\t%s\nmodes_hash\t%s\n"
                      "jobs_planned\t%u\njobs_complete\t%u\nscoring_jobs\t%u\nsmoke_jobs\t%u\n"
                      "missing_jobs\t%u\nduplicate_jobs\t%u\nmismatched_jobs\t%u\npartial_jobs\t%u\n"
                      "old_first_complete\t%u\nnew_first_complete\t%u\norder\t%s\n"
-                     "budget_sec_each\t%" PRIu64 "\nold_cpu_h\t%.6f\nnew_cpu_h\t%.6f\n"
+                     "budget_sec_each\t%" PRIu64 "\nallocated_cpu_hours_each\t%.4f\nold_cpu_h\t%.6f\nnew_cpu_h\t%.6f\n"
                      "effective_tools\t%s\neffective_profiles\t%s\nscoring_eligible\t%u\nstatus\t%s\n",
                      plan.cohort_id, snapshot_id, plan.snapshot_index, plan.cpus, plan.revision, timestamp_utc,
-                     plan.old_version_hash, plan.new_version_hash, plan.modes_hash,
+                     plan.old_version_hash, plan.new_version_hash, plan.old_tools_hash, plan.new_tools_hash, plan.modes_hash,
                      plan.jobs_per_snapshot, valid_count, scoring_jobs, smoke_jobs,
                      missing_jobs, duplicate_jobs, mismatched_jobs, partial_jobs,
                      old_first_ok, new_first_ok, order_label,
-                     agg_budget, old_cpu_sum, new_cpu_sum,
+                     agg_budget, ((double)agg_budget * (double)plan.cpus) / 3600.0, old_cpu_sum, new_cpu_sum,
                      tools_out, profs_out, scoring_eligible ? 1 : 0, status);
             search_buf_puts(&sum, buf);
             ok = !row.oom && !sum.oom;
@@ -7652,9 +8343,12 @@ struct SearchCompareManifest
     SearchVersion old_version;
     char old_revision[64];
     char old_version_hash[65];
+    char old_tools_hash[65];
     SearchVersion new_version;
     char new_revision[64];
     char new_version_hash[65];
+    char new_tools_hash[65];
+    uint64_t cpus_per_job;
     uint64_t budget_per_snapshot_sec;
     uint64_t discover_pct;
     uint64_t shrink_pct;
@@ -7775,14 +8469,31 @@ static bool search_parse_compare_manifest(const char* path, SearchCompareManifes
                     bit = 16;
                     ok = search_parse_u64(val, &m->min_exposed) && m->min_exposed >= 1;
                 }
+                else if (strcmp(p, "old_tools_hash") == 0)
+                {
+                    bit = 17;
+                    ok = search_is_sha256_hex(val);
+                    snprintf(m->old_tools_hash, sizeof(m->old_tools_hash), "%s", val);
+                }
+                else if (strcmp(p, "new_tools_hash") == 0)
+                {
+                    bit = 18;
+                    ok = search_is_sha256_hex(val);
+                    snprintf(m->new_tools_hash, sizeof(m->new_tools_hash), "%s", val);
+                }
+                else if (strcmp(p, "cpus_per_job") == 0)
+                {
+                    bit = 19;
+                    ok = search_parse_u64(val, &m->cpus_per_job) && m->cpus_per_job >= 1 && m->cpus_per_job <= BUSTER_SEARCH_MAX_JOBS;
+                }
                 else
                 {
                     ok = false;
                 }
                 if (ok)
                 {
-                    ok = bit < 17 && (seen & (1u << bit)) == 0;
-                    seen |= (1u << bit);
+                    ok = bit < 20 && (seen & ((uint32_t)1 << bit)) == 0;
+                    seen |= ((uint32_t)1 << bit);
                 }
             }
         }
@@ -7793,8 +8504,9 @@ static bool search_parse_compare_manifest(const char* path, SearchCompareManifes
         p = nl + 1;
     }
     const uint64_t day = 86400;
-    ok = ok && seen == ((1u << 17) - 1u) &&
+    ok = ok && seen == (((uint32_t)1 << 20) - 1) &&
          strcmp(m->old_version_hash, m->new_version_hash) != 0 &&
+         strcmp(m->old_tools_hash, m->new_tools_hash) != 0 &&
          m->entry_start_utc >= m->freeze_utc &&
          m->entry_end_utc >= m->entry_start_utc + 7 * day &&
          m->detect_end_utc >= m->entry_end_utc + 7 * day &&
@@ -7885,14 +8597,15 @@ static bool search_parse_compare_snapshots(const char* path, const SearchCompare
         if (ok && p[0] != '#' && p[0] != '\0')
         {
             char* rest = p;
-            const char* cols[19];
+            const char* cols[22];
             uint32_t c = 0;
-            while (c < 19 && rest != NULL)
+            while (c < 22 && rest != NULL)
             {
                 cols[c++] = strsep(&rest, "\t");
             }
             uint64_t slot_idx = 0;
             uint64_t ts = 0;
+            uint64_t snap_cpus = 0;
             uint64_t old_b = 0;
             uint64_t new_b = 0;
             double old_c = 0.0;
@@ -7900,7 +8613,7 @@ static bool search_parse_compare_snapshots(const char* path, const SearchCompare
             uint64_t j_plan = 0;
             uint64_t j_comp = 0;
             uint64_t sc_elig = 0;
-            ok = c == 19 && rest == NULL &&
+            ok = c == 22 && rest == NULL &&
                  search_is_simple_token(cols[0]) && strchr(cols[0], ',') == NULL && strlen(cols[0]) < 64 &&
                  strcmp(cols[1], m->cohort_id) == 0 &&
                  search_parse_u64(cols[2], &slot_idx) &&
@@ -7910,28 +8623,34 @@ static bool search_parse_compare_snapshots(const char* path, const SearchCompare
                  search_is_simple_token(cols[4]) &&
                  search_is_sha256_hex(cols[5]) &&
                  search_is_sha256_hex(cols[6]) &&
-                 search_is_sha256_hex(cols[7]) &&
-                 search_parse_u64(cols[8], &old_b) &&
-                 search_parse_u64(cols[9], &new_b) &&
-                 search_parse_nonneg_double(cols[10], &old_c) &&
-                 search_parse_nonneg_double(cols[11], &new_c) &&
-                 (strcmp(cols[12], "balanced") == 0 || strcmp(cols[12], "old-first") == 0 || strcmp(cols[12], "new-first") == 0) &&
-                 search_parse_u64(cols[13], &j_plan) && j_plan >= 2 && (j_plan % 2) == 0 &&
-                 search_parse_u64(cols[14], &j_comp) && j_comp <= j_plan &&
-                 search_is_simple_token(cols[15]) &&
-                 search_is_simple_token(cols[16]) &&
-                 search_parse_u64(cols[17], &sc_elig) && sc_elig <= 1 &&
-                 (strcmp(cols[18], "complete") == 0 || strcmp(cols[18], "partial") == 0 ||
-                  strcmp(cols[18], "lost") == 0 || strcmp(cols[18], "smoke") == 0) &&
+                 (search_is_sha256_hex(cols[7]) || strcmp(cols[7], "none") == 0) &&
+                 (search_is_sha256_hex(cols[8]) || strcmp(cols[8], "none") == 0) &&
+                 search_is_sha256_hex(cols[9]) &&
+                 search_parse_u64(cols[10], &snap_cpus) && snap_cpus >= 1 && snap_cpus <= BUSTER_SEARCH_MAX_JOBS &&
+                 search_parse_u64(cols[11], &old_b) &&
+                 search_parse_u64(cols[12], &new_b) &&
+                 search_parse_nonneg_double(cols[13], &old_c) &&
+                 search_parse_nonneg_double(cols[14], &new_c) &&
+                 (strcmp(cols[15], "balanced") == 0 || strcmp(cols[15], "old-first") == 0 || strcmp(cols[15], "new-first") == 0) &&
+                 search_parse_u64(cols[16], &j_plan) && j_plan >= 2 && (j_plan % 2) == 0 &&
+                 search_parse_u64(cols[17], &j_comp) && j_comp <= j_plan &&
+                 search_is_simple_token(cols[18]) &&
+                 search_is_simple_token(cols[19]) &&
+                 search_parse_u64(cols[20], &sc_elig) && sc_elig <= 1 &&
+                 (strcmp(cols[21], "complete") == 0 || strcmp(cols[21], "partial") == 0 ||
+                  strcmp(cols[21], "lost") == 0 || strcmp(cols[21], "smoke") == 0) &&
                  s->row_count < BUSTER_SEARCH_MAX_COMPARE_ROWS &&
                  search_find_snap_row(s, cols[0]) == NULL &&
                  search_find_snap_by_slot(s, slot_idx) == NULL;
             if (ok)
             {
                 s->total_rows += 1;
-                const bool drifted = strcmp(cols[5], m->old_version_hash) != 0 || strcmp(cols[6], m->new_version_hash) != 0;
-                const bool is_complete = strcmp(cols[18], "complete") == 0;
-                const bool is_smoke = strcmp(cols[18], "smoke") == 0;
+                const bool drifted = strcmp(cols[5], m->old_version_hash) != 0 ||
+                                     strcmp(cols[6], m->new_version_hash) != 0 ||
+                                     strcmp(cols[7], m->old_tools_hash) != 0 ||
+                                     strcmp(cols[8], m->new_tools_hash) != 0;
+                const bool is_complete = strcmp(cols[21], "complete") == 0;
+                const bool is_smoke = strcmp(cols[21], "smoke") == 0;
                 if (drifted)
                 {
                     s->version_drift_snapshots += 1;
@@ -7939,10 +8658,12 @@ static bool search_parse_compare_snapshots(const char* path, const SearchCompare
                 }
                 if (is_complete)
                 {
-                    ok = old_b == new_b && old_b == m->budget_per_snapshot_sec &&
+                    ok = snap_cpus == m->cpus_per_job &&
+                         old_b == new_b && old_b == m->budget_per_snapshot_sec &&
+                         search_is_sha256_hex(cols[7]) && search_is_sha256_hex(cols[8]) &&
                          j_comp == j_plan && sc_elig == 1 &&
-                         strcmp(cols[12], "balanced") == 0 &&
-                         strcmp(cols[15], "gen,calls,tokfuzz,csmith,fuzz") == 0;
+                         strcmp(cols[15], "balanced") == 0 &&
+                         strcmp(cols[18], "gen,calls,tokfuzz,csmith,fuzz") == 0;
                     if (ok && !drifted)
                     {
                         s->complete_snapshots += 1;
@@ -8545,12 +9266,15 @@ static int search_cmd_compare_checkpoint(int argc, char** argv)
         snprintf(buf, sizeof(buf),
                  "# blinded_checkpoint\t1\n# cohort_id\t%s\n# freeze_utc\t%" PRIu64 "\n# entry_start_utc\t%" PRIu64 "\n"
                  "# entry_end_utc\t%" PRIu64 "\n# detect_end_utc\t%" PRIu64 "\n# snapshot_end_utc\t%" PRIu64 "\n"
-                 "# min_exposed\t%" PRIu64 "\n# comparison_valid\t%u\n# complete_snapshots\t%" PRIu64 "\n"
+                 "# old_tools_hash\t%s\n# new_tools_hash\t%s\n# cpus_per_job\t%" PRIu64 "\n"
+                 "# allocated_cpu_h_per_snapshot\t%.4f\n# min_exposed\t%" PRIu64 "\n# comparison_valid\t%u\n# complete_snapshots\t%" PRIu64 "\n"
                  "# lost_snapshots\t%" PRIu64 "\n# smoke_snapshots\t%" PRIu64 "\n# version_drift_snapshots\t%" PRIu64 "\n"
                  "# order_balanced\t%u\n# old_cpu_h\t%.6f\n# new_cpu_h\t%.6f\n# merged_aliases\t%" PRIu64 "\n"
                  "# primary_exposed_judged\t%" PRIu64 "\n# total_exposed_judged\t%" PRIu64 "\n# checkpoint_decision\t%s\n"
                  "domain\tstratum\tinclusion\tpopulation\texposed_judged\tunexposed\tunjudged\tlate\tcheckpoint_status\n",
                  m.cohort_id, m.freeze_utc, m.entry_start_utc, m.entry_end_utc, m.detect_end_utc, m.snapshot_end_utc,
+                 m.old_tools_hash, m.new_tools_hash, m.cpus_per_job,
+                 ((double)m.budget_per_snapshot_sec * (double)m.cpus_per_job) / 3600.0,
                  m.min_exposed, snaps.comparison_valid ? 1 : 0, snaps.complete_snapshots,
                  snaps.lost_snapshots, snaps.smoke_snapshots, snaps.version_drift_snapshots,
                  order_balanced ? 1 : 0, snaps.old_cpu_h, snaps.new_cpu_h, tbl.merged_aliases,
@@ -8703,13 +9427,14 @@ static int search_cmd_compare(int argc, char** argv)
         const bool order_balanced = snaps.old_first_count == snaps.new_first_count;
         SearchBuf tsv = { 0 };
         SearchBuf md = { 0 };
-        char buf[1536];
+        char buf[2048];
+        const double alloc_cpu_h = ((double)m.budget_per_snapshot_sec * (double)m.cpus_per_job) / 3600.0;
         snprintf(buf, sizeof(buf),
                  "# cohort_id\t%s\n# freeze_utc\t%" PRIu64 "\n# entry_start_utc\t%" PRIu64 "\n# entry_end_utc\t%" PRIu64 "\n"
                  "# detect_end_utc\t%" PRIu64 "\n# snapshot_end_utc\t%" PRIu64 "\n# snapshot_interval_sec\t%" PRIu64 "\n"
-                 "# old_version\t%s\n# old_revision\t%s\n# old_version_hash\t%s\n"
-                 "# new_version\t%s\n# new_revision\t%s\n# new_version_hash\t%s\n"
-                 "# budget_per_snapshot_sec\t%" PRIu64 "\n# min_exposed\t%" PRIu64 "\n"
+                 "# old_version\t%s\n# old_revision\t%s\n# old_version_hash\t%s\n# old_tools_hash\t%s\n"
+                 "# new_version\t%s\n# new_revision\t%s\n# new_version_hash\t%s\n# new_tools_hash\t%s\n"
+                 "# cpus_per_job\t%" PRIu64 "\n# budget_per_snapshot_sec\t%" PRIu64 "\n# allocated_cpu_h_per_snapshot\t%.4f\n# min_exposed\t%" PRIu64 "\n"
                  "# comparison_valid\t%u\n# complete_snapshots\t%" PRIu64 "\n# lost_snapshots\t%" PRIu64 "\n"
                  "# smoke_snapshots\t%" PRIu64 "\n# version_drift_snapshots\t%" PRIu64 "\n# order_balanced\t%u\n"
                  "# old_cpu_h\t%.6f\n# new_cpu_h\t%.6f\n# merged_aliases\t%" PRIu64 "\n"
@@ -8718,9 +9443,9 @@ static int search_cmd_compare(int argc, char** argv)
                  "decision\tsample_status\tunexposed\tunjudged\tlate\n",
                  m.cohort_id, m.freeze_utc, m.entry_start_utc, m.entry_end_utc,
                  m.detect_end_utc, m.snapshot_end_utc, m.snapshot_interval_sec,
-                 search_version_name(m.old_version), m.old_revision, m.old_version_hash,
-                 search_version_name(m.new_version), m.new_revision, m.new_version_hash,
-                 m.budget_per_snapshot_sec, m.min_exposed,
+                 search_version_name(m.old_version), m.old_revision, m.old_version_hash, m.old_tools_hash,
+                 search_version_name(m.new_version), m.new_revision, m.new_version_hash, m.new_tools_hash,
+                 m.cpus_per_job, m.budget_per_snapshot_sec, alloc_cpu_h, m.min_exposed,
                  snaps.comparison_valid ? 1 : 0, snaps.complete_snapshots, snaps.lost_snapshots,
                  snaps.smoke_snapshots, snaps.version_drift_snapshots, order_balanced ? 1 : 0,
                  snaps.old_cpu_h, snaps.new_cpu_h, tbl.merged_aliases);
@@ -8728,18 +9453,18 @@ static int search_cmd_compare(int argc, char** argv)
 
         snprintf(buf, sizeof(buf),
                  "# Comparative Four-Way Report (`%s`)\n\n"
-                 "- **Old version:** `%s` at `%s` (`%s`)\n"
-                 "- **New version:** `%s` at `%s` (`%s`)\n"
+                 "- **Old version:** `%s` at `%s` (`%s`, tools `%s`)\n"
+                 "- **New version:** `%s` at `%s` (`%s`, tools `%s`)\n"
                  "- **Prospective freeze:** `%" PRIu64 "` · Entry: `%" PRIu64 "`..`%" PRIu64 "` · Detect end: `%" PRIu64 "` · Snapshots end: `%" PRIu64 "`\n"
-                 "- **Equal budget:** `%" PRIu64 "s` per version per 6h snapshot (90%% discover / 10%% shrink) · **Min exposed:** `%" PRIu64 "`\n"
-                 "- **Snapshots:** `%" PRIu64 "` complete, `%" PRIu64 "` lost/partial, `%" PRIu64 "` smoke, `%" PRIu64 "` version-drift (`comparison_valid=%u`, `order_balanced=%u`) · **CPU hours:** old=`%.4f`, new=`%.4f` · **Merged aliases:** `%" PRIu64 "`\n\n"
+                 "- **Equal budget:** `%" PRIu64 "s` × `%" PRIu64 "` CPUs = `%.4f` allocated CPU-h per version per 6h snapshot (90%% discover / 10%% shrink) · **Min exposed:** `%" PRIu64 "`\n"
+                 "- **Snapshots:** `%" PRIu64 "` complete, `%" PRIu64 "` lost/partial, `%" PRIu64 "` smoke, `%" PRIu64 "` version-drift (`comparison_valid=%u`, `order_balanced=%u`) · **Observed child CPU-h:** old=`%.4f`, new=`%.4f` · **Merged aliases:** `%" PRIu64 "`\n\n"
                  "## Four-way tables (populations kept separate)\n\n"
                  "| Domain | Stratum | Inclusion | Population | Exposed | Both | Only old | Only new | Neither | Old rate (95%% Wilson) | New rate (95%% Wilson) | Diff new-old (95%% Newcombe) | Decision | Sample | Unexposed | Unjudged | Late |\n"
                  "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- | --- | ---: | ---: | ---: |\n",
-                 m.cohort_id, search_version_name(m.old_version), m.old_revision, m.old_version_hash,
-                 search_version_name(m.new_version), m.new_revision, m.new_version_hash,
+                 m.cohort_id, search_version_name(m.old_version), m.old_revision, m.old_version_hash, m.old_tools_hash,
+                 search_version_name(m.new_version), m.new_revision, m.new_version_hash, m.new_tools_hash,
                  m.freeze_utc, m.entry_start_utc, m.entry_end_utc, m.detect_end_utc, m.snapshot_end_utc,
-                 m.budget_per_snapshot_sec, m.min_exposed,
+                 m.budget_per_snapshot_sec, m.cpus_per_job, alloc_cpu_h, m.min_exposed,
                  snaps.complete_snapshots, snaps.lost_snapshots, snaps.smoke_snapshots, snaps.version_drift_snapshots,
                  snaps.comparison_valid ? 1 : 0, order_balanced ? 1 : 0,
                  snaps.old_cpu_h, snaps.new_cpu_h, tbl.merged_aliases);
@@ -9166,6 +9891,10 @@ int main(int argc, char** argv)
     {
         status = search_cmd_version_hash(argc, argv);
     }
+    else if (strcmp(cmd, "tool-record") == 0)
+    {
+        status = search_cmd_tool_record(argc, argv);
+    }
     else if (strcmp(cmd, "plan") == 0)
     {
         status = search_cmd_plan(argc, argv);
@@ -9208,7 +9937,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fprintf(stderr, "usage: search host | version-hash ... | plan ... | run ... | report ... | cohort ... | compare-plan ... | compare-run ... | compare-aggregate ... | compare-checkpoint ... | compare ... | --self-test\n");
+        fprintf(stderr, "usage: search host | version-hash ... | tool-record ... | plan ... | run ... | report ... | cohort ... | compare-plan ... | compare-run ... | compare-aggregate ... | compare-checkpoint ... | compare ... | --self-test\n");
     }
     return status;
 }
