@@ -338,9 +338,10 @@ static bool search_version_hash(const char* version_root, const char* known_path
         "seed-rule=24bit-nonzero\n"
         "tools=gen,calls,tokfuzz,csmith,fuzz\n"
         "bucket-witnesses=16\n";
-    static const char* const sources[7] = {
+    static const char* const sources[] = {
         "src/buster/tools/ci/search.c",
         "src/tests/compiler/search.h",
+        "src/tests/compiler/gen_model.h",
         "src/tests/compiler/gen.c",
         "src/tests/compiler/calls.c",
         "src/tests/compiler/tokfuzz.c",
@@ -354,7 +355,7 @@ static bool search_version_hash(const char* version_root, const char* known_path
                                       .size = sizeof(tag) - 1,
                                   });
     ok = ok && search_sha256_file_into(&h, known_path);
-    for (uint32_t i = 0; ok && i < 7; i += 1)
+    for (uint32_t i = 0; ok && i < sizeof(sources) / sizeof(sources[0]); i += 1)
     {
         char fpath[PATH_MAX];
         const int n = snprintf(fpath, sizeof(fpath), "%s/%s", root, sources[i]);

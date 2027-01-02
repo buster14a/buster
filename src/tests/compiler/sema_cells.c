@@ -13,6 +13,8 @@
 //
 // To add a row or a place, edit the tables and write the answers again (wf_sema --refresh).
 
+#include "gen_model.h"
+
 typedef struct SemaRow SemaRow;
 struct SemaRow
 {
@@ -332,28 +334,17 @@ static const SemaPlace sema_vector_places[] = {
 // ---------------------------------------------------------------------------------------------------------------
 // arith: the type of an operation on two arithmetic types.
 
+#define BUSTER_SEMA_ARITH(id, spelling, width, sign, promotion, use, leaf, arith) [arith] = BUSTER_SEMA_FORM(spelling),
 static const SemaRow sema_arith_rows[] = {
-    BUSTER_SEMA_FORM("_Bool"),
-    BUSTER_SEMA_FORM("char"),
-    BUSTER_SEMA_FORM("signed char"),
-    BUSTER_SEMA_FORM("unsigned char"),
-    BUSTER_SEMA_FORM("short"),
-    BUSTER_SEMA_FORM("unsigned short"),
-    BUSTER_SEMA_FORM("int"),
-    BUSTER_SEMA_FORM("unsigned"),
-    BUSTER_SEMA_FORM("long"),
-    BUSTER_SEMA_FORM("unsigned long"),
-    BUSTER_SEMA_FORM("long long"),
+    BUSTER_GEN_ABI_TYPES(BUSTER_SEMA_ARITH)
+    [1] = BUSTER_SEMA_FORM("char"),
+    [10] = BUSTER_SEMA_FORM("long long"),
     BUSTER_SEMA_FORM("unsigned long long"),
-    BUSTER_SEMA_FORM("__int128"),
-    BUSTER_SEMA_FORM("unsigned __int128"),
-    BUSTER_SEMA_FORM("float"),
-    BUSTER_SEMA_FORM("double"),
-    BUSTER_SEMA_FORM("long double"),
-    BUSTER_SEMA_FORM("_Complex float"),
+    [17] = BUSTER_SEMA_FORM("_Complex float"),
     BUSTER_SEMA_FORM("_Complex double"),
     BUSTER_SEMA_FORM("enum N"),
 };
+#undef BUSTER_SEMA_ARITH
 
 #define BUSTER_SEMA_ARITH_HEAD                                                                                                                                 \
     "enum N { N0 };\nextern int c;\n#define K(e) _Generic((e), _Bool: 1, char: 2, signed char: 3, unsigned char: 4, short: 5, unsigned short: 6, int: 7, unsigned: 8, " \
@@ -1408,9 +1399,9 @@ static const SemaPlace sema_evaluates_places[] = {
 #define BUSTER_SEMA_FIELDS(e, values) { e, "#define SOURCES FIELDS\n#define WHOLE FIELDS\n#define VALUES " values, NULL, NULL }
 #define BUSTER_SEMA_OF_WHOLE "#undef SOURCES\n#define SOURCES WHOLE\n"
 
+#define BUSTER_SEMA_ABI_FORM(id, storage, give, operand) BUSTER_SEMA_SCALARS(operand, "ALL"),
 static const SemaRow sema_convert_rows[] = {
-    BUSTER_SEMA_SCALARS("g_##s", "ALL"),
-    BUSTER_SEMA_SCALARS("*p_##s", "ALL"),
+    BUSTER_GEN_ABI_FORMS(BUSTER_SEMA_ABI_FORM)
     BUSTER_SEMA_SCALARS("ga_##s", "ALL"),
     BUSTER_SEMA_SCALARS("+g_##s", "ALL"),
     BUSTER_SEMA_SCALARS("-g_##s", "SUMS"),
@@ -1446,16 +1437,20 @@ static const SemaRow sema_convert_rows[] = {
     BUSTER_SEMA_FIELDS("tb.s++", "ALL"),
     BUSTER_SEMA_FIELDS("++tb.s", "ALL"),
 };
+#undef BUSTER_SEMA_ABI_FORM
 
+#define BUSTER_SEMA_ARGUMENT BUSTER_SEMA_CONVERSION("EACH", "take_##d(E(s));", "CONVERTS")
+#define BUSTER_SEMA_RETURNED "#define DESTINATIONS EACH\n#define F(s, d) static d##_t s##_##d##_f(void) { BEFORE(s) return E(s); } static void s##_##d(void) { returned_##d(s##_##d##_f); }\nUNIT(CONVERTS)\n"
+#define BUSTER_SEMA_ABI_PLACE(id, context, slot, column) { column, BUSTER_SEMA_##id },
 static const SemaPlace sema_convert_places[] = {
     { "initializer", BUSTER_SEMA_CONVERSION("EACH", "d##_t v = E(s); O(&v, d##_z);", "CONVERTS") },
     { "cast", BUSTER_SEMA_CONVERSION("EACH_INTEGER", "ux_t v = (d##_t)(E(s)); O(&v, 16);", "CONVERTS") },
     { "floating-cast", BUSTER_SEMA_CONVERSION("EACH_FLOATING", "long double v = (d##_t)(E(s)); O(&v, 10);", "CONVERTS") },
-    { "argument", BUSTER_SEMA_CONVERSION("EACH", "take_##d(E(s));", "CONVERTS") },
-    { "returned", "#define DESTINATIONS EACH\n#define F(s, d) static d##_t s##_##d##_f(void) { BEFORE(s) return E(s); } static void s##_##d(void) { returned_##d(s##_##d##_f); }\nUNIT(CONVERTS)\n" },
+    BUSTER_GEN_ABI_PLACES(BUSTER_SEMA_ABI_PLACE)
     { "used", BUSTER_SEMA_CONVERSION("EACH_USE", "USE_##d(E(s))", "ANY") },
     { "integer", BUSTER_SEMA_OF_WHOLE BUSTER_SEMA_CONVERSION("EACH_WHOLE_USE", "USE_##d(E(s))", "ANY") },
 };
+#undef BUSTER_SEMA_ABI_PLACE
 
 #define BUSTER_SEMA_INTO(sources, values, destinations, body, rule)                                                                                            \
     "#define SOURCES " sources "\n#define VALUES " values "\n" BUSTER_SEMA_CONVERSION(destinations, body, rule)
@@ -1494,14 +1489,15 @@ static const SemaPlace sema_convert_places[] = {
                        BUSTER_SEMA_BITS("O_TYPE", other) BUSTER_SEMA_SHIFTS("O_TYPE", other) BUSTER_SEMA_SIDES("O_TYPE", "%%", other), "ANY") }
 
 #define BUSTER_SEMA_OF_TYPES "#define SCALARS TYPES\n#define WHOLE INTEGERS\n#define NARROW UP_TO_64_BITS"
+#define BUSTER_SEMA_INTO_FORM(id, storage, give, operand) { operand, BUSTER_SEMA_OF_TYPES, NULL, NULL },
 static const SemaRow sema_into_rows[] = {
-    { "g_##s", BUSTER_SEMA_OF_TYPES, NULL, NULL },
-    { "*p_##s", BUSTER_SEMA_OF_TYPES, NULL, NULL },
+    BUSTER_GEN_ABI_FORMS(BUSTER_SEMA_INTO_FORM)
     { "gb.s", "#define SCALARS FIELDS\n#define WHOLE FIELDS\n#define NARROW FIELDS", NULL, NULL },
     // What buster-cc's shortcuts read: a local variable, and a member behind a local pointer.
     { "v_##s", BUSTER_SEMA_OF_TYPES "\n#define BEFORE(s) s##_t v_##s = g_##s;", NULL, NULL },
     { "m->m_##s", BUSTER_SEMA_OF_TYPES "\n#define BEFORE(s) struct Members* m = &gm;", NULL, NULL },
 };
+#undef BUSTER_SEMA_INTO_FORM
 
 static const SemaPlace sema_into_places[] = {
     { "assigned", BUSTER_SEMA_INTO("SCALARS", "ALL", "EACH", "d##_t v; v = E(s); O(&v, d##_z);", "CONVERTS") },

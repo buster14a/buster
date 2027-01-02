@@ -7,7 +7,7 @@
 //   wf_calls self-test [options]                                       a sound compiler passes, and planted mistakes are found
 //
 // Options: --cc BIN (buster-cc), --opt BIN (buster-opt), --clang BIN, --gcc BIN, --known FILE, --no-shrink, --jobs N, --dir DIR (kept),
-//          --modes FILE --profile HOST/TARGET/RELOCATION, --seed N, --events FILE.
+//          --modes FILE --profile HOST/TARGET/RELOCATION, --seed N, --events FILE, --mode abi-v1 (run only).
 //
 // A case is a signature, drawn at random: a result, up to 30 arguments, perhaps some of them variable, and how both sides handle
 // them. The caller c<N> and the function f<N> that it calls are in two units. Each compiler compiles both units, and every caller is
@@ -61,6 +61,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "gen_model.h"
 #include "search.h"
 
 #define BUSTER_CALLS_TAPE 256u
@@ -113,6 +114,7 @@ struct CallsCfg
     bool replay_shrink;
     CallsConfig config;
     bool has_config;
+    bool abi_v1;
     bool has_cases;
     uint32_t first;
     uint32_t last;
@@ -302,6 +304,38 @@ static void calls_seed(CallsTape* tape, CallsConfig config, uint32_t number, uin
     tape->random = (((uint64_t)number << 8) | ((uint64_t)config << 1) | 1) ^ ((uint64_t)seed << 40);
 }
 
+// Constrain the beginning of a normal calls_draw tape. The reader, call style and forwarding still vary.
+// The resulting token is also a G1 token: neither replay nor the shrinker has to know how we found it.
+static void calls_abi_prefix(CallsTape* tape, uint32_t number)
+{
+#define BUSTER_CALLS_TYPE(id, spelling, width, sign, promotion, use, leaf, arith) leaf,
+#define BUSTER_CALLS_FORM(id, storage, give, operand) give,
+#define BUSTER_CALLS_PLACE(id, context, slot, column) slot,
+    static const uint8_t types[] = { BUSTER_GEN_ABI_TYPES(BUSTER_CALLS_TYPE) };
+    static const uint8_t forms[] = { BUSTER_GEN_ABI_FORMS(BUSTER_CALLS_FORM) };
+    static const uint8_t places[] = { BUSTER_GEN_ABI_PLACES(BUSTER_CALLS_PLACE) };
+#undef BUSTER_CALLS_TYPE
+#undef BUSTER_CALLS_FORM
+#undef BUSTER_CALLS_PLACE
+    const GenAbiCase row = gen_abi_case(number);
+    const uint8_t leaf = types[row.type];
+    const uint8_t give = forms[row.form];
+    if (places[row.place] == 0)
+    {
+        // Result, leaf, scalar, type, give, take, no named or variable arguments.
+        const uint8_t prefix[] = { 1, 0, 0, leaf, give, calls_random(&tape->random) % 3, 0, 0 };
+        memcpy(tape->draws, prefix, sizeof(prefix));
+        tape->count = sizeof(prefix);
+    }
+    else
+    {
+        // Void, one named run, no variable runs, no filler, leaf, scalar, type, give.
+        const uint8_t prefix[] = { 0, 1, 0, 0, 0, 0, leaf, give };
+        memcpy(tape->draws, prefix, sizeof(prefix));
+        tape->count = sizeof(prefix);
+    }
+}
+
 // A choice below N. A given choice that is too large for this place becomes 0.
 static uint32_t calls_pick(Calls* c, uint32_t n)
 {
@@ -397,27 +431,15 @@ struct CallsLeaf
 #define BUSTER_CALLS_SCALARS 23u
 #define BUSTER_CALLS_X86_SCALARS 1u // the last of them, which AArch64's compilers don't have
 
+#define BUSTER_CALLS_LEAF(id, spelling, width, sign, promotion, use, leaf, arith) [leaf] = { spelling, promotion, use, use == 'i' || use == 'b' ? width : 0 },
 static const CallsLeaf calls_leaves[] = {
-    { "int", NULL, 'i', 32u },
-    { "double", NULL, 0, 0u },
-    { "long", NULL, 'i', 64u },
-    { "float", "double", 0, 0u },
-    { "_Bool", "int", 'b', 1u },
-    { "char", "int", 'i', 8u },
-    { "signed char", "int", 'i', 8u },
-    { "unsigned char", "int", 'i', 8u },
-    { "short", "int", 'i', 16u },
-    { "unsigned short", "int", 'i', 16u },
-    { "unsigned", NULL, 'i', 32u },
-    { "unsigned long", NULL, 'i', 64u },
-    { "long long", NULL, 'i', 64u },
+    BUSTER_GEN_ABI_TYPES(BUSTER_CALLS_LEAF)
+    [5] = { "char", "int", 'i', 8 },
+    [12] = { "long long", NULL, 'i', 64 },
     { "unsigned long long", NULL, 'i', 64u },
     { "enum E", NULL, 'i', 0u },
     { "void *", NULL, 0, 0u },
-    { "long double", NULL, 'l', 0u },
-    { "__int128", NULL, 0, 0u },
-    { "unsigned __int128", NULL, 0, 0u },
-    { "_Complex float", NULL, 0, 0u },
+    [19] = { "_Complex float", NULL, 0, 0 },
     { "_Complex double", NULL, 0, 0u },
     { "_Complex long double", NULL, 'L', 0u },
     { "__float128", NULL, 0, 0u },
@@ -430,6 +452,7 @@ static const CallsLeaf calls_leaves[] = {
     BUSTER_CALLS_VECTORS(32),
     BUSTER_CALLS_VECTORS(64),
 };
+#undef BUSTER_CALLS_LEAF
 
 // The first lines of every unit. HOW is for the self-test, which gives the functions another convention.
 #define BUSTER_CALLS_TYPEDEFS(bytes)                                                                                         \
@@ -2416,7 +2439,12 @@ static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint3
             const uint32_t count = left < BUSTER_CALLS_UNIT ? left : BUSTER_CALLS_UNIT;
             for (uint32_t i = 0u; i < count; i += 1u)
             {
-                calls_seed(&tapes[i], cfg->config, cfg->first + begin + i, cfg->search.seed);
+                const uint32_t number = cfg->first + begin + i;
+                calls_seed(&tapes[i], cfg->config, number, cfg->search.seed);
+                if (cfg->abi_v1)
+                {
+                    calls_abi_prefix(&tapes[i], number);
+                }
             }
             CallsObs* const obs = unit_obs != NULL ? unit_obs : single_obs;
             ok = calls_judge(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, tapes, count, verdicts, obs);
@@ -3017,6 +3045,11 @@ static bool calls_option(CallsCfg* cfg, const char* name, const char* value)
         ok = calls_parse_config(value, strlen(value), &cfg->config);
         cfg->has_config = ok;
     }
+    else if (strcmp(name, "--mode") == 0)
+    {
+        ok = !cfg->abi_v1 && strcmp(value, "abi-v1") == 0;
+        cfg->abi_v1 = ok;
+    }
     else if (strcmp(name, "--cases") == 0)
     {
         int end = 0;
@@ -3117,6 +3150,7 @@ int main(int argc, char** argv)
         const bool aarch64 = active_config == CALLS_AARCH64;
         const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
         ok = ok && length > 0 && (!run || (cfg.has_config && cfg.has_cases));
+        ok = ok && (!cfg.abi_v1 || (run && cfg.known == NULL));
         ok = ok && (!cfg.replay_shrink || replay);
         ok = ok && (!replay || !cfg.has_config || cfg.config == token_config);
         ok = ok && (cfg.search.modes == NULL) == (cfg.search.profile == NULL);
@@ -3137,7 +3171,7 @@ int main(int argc, char** argv)
         }
         if (!ok)
         {
-            fprintf(stderr, "usage: wf_calls run --config base|v3|v4|aarch64 --cases A..B | replay TOKEN | self-test\n"
+            fprintf(stderr, "usage: wf_calls run --config base|v3|v4|aarch64 [--mode abi-v1] --cases A..B | replay TOKEN | self-test\n"
                             "       [--cc BIN] [--opt BIN] [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n"
                             "       [--modes FILE --profile HOST/TARGET/RELOCATION] [--seed N] [--events FILE]\n");
         }
