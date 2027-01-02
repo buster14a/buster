@@ -1,9 +1,9 @@
 // GNU-extension ABI boundary diagnostic for wf_opt_wide_class_cold (#7234-#7237, #7240-#7241).
 // Kept separate from the defined-C matrix in wide_overaligned_union.c because a struct containing only
 // an unnamed bit-field (no named members) is undefined under C17 6.7.2.1p8 and relies on a GNU C
-// extension. It still guards the si.first_field == 0u branch in wf_opt_wide_class_cold, where Clang 23,
-// GCC 13 and the x86-64 psABI classify this >16-byte nested struct as MEMORY while Buster currently
-// skips it and places the enclosing 32-byte union in %ymm1.
+// extension. It guards the si.first_field == 0 path in wf_opt_wide_class_cold, ensuring Clang 23,
+// GCC 13, x86-64 psABI, and Buster all classify this >16-byte nested struct and its enclosing 32-byte
+// union as MEMORY.
 
 #include <stdint.h>
 

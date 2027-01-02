@@ -591,10 +591,10 @@ static inline bool wf_opt_fn_in_bisect(const WfOptCfg* cfg, uint32_t fn_index)
 
 // The psABI's class of the vector, struct or union SID, which has more than 16 bytes: one ymm or zmm register where the target
 // has it, and else memory. An aggregate takes the register if its first eightbyte is SSE and every other one is SSEUP once all
-// of its members are merged (3.2.3). So a vector of its whole size has to be at its start, and any other member has to be
-// SSE in the first eightbyte, or a vector register's worth at the start. An empty member or an array of no elements has no
-// class. *IN_ARRAY says that the vector is an array's element, whose address needs no `&`. Where clang differs from that (it puts a union of a vector and int[8] in a register, and a vector beside an empty
-// member in memory), gcc doesn't.
+// of its members are merged (3.2.3), with post-merger cleanup applied to every nested aggregate larger than 16 bytes (Steps 4
+// and 5(c)): each such struct or union must itself hold a vector of its own size at offset 0. An empty member or an array of no
+// elements has no class. *IN_ARRAY says that the vector is an array's element, whose address needs no `&`. Where clang differs
+// from that (it puts a union of a vector and int[8] in a register, and a vector beside an empty member in memory), gcc doesn't.
 typedef struct WfOptWideFrame WfOptWideFrame;
 struct WfOptWideFrame
 {
@@ -602,6 +602,8 @@ struct WfOptWideFrame
     uint32_t idx;
     uint32_t off;
     bool is_arr;
+    uint8_t wide_size;
+    bool has_whole;
 };
 
 BUSTER_WF_COLD_END
@@ -663,7 +665,7 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
     const uint32_t size = eng->structs[sid].size;
     const uint64_t isa = eng->opt != NULL ? eng->opt->cfg.isa_mask : 0u;
     bool fits = (size == 32u && (isa & BUSTER_WF_ISA_AVX) != 0u) || (size == 64u && (isa & BUSTER_WF_ISA_AVX512F) != 0u);
-    bool whole = false; // a vector of the whole size was found
+    bool whole = false; // the root type covers the requested width, subject to each frame's own check
     uint32_t item = BUSTER_WF_TY_STRUCT | (sid << BUSTER_WF_TY_ID_SHIFT);
     uint32_t off = 0u;
     bool have_item = fits;
@@ -700,6 +702,7 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
             }
             else if (top->idx == 0u)
             {
+                fits = top->wide_size == 0 || top->has_whole;
                 depth -= 1u;
             }
             else
@@ -745,6 +748,8 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
                             .idx = 0u,
                             .off = off,
                             .is_arr = true,
+                            .wide_size = 0,
+                            .has_whole = false,
                         };
                         depth += 1u;
                     }
@@ -770,19 +775,41 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
                         si = eng->structs[usid];
                     }
                 }
+                const uint32_t need = depth > 0 ? (uint32_t)stack[depth - 1].wide_size : size;
+                const bool wide_ok = (si.size == 32 && (isa & BUSTER_WF_ISA_AVX) != 0) ||
+                                     (si.size == 64 && (isa & BUSTER_WF_ISA_AVX512F) != 0);
+                bool push_struct = false;
                 if (si.is_vector)
                 {
                     // One of 4 bytes or fewer is INTEGER, one of a single double is MEMORY (#6048), and of __int128 lanes only
                     // 16 bytes go in a register.
                     const uint32_t lane = wf_vec_elem_ty(eng, eff_item);
-                    fits = si.size == 0u || (off == 0u && (si.size == 8u ? !wf_ty_is_f64(lane) : si.size == 16u || (si.size > 16u && !wf_ty_is_i128(lane))));
-                    whole = whole || (fits && si.size == size);
+                    fits = si.size == 0u ||
+                           (off == 0u && (si.size == 8u ? !wf_ty_is_f64(lane) : si.size == 16u || (wide_ok && si.size <= need && !wf_ty_is_i128(lane))));
                 }
                 else if (wf_si_is_complex(&si))
                 {
                     fits = si.size == 8u && off == 0u; // float _Complex
                 }
-                else if (si.first_field != 0u)
+                else if (si.size > 16 || si.first_field != 0u)
+                {
+                    fits = si.size <= 16 || (wide_ok && off == 0 && (si.complete & 1) != 0 && si.first_field != 0 && si.size <= need);
+                    push_struct = fits;
+                }
+                // Count a matching member even when its type was visited earlier. A child that fails its own check
+                // stops the walk before the parent can use this mark.
+                if (fits && si.size > 16 && si.size == need)
+                {
+                    if (depth == 0)
+                    {
+                        whole = true;
+                    }
+                    else
+                    {
+                        stack[depth - 1].has_whole = true;
+                    }
+                }
+                if (push_struct)
                 {
                     bool visit = true;
                     if (BUSTER_UNLIKELY(seen != NULL) && id <= seen_limit && off <= 64u)
@@ -803,6 +830,8 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
                                 .idx = si.first_field,
                                 .off = off,
                                 .is_arr = false,
+                                .wide_size = si.size > 16 ? (uint8_t)si.size : 0,
+                                .has_whole = false,
                             };
                             depth += 1u;
                         }

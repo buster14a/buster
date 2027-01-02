@@ -69,6 +69,8 @@ typedef struct { V64 v; } One64;
 typedef struct { Double64 v[1]; } Array64;
 typedef union { V64 v; V32 half; } WithHalf64;
 typedef struct Vector40 Deep32;
+// The first arm reaches Vector0 after the visited set is live. The second arm still needs it to fill its wrapper.
+typedef union { struct Vector40 a; struct { struct Vector0 v; } b; } SharedDeep32;
 typedef union { V32 v; struct { float a; struct Float40 b; } f; } WithDeepFloats;
 typedef struct Vectors40 Deep64;
 
@@ -104,7 +106,7 @@ typedef struct { int none[0]; V32 v; } NoneFirst;
     X(V32, 0, 32) X(Byte32, 0, 32) X(Float32, 0, 32) X(Double32, 0, 32) X(One32, 0, 32) X(Nested32, 0, 32) X(Array32, 0, 32) \
     X(ZeroBits32, 0, 32) X(Packed32, 0, 32) X(WithDouble, 0, 32) X(WithTwoFloats, 0, 32) X(WithFloats, 0, 32)                \
     X(WithHalf, 0, 32) X(WithFloat8, 0, 32) X(WithComplex, 0, 32) X(Two32, 0, 32) X(WithNone, 0, 32)                \
-    X(Deep32, 0, 32) X(WithDeepFloats, 0, 32)
+    X(Deep32, 0, 32) X(SharedDeep32, 0, 32) X(WithDeepFloats, 0, 32)
 #define EACH_64_TYPE(X) X(V64, 0, 64) X(Double64, 0, 64) X(One64, 0, 64) X(Array64, 0, 64) X(WithHalf64, 0, 64) X(Deep64, 0, 64)
 #define EACH_MEMORY_TYPE(X)                                                                                                  \
     X(After, 32, 64) X(Before, 0, 36) X(Pair32, 0, 64) X(Aligned64, 0, 32) X(Pair16, 0, 32) X(Doubles, 0, 32)                \
