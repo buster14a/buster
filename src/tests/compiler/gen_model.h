@@ -1401,6 +1401,32 @@ static inline unsigned char* gen_batch_read_bytes(const char* path, size_t* out_
     return data;
 }
 
+static inline bool gen_batch_check_object(const char* path, const char* what, char* reason, size_t cap)
+{
+    size_t len = 0;
+    unsigned char* const data = gen_batch_read_bytes(path, &len);
+    const bool ok = data != NULL && len >= 64 && data[0] == 0x7f && data[1] == 'E' && data[2] == 'L' && data[3] == 'F';
+    if (!ok && reason != NULL && cap > 0)
+    {
+        snprintf(reason, cap, "missing or invalid %s (%zu bytes)", what, len);
+    }
+    free(data);
+    return ok;
+}
+
+static inline bool gen_batch_check_depfile(const char* path, const char* what, char* reason, size_t cap)
+{
+    size_t len = 0;
+    unsigned char* const data = gen_batch_read_bytes(path, &len);
+    const bool ok = data != NULL && len > 0;
+    if (!ok && reason != NULL && cap > 0)
+    {
+        snprintf(reason, cap, "missing or empty %s", what);
+    }
+    free(data);
+    return ok;
+}
+
 static inline bool gen_batch_compare_files(const char* alone_path, const char* batch_path, const char* what, char* reason, size_t cap)
 {
     size_t alone_len = 0;
@@ -1514,7 +1540,32 @@ static inline bool gen_batch_inject_leak(const char* name, const char* pre_text,
             }
         }
     }
+    else if (strcmp(name, "batch-noop") == 0)
+    {
+        const size_t len = strlen(target_text);
+        const char* const inject = "\n/* batch-noop */\n";
+        const size_t ilen = strlen(inject);
+        if (len + ilen + 1 <= cap)
+        {
+            memcpy(out, target_text, len);
+            memcpy(out + len, inject, ilen + 1);
+            leaked = true;
+        }
+    }
     else if (strcmp(name, "batch-obj") == 0 && strstr(pre_text, "batch_pre_dense") != NULL)
+    {
+        const size_t len = strlen(target_text);
+        const char* const inject = "\nstatic const volatile unsigned int batch_leaked_pad[4] __attribute__((used)) = { 0x12345678, 1, 2, 3 };\n";
+        const size_t ilen = strlen(inject);
+        if (len + ilen + 1 <= cap)
+        {
+            memcpy(out, target_text, len);
+            memcpy(out + len, inject, ilen + 1);
+            leaked = true;
+        }
+    }
+    else if ((strcmp(name, "batch-group-obj") == 0 || strcmp(name, "batch-group-mix") == 0) &&
+             (strstr(target_text, " f1(") != NULL || strstr(target_text, " c1(") != NULL))
     {
         const size_t len = strlen(target_text);
         const char* const inject = "\nstatic const volatile unsigned int batch_leaked_pad[4] __attribute__((used)) = { 0x12345678, 1, 2, 3 };\n";

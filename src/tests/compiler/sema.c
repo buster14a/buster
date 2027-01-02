@@ -2059,6 +2059,11 @@ static bool sema_batch_case_check(const SemaDriver* driver, const char* work_dir
             snprintf(reason, cap, "alone failed (status 0x%x)%s%s", (unsigned)alone_status, line[0] != '\0' ? ": " : "", line);
             ok = false;
         }
+        else if (!gen_batch_check_object(alone_obj, "alone object", reason, cap) ||
+                 (row.flags == 3 && !gen_batch_check_depfile(alone_dep, "alone depfile", reason, cap)))
+        {
+            ok = false;
+        }
         if (ok)
         {
             char ppaths[8][128];
@@ -2087,9 +2092,16 @@ static bool sema_batch_case_check(const SemaDriver* driver, const char* work_dir
                 snprintf(reason, cap, "pre-flags failed (status 0x%x)%s%s", (unsigned)pre_status, line[0] != '\0' ? ": " : "", line);
                 ok = false;
             }
+            else if (!gen_batch_check_object(batch_obj, "stale predecessor object", reason, cap) ||
+                     (row.flags == 3 && !gen_batch_check_depfile(batch_dep, "stale predecessor depfile", reason, cap)))
+            {
+                ok = false;
+            }
         }
         if (ok)
         {
+            (void)unlink(pre_obj);
+            (void)unlink(pre_dep);
             uint32_t bac = 0;
             argv[bac++] = driver->path;
             for (uint32_t i = 0; i < driver->argument_count; i += 1)
@@ -2120,7 +2132,9 @@ static bool sema_batch_case_check(const SemaDriver* driver, const char* work_dir
             char want[32];
             SemaText got = { { 0 } };
             snprintf(want, sizeof(want), "%u", row.expected);
-            const bool same_obj = gen_batch_compare_files(alone_obj, batch_obj, "object", obj_reason, sizeof(obj_reason));
+            const bool pre_ok = gen_batch_check_object(pre_obj, "predecessor object", obj_reason, sizeof(obj_reason)) &&
+                                (row.flags != 3 || gen_batch_check_depfile(pre_dep, "predecessor depfile", obj_reason, sizeof(obj_reason)));
+            const bool same_obj = pre_ok && gen_batch_compare_files(alone_obj, batch_obj, "object", obj_reason, sizeof(obj_reason));
             const bool same_dep = row.flags != 3 || gen_batch_compare_files(alone_dep, batch_dep, "depfile", dep_reason, sizeof(dep_reason));
             sema_run_program(driver, batch_obj, NULL, program, log, &got);
             const bool same_val = strcmp(got.bytes, want) == 0;
@@ -2330,18 +2344,25 @@ static int sema_faulty_batch_cc(int argc, char** argv)
     }
     else if (in_count == 2)
     {
-        const char* pre_cmd[64];
-        uint32_t pn = 0;
-        pre_cmd[pn++] = clang;
-        pre_cmd[pn++] = "-w";
-        for (uint32_t i = 0; i < flag_count; i += 1)
+        if (strcmp(name, "batch-last-only") == 0)
         {
-            pre_cmd[pn++] = flags[i];
+            status = 0;
         }
-        pre_cmd[pn++] = "-c";
-        pre_cmd[pn++] = inputs[0];
-        pre_cmd[pn] = NULL;
-        status = sema_spawn(pre_cmd, "/dev/null", BUSTER_SEMA_TIMEOUT_SECONDS);
+        else
+        {
+            const char* pre_cmd[64];
+            uint32_t pn = 0;
+            pre_cmd[pn++] = clang;
+            pre_cmd[pn++] = "-w";
+            for (uint32_t i = 0; i < flag_count; i += 1)
+            {
+                pre_cmd[pn++] = flags[i];
+            }
+            pre_cmd[pn++] = "-c";
+            pre_cmd[pn++] = inputs[0];
+            pre_cmd[pn] = NULL;
+            status = sema_spawn(pre_cmd, "/dev/null", BUSTER_SEMA_TIMEOUT_SECONDS);
+        }
         if (status == 0)
         {
             size_t pre_len = 0;
@@ -2354,19 +2375,11 @@ static int sema_faulty_batch_cc(int argc, char** argv)
                                      gen_batch_inject_leak(name, pre_text, tgt_text, leak_buf, leak_cap);
             const bool flag_leaked = strcmp(name, "batch-flag") == 0 && has_drop_undef && access(".wf_leaked_drop", F_OK) == 0;
             (void)unlink(".wf_leaked_drop");
-            char leak_path[BUSTER_SEMA_PATH_BYTES] = "";
+            bool replaced = false;
             if (text_leaked)
             {
-                const char* const slash = strrchr(inputs[1], '/');
-                if (slash != NULL)
-                {
-                    snprintf(leak_path, sizeof(leak_path), "%.*s/target.leak.c", (int)(slash - inputs[1]), inputs[1]);
-                }
-                else
-                {
-                    snprintf(leak_path, sizeof(leak_path), "target.leak.c");
-                }
-                status = gen_batch_write_file(leak_path, leak_buf) ? 0 : 1;
+                replaced = gen_batch_write_file(inputs[1], leak_buf);
+                status = replaced ? 0 : 1;
             }
             if (status == 0)
             {
@@ -2383,18 +2396,13 @@ static int sema_faulty_batch_cc(int argc, char** argv)
                     tgt_cmd[tn++] = "-DBATCH_DROP=77";
                 }
                 tgt_cmd[tn++] = "-c";
-                tgt_cmd[tn++] = text_leaked ? leak_path : inputs[1];
-                if (text_leaked)
-                {
-                    tgt_cmd[tn++] = "-o";
-                    tgt_cmd[tn++] = "target.o";
-                }
+                tgt_cmd[tn++] = inputs[1];
                 tgt_cmd[tn] = NULL;
                 status = sema_spawn(tgt_cmd, "/dev/null", BUSTER_SEMA_TIMEOUT_SECONDS);
             }
-            if (leak_path[0] != '\0')
+            if (replaced && tgt_text != NULL)
             {
-                (void)unlink(leak_path);
+                status = gen_batch_write_file(inputs[1], tgt_text) ? status : 1;
             }
             free(leak_buf);
             free(tgt_text);
@@ -2613,6 +2621,36 @@ static bool sema_test_batch(const char* self_path, const char* clang, const char
         if (!ok)
         {
             fprintf(stderr, "sema self-test: batch-v1 clean case %u failed: %s\n", n, reason);
+        }
+    }
+    const SemaDriver noop_driver = {
+        .path = self_path,
+        .arguments = { "--fault-batch", "batch-noop", clang },
+        .argument_count = 3,
+        .linker = clang,
+    };
+    for (uint32_t n = 1; ok && n <= GEN_BATCH_SCENARIOS * GEN_BATCH_FLAG_SETS; n += 1)
+    {
+        ok = sema_batch_case_check(&noop_driver, work, n, reason, sizeof(reason));
+        if (!ok)
+        {
+            fprintf(stderr, "sema self-test: batch-v1 noop control case %u failed: %s\n", n, reason);
+        }
+    }
+    const SemaDriver last_only_driver = {
+        .path = self_path,
+        .arguments = { "--fault-batch", "batch-last-only", clang },
+        .argument_count = 3,
+        .linker = clang,
+    };
+    static const uint32_t last_only_cases[] = { 1, 19 };
+    for (uint32_t i = 0; ok && i < BUSTER_SEMA_COUNT(last_only_cases); i += 1)
+    {
+        ok = !sema_batch_case_check(&last_only_driver, work, last_only_cases[i], reason, sizeof(reason)) &&
+             strstr(reason, "missing or invalid predecessor object") != NULL;
+        if (!ok)
+        {
+            fprintf(stderr, "sema self-test: batch-v1 last-only case %u failed (reason=%s)\n", last_only_cases[i], reason);
         }
     }
     for (uint32_t i = 0; ok && i < BUSTER_SEMA_COUNT(leaks); i += 1)

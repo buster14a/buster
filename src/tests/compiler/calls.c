@@ -1382,6 +1382,8 @@ struct CallsVerdict
     uint32_t refused[2]; // sides that refuse the caller's unit, and the callee's
     uint32_t listed[2];  // of these, the ones whose reason is in the list
     uint32_t left[2];    // sides that leave a function there to -O0's code for a reason that isn't
+    uint32_t parity_failed;
+    bool group_only;
     char reason[BUSTER_CALLS_REASON];
 };
 
@@ -2228,7 +2230,7 @@ static bool calls_batch_parse_opt_report(CallsUnit* u, uint32_t half, const char
     return ok;
 }
 
-static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, uint32_t scenario, uint32_t flags, uint32_t active_half, CallsTape* tapes, const uint32_t* idx, uint32_t m, CallsVerdict* verdicts, CallsObs* obs)
+static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, uint32_t unit_first, uint32_t unit_last, uint32_t scenario, uint32_t flags, uint32_t active_half, CallsTape* tapes, const uint32_t* idx, uint32_t m, CallsVerdict* verdicts, CallsObs* obs)
 {
     CallsUnit* const u = calloc(1, sizeof(CallsUnit));
     CallsVerdict* const local_v = calloc(m, sizeof(CallsVerdict));
@@ -2243,6 +2245,8 @@ static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, con
     char batch_obj[PATH_MAX];
     char alone_dep[PATH_MAX];
     char batch_dep[PATH_MAX];
+    char pre_obj[PATH_MAX];
+    char pre_dep[PATH_MAX];
     char out_log[PATH_MAX];
     char err_log[PATH_MAX];
     snprintf(src_root, sizeof(src_root), "%s/batch_src", dir);
@@ -2254,6 +2258,8 @@ static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, con
     snprintf(batch_obj, sizeof(batch_obj), "%s/target.o", batch_dir);
     snprintf(alone_dep, sizeof(alone_dep), "%s/target.d", alone_dir);
     snprintf(batch_dep, sizeof(batch_dep), "%s/target.d", batch_dir);
+    snprintf(pre_obj, sizeof(pre_obj), "%s/pre.o", batch_dir);
+    snprintf(pre_dep, sizeof(pre_dep), "%s/pre.d", batch_dir);
     snprintf(out_log, sizeof(out_log), "%s/compile.out", dir);
     snprintf(err_log, sizeof(err_log), "%s/compile.batch.log", dir);
     bool ok = u != NULL && local_v != NULL && (obs == NULL || local_obs != NULL) && m <= BUSTER_CALLS_UNIT &&
@@ -2283,6 +2289,7 @@ static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, con
     }
     ok = ok && calls_around_object(u, cases);
     bool need_isolate = false;
+    bool group_is_parity = false;
     uint32_t group_fail_side = BUSTER_CALLS_SIDES;
     int group_fail_status = 0;
     char group_reason[200] = "";
@@ -2335,6 +2342,7 @@ static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, con
                             char* const text = calls_read(err_log);
                             size_t len = 0;
                             const char* const line = calls_error_line(text, &len);
+                            group_is_parity = false;
                             group_fail_side = side;
                             group_fail_status = st;
                             snprintf(group_reason, sizeof(group_reason), "%.*s", (int)(len < sizeof(group_reason) - 1 ? len : sizeof(group_reason) - 1), line);
@@ -2366,19 +2374,38 @@ static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, con
                     int fail_status = st_alone;
                     if (st_alone == 0)
                     {
-                        const int st_pre = calls_batch_run_side(cfg, config, side, batch_dir, flags, true, "../batch_src/pre/pre.c", NULL, "target.o", out_log, err_log);
-                        if (st_pre != 0)
+                        parity_ok[side] = gen_batch_check_object(alone_obj, "alone object", obj_reason[side], sizeof(obj_reason[side])) &&
+                                          (flags != 3 || gen_batch_check_depfile(alone_dep, "alone depfile", obj_reason[side], sizeof(obj_reason[side])));
+                        if (parity_ok[side])
                         {
-                            stage = "pre-flags";
-                            fail_status = st_pre;
-                        }
-                        else
-                        {
-                            const int st_batch = calls_batch_run_side(cfg, config, side, batch_dir, flags, false, "../batch_src/pre/pre.c", "../batch_src/cur/target.c", NULL, out_log, err_log);
-                            if (st_batch != 0)
+                            const int st_pre = calls_batch_run_side(cfg, config, side, batch_dir, flags, true, "../batch_src/pre/pre.c", NULL, "target.o", out_log, err_log);
+                            if (st_pre != 0)
                             {
-                                stage = "batch";
-                                fail_status = st_batch;
+                                stage = "pre-flags";
+                                fail_status = st_pre;
+                            }
+                            else
+                            {
+                                parity_ok[side] = gen_batch_check_object(batch_obj, "stale predecessor object", obj_reason[side], sizeof(obj_reason[side])) &&
+                                                  (flags != 3 || gen_batch_check_depfile(batch_dep, "stale predecessor depfile", obj_reason[side], sizeof(obj_reason[side])));
+                                if (parity_ok[side])
+                                {
+                                    (void)unlink(pre_obj);
+                                    (void)unlink(pre_dep);
+                                    const int st_batch = calls_batch_run_side(cfg, config, side, batch_dir, flags, false, "../batch_src/pre/pre.c", "../batch_src/cur/target.c", NULL, out_log, err_log);
+                                    if (st_batch != 0)
+                                    {
+                                        stage = "batch";
+                                        fail_status = st_batch;
+                                    }
+                                    else
+                                    {
+                                        parity_ok[side] = gen_batch_check_object(pre_obj, "predecessor object", obj_reason[side], sizeof(obj_reason[side])) &&
+                                                          (flags != 3 || gen_batch_check_depfile(pre_dep, "predecessor depfile", obj_reason[side], sizeof(obj_reason[side]))) &&
+                                                          gen_batch_compare_files(alone_obj, batch_obj, "object", obj_reason[side], sizeof(obj_reason[side])) &&
+                                                          (flags != 3 || gen_batch_compare_files(alone_dep, batch_dep, "depfile", obj_reason[side], sizeof(obj_reason[side])));
+                                    }
+                                }
                             }
                         }
                     }
@@ -2393,6 +2420,7 @@ static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, con
                             char* const text = calls_read(err_log);
                             size_t len = 0;
                             const char* const line = calls_error_line(text, &len);
+                            group_is_parity = false;
                             group_fail_side = side;
                             group_fail_status = fail_status;
                             snprintf(group_reason, sizeof(group_reason), "%s: %.*s", stage, (int)(len < 160 ? len : 160), line);
@@ -2417,17 +2445,17 @@ static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, con
                     }
                     else
                     {
-                        parity_ok[side] = gen_batch_compare_files(alone_obj, batch_obj, "object", obj_reason[side], sizeof(obj_reason[side]));
-                        if (parity_ok[side] && flags == 3)
-                        {
-                            parity_ok[side] = gen_batch_compare_files(alone_dep, batch_dep, "depfile", obj_reason[side], sizeof(obj_reason[side]));
-                        }
                         if (!parity_ok[side] && m > 1)
                         {
+                            group_is_parity = true;
                             group_fail_side = side;
                             group_fail_status = 0;
                             snprintf(group_reason, sizeof(group_reason), "%s", obj_reason[side]);
                             need_isolate = true;
+                        }
+                        else if (!parity_ok[side] && access(batch_obj, F_OK) != 0)
+                        {
+                            u->no_object[half] |= (uint32_t)1 << side;
                         }
                         else
                         {
@@ -2459,6 +2487,7 @@ static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, con
             {
                 if (!parity_ok[side] && ((local_v[0].refused[active_half] >> side) & 1u) == 0)
                 {
+                    local_v[0].parity_failed |= 1u << side;
                     for (uint32_t pair = 0; ok && pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1)
                     {
                         const uint32_t caller = pair / BUSTER_CALLS_SIDES;
@@ -2505,31 +2534,53 @@ static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, con
         for (uint32_t i = 0; ok && i < m; i += 1)
         {
             const uint32_t one = idx[i];
-            ok = calls_judge_batch_group(cfg, config, dir, pairs, scenario, flags, active_half, tapes, &one, 1, verdicts, obs);
+            ok = calls_judge_batch_group(cfg, config, dir, pairs, unit_first, unit_last, scenario, flags, active_half, tapes, &one, 1, verdicts, obs);
         }
-        bool any_failed = false;
+        bool reproduced = false;
+        uint32_t pick = idx[0];
+        bool picked_clean = false;
         for (uint32_t i = 0; ok && i < m; i += 1)
         {
             const CallsVerdict* const v = &verdicts[idx[i]];
-            any_failed = any_failed || v->wrong != 0 || v->refused[0] != 0 || v->refused[1] != 0 || v->left[0] != 0 || v->left[1] != 0;
+            if (group_is_parity)
+            {
+                reproduced = reproduced || ((v->parity_failed >> group_fail_side) & 1u) != 0;
+            }
+            else if (group_fail_side < BUSTER_CALLS_SIDES)
+            {
+                reproduced = reproduced || ((v->refused[active_half] >> group_fail_side) & 1u) != 0;
+            }
+            if (!picked_clean && calls_right(v))
+            {
+                pick = idx[i];
+                picked_clean = true;
+            }
         }
-        if (ok && !any_failed && group_fail_side < BUSTER_CALLS_SIDES)
+        if (ok && !reproduced && group_fail_side < BUSTER_CALLS_SIDES)
         {
-            CallsVerdict* const dst = &verdicts[idx[0]];
+            CallsVerdict* const dst = &verdicts[pick];
+            char cfg_note[96] = "";
+            if (cfg->search.profile != NULL)
+            {
+                snprintf(cfg_note, sizeof(cfg_note), " --profile %s", cfg->search.profile);
+            }
+            dst->group_only = true;
             if (group_fail_status != 0)
             {
                 dst->refused[active_half] |= 1u << group_fail_side;
-                calls_say(dst, "    %s's %s (only with %u cases together): status %d: %s\n",
-                          calls_side_name(config, group_fail_side), calls_halves[active_half], m, group_fail_status, group_reason);
+                calls_say(dst, "    %s's %s (only with %u cases together, --config %s --mode batch-v1 --cases %u..%u --seed %u%s): status %d: %s\n",
+                          calls_side_name(config, group_fail_side), calls_halves[active_half], m, calls_config_names[config],
+                          unit_first, unit_last, (unsigned)cfg->search.seed, cfg_note, group_fail_status, group_reason);
                 if (obs != NULL)
                 {
-                    ok = calls_obs_refusal(&obs[idx[0]], group_fail_side, active_half, 0, group_fail_status, group_reason, strlen(group_reason));
+                    ok = calls_obs_refusal(&obs[pick], group_fail_side, active_half, 0, group_fail_status, group_reason, strlen(group_reason));
                 }
             }
             else
             {
-                char msg[256];
-                snprintf(msg, sizeof(msg), "only with %u cases together: %s", m, group_reason);
+                char msg[320];
+                snprintf(msg, sizeof(msg), "only with %u cases together (--config %s --mode batch-v1 --cases %u..%u --seed %u%s): %s",
+                         m, calls_config_names[config], unit_first, unit_last, (unsigned)cfg->search.seed, cfg_note, group_reason);
                 for (uint32_t pair = 0; ok && pair < BUSTER_CALLS_SIDES * BUSTER_CALLS_SIDES; pair += 1)
                 {
                     const uint32_t caller = pair / BUSTER_CALLS_SIDES;
@@ -2539,9 +2590,9 @@ static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, con
                     {
                         dst->wrong |= BUSTER_CALLS_PAIR(caller, callee);
                         calls_say(dst, "    %s>%s: %s\n", calls_side_name(config, caller), calls_side_name(config, callee), msg);
-                        if (obs != NULL && obs[idx[0]].pair_diag[pair] == NULL)
+                        if (obs != NULL && obs[pick].pair_diag[pair] == NULL)
                         {
-                            ok = calls_obs_pair(&obs[idx[0]], caller, callee, 0, msg);
+                            ok = calls_obs_pair(&obs[pick], caller, callee, 0, msg);
                         }
                     }
                 }
@@ -2551,7 +2602,7 @@ static bool calls_judge_batch_group(const CallsCfg* cfg, CallsConfig config, con
     return ok;
 }
 
-static bool calls_judge_batch(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts, CallsObs* obs)
+static bool calls_judge_batch(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, uint32_t unit_first, uint32_t unit_last, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts, CallsObs* obs)
 {
     Calls* const c = calls_new();
     uint32_t buckets[GEN_BATCH_SCENARIOS * GEN_BATCH_FLAG_SETS * 2][BUSTER_CALLS_UNIT];
@@ -2581,19 +2632,19 @@ static bool calls_judge_batch(const CallsCfg* cfg, CallsConfig config, const cha
         if (counts[b] > 0)
         {
             const uint32_t sf = b / 2;
-            ok = calls_judge_batch_group(cfg, config, dir, pairs, sf / GEN_BATCH_FLAG_SETS, sf % GEN_BATCH_FLAG_SETS, b % 2, tapes, buckets[b], counts[b], verdicts, obs);
+            ok = calls_judge_batch_group(cfg, config, dir, pairs, unit_first, unit_last, sf / GEN_BATCH_FLAG_SETS, sf % GEN_BATCH_FLAG_SETS, b % 2, tapes, buckets[b], counts[b], verdicts, obs);
         }
     }
     return ok;
 }
 
 // Judges COUNT tapes in one unit, by the pairings PAIRS. False when a step that has to work failed.
-static bool calls_judge(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts, CallsObs* obs)
+static bool calls_judge_ex(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, uint32_t unit_first, uint32_t unit_last, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts, CallsObs* obs)
 {
     bool ok = false;
     if (count > 0 && tapes[0].grammar == CALLS_BATCH_V1)
     {
-        ok = calls_judge_batch(cfg, config, dir, pairs, tapes, count, verdicts, obs);
+        ok = calls_judge_batch(cfg, config, dir, pairs, unit_first, unit_last, tapes, count, verdicts, obs);
     }
     else
     {
@@ -2652,6 +2703,11 @@ static bool calls_judge(const CallsCfg* cfg, CallsConfig config, const char* dir
         free(u);
     }
     return ok;
+}
+
+static bool calls_judge(const CallsCfg* cfg, CallsConfig config, const char* dir, uint32_t pairs, CallsTape* tapes, uint32_t count, CallsVerdict* verdicts, CallsObs* obs)
+{
+    return calls_judge_ex(cfg, config, dir, pairs, cfg->first, cfg->last, tapes, count, verdicts, obs);
 }
 
 // ---------------------------------------------------------------------------
@@ -3050,8 +3106,11 @@ static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint3
         if (failures != NULL)
         {
             CallsCase* const c = &cases[failures[at]];
-            calls_shrink(cfg, dir, &c->tape, &c->verdict);
-            ok = calls_judge(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, &c->tape, 1u, &c->small, single_obs);
+            if (!c->verdict.group_only)
+            {
+                calls_shrink(cfg, dir, &c->tape, &c->verdict);
+                ok = calls_judge(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, &c->tape, 1u, &c->small, single_obs);
+            }
         }
         else
         {
@@ -3064,7 +3123,7 @@ static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint3
                 calls_seed_mode(&tapes[i], cfg->config, cfg->mode, number, cfg->search.seed);
             }
             CallsObs* const obs = unit_obs != NULL ? unit_obs : single_obs;
-            ok = calls_judge(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, tapes, count, verdicts, obs);
+            ok = calls_judge_ex(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, cfg->first + begin, cfg->first + begin + count - 1u, tapes, count, verdicts, obs);
             for (uint32_t i = 0u; ok && i < count; i += 1u)
             {
                 CallsCase* const c = &cases[begin + i];
@@ -3200,7 +3259,8 @@ static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t c
         {
             unexpected += 1u;
             uint32_t first = 0u;
-            while (first < i && (calls_right(&cases[first].verdict) || calls_find_known(list, cfg->first + first) != NULL || calls_order(&cases[first].tape, &cases[i].tape) != 0))
+            while (first < i && (calls_right(&cases[first].verdict) || calls_find_known(list, cfg->first + first) != NULL ||
+                                 cases[first].verdict.group_only != v->group_only || calls_order(&cases[first].tape, &cases[i].tape) != 0))
             {
                 first += 1u;
             }
@@ -3208,7 +3268,7 @@ static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t c
             {
                 char token[BUSTER_CALLS_TOKEN];
                 calls_token(cfg->config, &cases[i].tape, token);
-                printf("%s%s\t%u\t%s\t%s\n", calls_config_names[cfg->config], mode, number, result, token);
+                printf("%s%s\t%u\t%s\t%s\n", calls_config_names[cfg->config], mode, number, result, v->group_only ? "group-only" : token);
                 if (first == i)
                 {
                     calls_print_case(cfg->config, &cases[i].tape);
@@ -3420,6 +3480,8 @@ static const CallsFault calls_faults[] = {
     { "pp-paste", false, "PP_CAT(v_, PP_RAW)", "PP_CAT(v_, PP_EXP)", 9, 1, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_PP_V1, 1 },
     { "pp-space", false, "/**/", "", 9, 5, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, CALLS_PP_V1, 289 },
     { "sound", false, NULL, NULL, GEN_BATCH_CASES, 0, NULL, BUSTER_CALLS_WITH_CC | BUSTER_CALLS_PAIR(2u, 2u), false, CALLS_BATCH_V1, 1 },
+    { "batch-noop", false, NULL, NULL, 24, 0, NULL, BUSTER_CALLS_WITH_CC | BUSTER_CALLS_PAIR(2u, 2u), false, CALLS_BATCH_V1, 1 },
+    { "batch-last-only", false, NULL, NULL, 24, 1, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_BATCH_V1, 1 },
     { "batch-macro", false, NULL, NULL, 24, 1, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, CALLS_BATCH_V1, 1 },
     { "batch-hdr", false, NULL, NULL, 24, 5, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, CALLS_BATCH_V1, 193 },
     { "batch-pack", false, NULL, NULL, 24, 5, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, CALLS_BATCH_V1, 193 },
@@ -3463,10 +3525,15 @@ static int calls_faulty_batch_cc(int argc, char** argv)
     const char* out_path = NULL;
     bool has_drop_def = false;
     bool has_drop_undef = false;
+    bool has_opt_report = false;
     for (int i = 4; i < argc; i += 1)
     {
         const char* const a = argv[i];
-        if (strcmp(a, "-c") != 0)
+        if (strcmp(a, "--opt-report") == 0)
+        {
+            has_opt_report = true;
+        }
+        else if (strcmp(a, "-c") != 0)
         {
             if (strcmp(a, "-o") == 0 && i + 1 < argc)
             {
@@ -3528,21 +3595,28 @@ static int calls_faulty_batch_cc(int argc, char** argv)
     }
     else if (in_count == 2)
     {
-        char* pre_cmd[64];
-        uint32_t pn = 0;
-        pre_cmd[pn++] = (char*)clang;
-        pre_cmd[pn++] = "-O2";
-        pre_cmd[pn++] = "-w";
-        pre_cmd[pn++] = "-fno-strict-aliasing";
-        pre_cmd[pn++] = "-DHOW=";
-        for (uint32_t i = 0; i < flag_count; i += 1)
+        if (strcmp(name, "batch-last-only") == 0)
         {
-            pre_cmd[pn++] = flags[i];
+            status = 0;
         }
-        pre_cmd[pn++] = "-c";
-        pre_cmd[pn++] = (char*)inputs[0];
-        pre_cmd[pn] = NULL;
-        status = calls_exec(pre_cmd, "/dev/null", "/dev/null");
+        else
+        {
+            char* pre_cmd[64];
+            uint32_t pn = 0;
+            pre_cmd[pn++] = (char*)clang;
+            pre_cmd[pn++] = "-O2";
+            pre_cmd[pn++] = "-w";
+            pre_cmd[pn++] = "-fno-strict-aliasing";
+            pre_cmd[pn++] = "-DHOW=";
+            for (uint32_t i = 0; i < flag_count; i += 1)
+            {
+                pre_cmd[pn++] = flags[i];
+            }
+            pre_cmd[pn++] = "-c";
+            pre_cmd[pn++] = (char*)inputs[0];
+            pre_cmd[pn] = NULL;
+            status = calls_exec(pre_cmd, "/dev/null", "/dev/null");
+        }
         if (status == 0)
         {
             char* const pre_text = calls_read(inputs[0]);
@@ -3553,20 +3627,15 @@ static int calls_faulty_batch_cc(int argc, char** argv)
             const bool text_leaked = pre_text != NULL && tgt_text != NULL && leak_buf != NULL &&
                                      gen_batch_inject_leak(name, pre_text, tgt_text, leak_buf, leak_cap);
             const bool flag_leaked = strcmp(name, "batch-flag") == 0 && has_drop_undef && access(".wf_leaked_drop", F_OK) == 0;
+            const bool single_fallback = strcmp(name, "batch-group-mix") == 0 && has_opt_report && tgt_text != NULL &&
+                                         strstr(tgt_text, "typedef signed char T;") != NULL &&
+                                         strstr(tgt_text, " c1(") == NULL && strstr(tgt_text, " f1(") == NULL;
             (void)unlink(".wf_leaked_drop");
-            char leak_path[PATH_MAX] = "";
+            bool replaced = false;
             if (text_leaked)
             {
-                const char* const slash = strrchr(inputs[1], '/');
-                if (slash != NULL)
-                {
-                    snprintf(leak_path, sizeof(leak_path), "%.*s/target.leak.c", (int)(slash - inputs[1]), inputs[1]);
-                }
-                else
-                {
-                    snprintf(leak_path, sizeof(leak_path), "target.leak.c");
-                }
-                status = gen_batch_write_file(leak_path, leak_buf) ? 0 : 1;
+                replaced = gen_batch_write_file(inputs[1], leak_buf);
+                status = replaced ? 0 : 1;
             }
             if (status == 0)
             {
@@ -3586,18 +3655,17 @@ static int calls_faulty_batch_cc(int argc, char** argv)
                     tgt_cmd[tn++] = "-DBATCH_DROP=77";
                 }
                 tgt_cmd[tn++] = "-c";
-                tgt_cmd[tn++] = text_leaked ? leak_path : (char*)inputs[1];
-                if (text_leaked)
-                {
-                    tgt_cmd[tn++] = "-o";
-                    tgt_cmd[tn++] = "target.o";
-                }
+                tgt_cmd[tn++] = (char*)inputs[1];
                 tgt_cmd[tn] = NULL;
                 status = calls_exec(tgt_cmd, "/dev/null", "/dev/null");
+                if (status == 0 && single_fallback)
+                {
+                    fprintf(stderr, "buster-opt: 'c0' takes -O0's code: planted fallback\n");
+                }
             }
-            if (leak_path[0] != '\0')
+            if (replaced && tgt_text != NULL)
             {
-                (void)unlink(leak_path);
+                status = gen_batch_write_file(inputs[1], tgt_text) ? status : 1;
             }
             free(leak_buf);
             free(tgt_text);
@@ -3734,11 +3802,13 @@ static bool calls_check_fault(CallsCfg cfg, uint32_t index)
         }
         else
         {
-            const uint32_t want_some = strcmp(fault->name, "batch-flag") == 0 ? 6 : 4;
-            const char* const want_tok = strcmp(fault->name, "batch-macro") == 0 ? "base:batch-v1:" :
+            const bool last_only = strcmp(fault->name, "batch-last-only") == 0;
+            const uint32_t want_some = last_only ? 24 : (strcmp(fault->name, "batch-flag") == 0 ? 6 : 4);
+            const char* const want_tok = last_only || strcmp(fault->name, "batch-macro") == 0 ? "base:batch-v1:" :
                                          strcmp(fault->name, "batch-hdr") == 0 ? "base:batch-v1:10001" :
                                          strcmp(fault->name, "batch-pack") == 0 ? "base:batch-v1:40001" :
                                          strcmp(fault->name, "batch-flag") == 0 ? "base:batch-v1:01" : "base:batch-v1:5";
+            const char* const want_msg = last_only ? "missing or invalid predecessor object" : "batch object differs from alone";
             ok = ok && !passed && some == want_some;
             bool checked_shrink = false;
             for (uint32_t i = 0; ok && i < count; i += 1)
@@ -3749,7 +3819,7 @@ static bool calls_check_fault(CallsCfg cfg, uint32_t index)
                 {
                     char tok[BUSTER_CALLS_TOKEN];
                     calls_token(CALLS_BASE, &c->tape, tok);
-                    ok = strcmp(tok, want_tok) == 0 && strstr(c->small.reason, "batch object differs from alone") != NULL;
+                    ok = strcmp(tok, want_tok) == 0 && strstr(c->small.reason, want_msg) != NULL;
                     checked_shrink = true;
                 }
             }
@@ -3962,6 +4032,97 @@ static bool calls_check_tokens(void)
 }
 
 // Each fault's check is a process of its own, with a directory and one job, as most have only a unit or two.
+// Two-case-only batch object mismatch, both alone and alongside an unrelated singleton optimizer fallback.
+static bool calls_check_batch_groups(CallsCfg cfg)
+{
+    bool ok = true;
+    CallsCase* const cases = calloc(25, sizeof(CallsCase));
+    ok = cases != NULL;
+    if (ok)
+    {
+        CallsCfg pure = cfg;
+        pure.jobs = 1;
+        pure.cc = pure.self;
+        pure.cc_args[0] = "fault";
+        pure.cc_args[1] = "batch-group-obj";
+        pure.cc_args[2] = pure.clang;
+        pure.cc_arg_count = 3;
+        pure.opt = NULL;
+        pure.config = CALLS_BASE;
+        pure.mode = CALLS_BATCH_V1;
+        pure.first = 1;
+        pure.last = 25;
+        pure.known = NULL;
+        pure.quiet = true;
+        pure.shrink = 1;
+        pure.search.seed = 5715;
+        ok = (size_t)snprintf(pure.dir, sizeof(pure.dir), "%s/group_pure", cfg.dir) < sizeof(pure.dir) && mkdir(pure.dir, 0755) == 0;
+        const bool passed = ok && calls_run(&pure, cases);
+        ok = ok && !passed && cases[0].verdict.group_only && cases[0].verdict.wrong != 0 &&
+             cases[0].small.wrong == cases[0].verdict.wrong &&
+             strstr(cases[0].small.reason, "--config base --mode batch-v1 --cases 1..25 --seed 5715") != NULL &&
+             strstr(cases[0].small.reason, "batch object differs from alone") != NULL;
+        for (uint32_t i = 1; ok && i < 25; i += 1)
+        {
+            ok = calls_right(&cases[i].verdict);
+        }
+        printf("  batch-group-obj: group-only mismatch preserved across shrink: %s\n", ok ? "PASS" : "FAIL");
+    }
+    if (ok)
+    {
+        char modes_path[PATH_MAX];
+        CallsCfg mix = cfg;
+        mix.jobs = 1;
+        mix.cc = NULL;
+        mix.opt = NULL;
+        mix.config = CALLS_BASE;
+        mix.mode = CALLS_BATCH_V1;
+        mix.first = 1;
+        mix.last = 25;
+        mix.known = NULL;
+        mix.quiet = true;
+        mix.shrink = 2;
+        mix.search.seed = 5715;
+        ok = (size_t)snprintf(mix.dir, sizeof(mix.dir), "%s/group_mix", cfg.dir) < sizeof(mix.dir) && mkdir(mix.dir, 0755) == 0 &&
+             (size_t)snprintf(modes_path, sizeof(modes_path), "%s/modes.tsv", mix.dir) < sizeof(modes_path);
+        if (ok)
+        {
+            FILE* const mf = fopen(modes_path, "w");
+            ok = mf != NULL;
+            if (mf != NULL)
+            {
+                fprintf(mf, "vector/base/plain\tO0\t%s\tfault\tsound\t%s\n", mix.self, mix.clang);
+                fprintf(mf, "vector/base/plain\tO1\t%s\tfault\tbatch-group-mix\t%s\n", mix.self, mix.clang);
+                fprintf(mf, "vector/base/plain\tO2\t%s\tfault\tbatch-group-mix\t%s\n", mix.self, mix.clang);
+                fprintf(mf, "vector/base/plain\tO3\t%s\tfault\tbatch-group-mix\t%s\n", mix.self, mix.clang);
+                ok = fclose(mf) == 0;
+            }
+        }
+        mix.search.modes = modes_path;
+        mix.search.profile = "vector/base/plain";
+        memset(cases, 0, 25 * sizeof(CallsCase));
+        const bool opened = ok && wf_search_open(&mix.search, 5);
+        const bool passed = opened && calls_run(&mix, cases);
+        if (opened)
+        {
+            wf_search_close(&mix.search);
+        }
+        ok = opened && !passed && cases[0].verdict.group_only && cases[0].verdict.wrong != 0 &&
+             cases[0].small.wrong == cases[0].verdict.wrong &&
+             strstr(cases[0].small.reason, "--config base --mode batch-v1 --cases 1..25 --seed 5715 --profile vector/base/plain") != NULL &&
+             strstr(cases[0].small.reason, "batch object differs from alone") != NULL &&
+             !cases[24].verdict.group_only && cases[24].verdict.left[0] == (1u << 3u) &&
+             cases[24].small.left[0] == (1u << 3u);
+        for (uint32_t i = 1; ok && i < 24; i += 1)
+        {
+            ok = calls_right(&cases[i].verdict);
+        }
+        printf("  batch-group-mix: group-only mismatch survives unrelated singleton fallback: %s\n", ok ? "PASS" : "FAIL");
+    }
+    free(cases);
+    return ok;
+}
+
 static bool calls_self_test(const CallsCfg* cfg)
 {
     bool ok = calls_check_tokens();
@@ -3986,6 +4147,7 @@ static bool calls_self_test(const CallsCfg* cfg)
     {
         ok = WIFEXITED(status) && WEXITSTATUS(status) == 0 && ok;
     }
+    ok = calls_check_batch_groups(*cfg) && ok;
     printf("wf_calls self-test: %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }

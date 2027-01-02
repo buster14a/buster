@@ -2241,6 +2241,8 @@ struct GenVerdict
     GenResult result;
     int unit_status; // of its unit's last case, or of the case alone: the program ended with this, and no case's result tells it
     bool ref_crash;  // clang or gcc crashed or failed without a located error on this case
+    bool batch_parity_fail;
+    bool group_only;
     char reason[BUSTER_GEN_REASON];
 };
 
@@ -2927,7 +2929,7 @@ static void gen_batch_record_fail(GenVerdict* v, const char* stage, int status, 
     free(text);
 }
 
-static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick, uint32_t scenario, uint32_t flags, GenTape* tapes, const uint32_t* idx, uint32_t m, GenVerdict* verdicts)
+static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick, uint32_t unit_first, uint32_t unit_last, uint32_t scenario, uint32_t flags, GenTape* tapes, const uint32_t* idx, uint32_t m, GenVerdict* verdicts)
 {
     Gen* const g = gen_new();
     GenUnit* const u = calloc(1, sizeof(GenUnit));
@@ -2942,6 +2944,8 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
     char batch_obj[PATH_MAX];
     char alone_dep[PATH_MAX];
     char batch_dep[PATH_MAX];
+    char pre_obj[PATH_MAX];
+    char pre_dep[PATH_MAX];
     char out_log[PATH_MAX];
     char err_log[PATH_MAX];
     snprintf(src_root, sizeof(src_root), "%s/batch_src", dir);
@@ -2953,6 +2957,8 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
     snprintf(batch_obj, sizeof(batch_obj), "%s/target.o", batch_dir);
     snprintf(alone_dep, sizeof(alone_dep), "%s/target.d", alone_dir);
     snprintf(batch_dep, sizeof(batch_dep), "%s/target.d", batch_dir);
+    snprintf(pre_obj, sizeof(pre_obj), "%s/pre.o", batch_dir);
+    snprintf(pre_dep, sizeof(pre_dep), "%s/pre.d", batch_dir);
     snprintf(out_log, sizeof(out_log), "%s/test.out", dir);
     snprintf(err_log, sizeof(err_log), "%s/test.log", dir);
     bool ok = u != NULL && answers != NULL && local != NULL && gen_batch_write_tree(src_root, scenario) &&
@@ -2988,6 +2994,7 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
     }
     ok = ok && gen_main_object(u) && (quick || gen_batch_reference(u, scenario, flags, ref_dir, target_src, true));
     bool need_isolate = false;
+    bool group_is_parity = false;
     int group_fail_status = 0;
     char group_reason[BUSTER_GEN_REASON] = "";
     if (ok)
@@ -3003,24 +3010,45 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
             gen_batch_clean_out(alone_dir);
             gen_batch_clean_out(batch_dir);
             ok = gen_write_unit_ex(u, gen_batch_scenarios[scenario].target_prologue, u->in_test, 0, m, target_src, NULL, NULL);
+            char obj_reason[BUSTER_GEN_REASON] = "";
+            bool parity_ok = true;
             int st_alone = ok ? gen_batch_run_driver(cfg, alone_dir, flags, false, "../batch_src/cur/target.c", NULL, NULL, out_log, err_log) : -1;
             const char* fail_stage = "alone";
             int fail_status = st_alone;
             if (ok && st_alone == 0)
             {
-                const int st_pre = gen_batch_run_driver(cfg, batch_dir, flags, true, "../batch_src/pre/pre.c", NULL, "target.o", out_log, err_log);
-                if (st_pre != 0)
+                parity_ok = gen_batch_check_object(alone_obj, "alone object", obj_reason, sizeof(obj_reason)) &&
+                            (flags != 3 || gen_batch_check_depfile(alone_dep, "alone depfile", obj_reason, sizeof(obj_reason)));
+                if (parity_ok)
                 {
-                    fail_stage = "pre-flags";
-                    fail_status = st_pre;
-                }
-                else
-                {
-                    const int st_batch = gen_batch_run_driver(cfg, batch_dir, flags, false, "../batch_src/pre/pre.c", "../batch_src/cur/target.c", NULL, out_log, err_log);
-                    if (st_batch != 0)
+                    const int st_pre = gen_batch_run_driver(cfg, batch_dir, flags, true, "../batch_src/pre/pre.c", NULL, "target.o", out_log, err_log);
+                    if (st_pre != 0)
                     {
-                        fail_stage = "batch";
-                        fail_status = st_batch;
+                        fail_stage = "pre-flags";
+                        fail_status = st_pre;
+                    }
+                    else
+                    {
+                        parity_ok = gen_batch_check_object(batch_obj, "stale predecessor object", obj_reason, sizeof(obj_reason)) &&
+                                    (flags != 3 || gen_batch_check_depfile(batch_dep, "stale predecessor depfile", obj_reason, sizeof(obj_reason)));
+                        if (parity_ok)
+                        {
+                            (void)unlink(pre_obj);
+                            (void)unlink(pre_dep);
+                            const int st_batch = gen_batch_run_driver(cfg, batch_dir, flags, false, "../batch_src/pre/pre.c", "../batch_src/cur/target.c", NULL, out_log, err_log);
+                            if (st_batch != 0)
+                            {
+                                fail_stage = "batch";
+                                fail_status = st_batch;
+                            }
+                            else
+                            {
+                                parity_ok = gen_batch_check_object(pre_obj, "predecessor object", obj_reason, sizeof(obj_reason)) &&
+                                            (flags != 3 || gen_batch_check_depfile(pre_dep, "predecessor depfile", obj_reason, sizeof(obj_reason))) &&
+                                            gen_batch_compare_files(alone_obj, batch_obj, "object", obj_reason, sizeof(obj_reason)) &&
+                                            (flags != 3 || gen_batch_compare_files(alone_dep, batch_dep, "depfile", obj_reason, sizeof(obj_reason)));
+                            }
+                        }
                     }
                 }
             }
@@ -3034,6 +3062,7 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
                 {
                     GenVerdict tmp = { 0 };
                     gen_batch_record_fail(&tmp, fail_stage, fail_status, err_log);
+                    group_is_parity = false;
                     group_fail_status = fail_status;
                     snprintf(group_reason, sizeof(group_reason), "%s", tmp.reason);
                     need_isolate = true;
@@ -3046,17 +3075,18 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
             }
             else if (ok)
             {
-                char obj_reason[BUSTER_GEN_REASON] = "";
-                bool parity_ok = gen_batch_compare_files(alone_obj, batch_obj, "object", obj_reason, sizeof(obj_reason));
-                if (parity_ok && flags == 3)
-                {
-                    parity_ok = gen_batch_compare_files(alone_dep, batch_dep, "depfile", obj_reason, sizeof(obj_reason));
-                }
                 if (!parity_ok && m > 1)
                 {
+                    group_is_parity = true;
                     group_fail_status = 0;
                     snprintf(group_reason, sizeof(group_reason), "%s", obj_reason);
                     need_isolate = true;
+                }
+                else if (!parity_ok && access(batch_obj, F_OK) != 0)
+                {
+                    local[0].result = GEN_WRONG;
+                    local[0].batch_parity_fail = true;
+                    snprintf(local[0].reason, BUSTER_GEN_REASON, "%s", obj_reason);
                 }
                 else
                 {
@@ -3096,6 +3126,7 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
                     }
                     if (ok && !parity_ok && m == 1 && local[0].result != GEN_CRASH && local[0].result != GEN_MODEL && local[0].result != GEN_DISAGREE)
                     {
+                        local[0].batch_parity_fail = true;
                         if (local[0].result == GEN_WRONG && local[0].reason[0] != '\0')
                         {
                             char val_reason[BUSTER_GEN_REASON];
@@ -3137,23 +3168,60 @@ static bool gen_judge_batch_group(const GenCfg* cfg, const char* dir, bool quick
         for (uint32_t i = 0; ok && i < m; i += 1)
         {
             const uint32_t one = idx[i];
-            ok = gen_judge_batch_group(cfg, dir, quick, scenario, flags, tapes, &one, 1, verdicts);
+            ok = gen_judge_batch_group(cfg, dir, quick, unit_first, unit_last, scenario, flags, tapes, &one, 1, verdicts);
         }
-        bool any_failed = false;
+        bool reproduced = false;
+        const GenResult want_res = group_fail_status == 1 ? GEN_REFUSED : GEN_CRASH;
+        uint32_t pick = idx[0];
+        bool picked_clean = false;
         for (uint32_t i = 0; ok && i < m; i += 1)
         {
-            any_failed = any_failed || verdicts[idx[i]].result != GEN_RIGHT;
+            const GenVerdict* const v = &verdicts[idx[i]];
+            if (group_is_parity)
+            {
+                reproduced = reproduced || v->batch_parity_fail;
+            }
+            else
+            {
+                reproduced = reproduced || v->result == want_res;
+            }
+            if (!picked_clean && v->result == GEN_RIGHT)
+            {
+                pick = idx[i];
+                picked_clean = true;
+            }
         }
-        if (ok && !any_failed)
+        if (ok && !reproduced)
         {
-            verdicts[idx[0]].result = group_fail_status != 0 ? (group_fail_status == 1 ? GEN_REFUSED : GEN_CRASH) : GEN_WRONG;
-            snprintf(verdicts[idx[0]].reason, BUSTER_GEN_REASON, "only with %u cases together: %.150s", m, group_reason);
+            char cfg_note[96] = "";
+            if (cfg->search.profile != NULL)
+            {
+                snprintf(cfg_note, sizeof(cfg_note), " --profile %s --level O%u", cfg->search.profile, (unsigned)cfg->level);
+            }
+            if (picked_clean)
+            {
+                verdicts[pick].result = GEN_BESIDE;
+                verdicts[pick].group_only = true;
+                snprintf(verdicts[pick].reason, BUSTER_GEN_REASON,
+                         "right alone; --mode batch-v1 --cases %u..%u --seed %u%s: %.95s",
+                         unit_first, unit_last, (unsigned)cfg->search.seed, cfg_note, group_reason);
+            }
+            else
+            {
+                char prev[64];
+                snprintf(prev, sizeof(prev), "%.60s", verdicts[pick].reason);
+                verdicts[pick].result = GEN_BESIDE;
+                verdicts[pick].group_only = true;
+                snprintf(verdicts[pick].reason, BUSTER_GEN_REASON,
+                         "%s; group --mode batch-v1 --cases %u..%u --seed %u%s: %.65s",
+                         prev, unit_first, unit_last, (unsigned)cfg->search.seed, cfg_note, group_reason);
+            }
         }
     }
     return ok;
 }
 
-static bool gen_judge_batch(const GenCfg* cfg, const char* dir, bool quick, GenTape* tapes, uint32_t count, GenVerdict* verdicts)
+static bool gen_judge_batch(const GenCfg* cfg, const char* dir, bool quick, uint32_t unit_first, uint32_t unit_last, GenTape* tapes, uint32_t count, GenVerdict* verdicts)
 {
     Gen* const g = gen_new();
     uint32_t buckets[GEN_BATCH_SCENARIOS * GEN_BATCH_FLAG_SETS][BUSTER_GEN_UNIT];
@@ -3184,7 +3252,7 @@ static bool gen_judge_batch(const GenCfg* cfg, const char* dir, bool quick, GenT
     {
         if (counts[b] > 0)
         {
-            ok = gen_judge_batch_group(cfg, dir, quick, b / GEN_BATCH_FLAG_SETS, b % GEN_BATCH_FLAG_SETS, tapes, buckets[b], counts[b], verdicts);
+            ok = gen_judge_batch_group(cfg, dir, quick, unit_first, unit_last, b / GEN_BATCH_FLAG_SETS, b % GEN_BATCH_FLAG_SETS, tapes, buckets[b], counts[b], verdicts);
         }
     }
     return ok;
@@ -3192,12 +3260,12 @@ static bool gen_judge_batch(const GenCfg* cfg, const char* dir, bool quick, GenT
 
 // Judges COUNT tapes in one unit. False when a step that has to work failed. QUICK is for candidates that are judged again: without
 // gcc, and an expression without clang too, since the generator has its value.
-static bool gen_judge(const GenCfg* cfg, GenMode mode, const char* dir, bool quick, GenTape* tapes, uint32_t count, GenVerdict* verdicts)
+static bool gen_judge_ex(const GenCfg* cfg, GenMode mode, const char* dir, bool quick, uint32_t unit_first, uint32_t unit_last, GenTape* tapes, uint32_t count, GenVerdict* verdicts)
 {
     bool ok = false;
     if (mode == GEN_BATCH_V1)
     {
-        ok = gen_judge_batch(cfg, dir, quick, tapes, count, verdicts);
+        ok = gen_judge_batch(cfg, dir, quick, unit_first, unit_last, tapes, count, verdicts);
     }
     else
     {
@@ -3292,6 +3360,11 @@ static bool gen_judge(const GenCfg* cfg, GenMode mode, const char* dir, bool qui
         gen_delete(g);
     }
     return ok;
+}
+
+static bool gen_judge(const GenCfg* cfg, GenMode mode, const char* dir, bool quick, GenTape* tapes, uint32_t count, GenVerdict* verdicts)
+{
+    return gen_judge_ex(cfg, mode, dir, quick, cfg->first, cfg->last, tapes, count, verdicts);
 }
 
 // ---------------------------------------------------------------------------
@@ -3563,13 +3636,13 @@ static bool gen_job(const GenCfg* cfg, uint32_t job, GenCase* cases, uint32_t* n
                 gen_seed(&tapes[i], cfg->mode, cfg->first + begin + i);
                 tapes[i].random ^= (uint64_t)cfg->search.seed << 40;
             }
-            ok = gen_judge(cfg, cfg->mode, dir, false, tapes, count, verdicts);
+            ok = gen_judge_ex(cfg, cfg->mode, dir, false, cfg->first + begin, cfg->first + begin + count - 1u, tapes, count, verdicts);
             for (uint32_t i = 0u; ok && i < count; i += 1u)
             {
                 GenCase* const c = &cases[begin + i];
                 c->verdict = verdicts[i];
                 c->tape = tapes[i];
-                if (gen_failed(verdicts[i].result) && verdicts[i].result != GEN_REFUSED)
+                if (gen_failed(verdicts[i].result) && verdicts[i].result != GEN_REFUSED && !verdicts[i].group_only)
                 {
                     const int unit_status = verdicts[i].unit_status;
                     ok = gen_judge(cfg, cfg->mode, dir, false, &c->tape, 1u, &c->verdict);
@@ -3869,11 +3942,15 @@ static const GenFault gen_faults[] = {
     { "pp-paste", GEN_PP_V1, "PP_CAT(v_, PP_RAW)", "PP_CAT(v_, PP_EXP)", GEN_WRONG, 1, 9, false, false, false },
     { "pp-space", GEN_PP_V1, "/**/", "", GEN_WRONG, 1, 9, false, false, false },
     { "sound", GEN_BATCH_V1, NULL, NULL, GEN_RIGHT, 0, GEN_BATCH_CASES, false, false, false },
+    { "batch-noop", GEN_BATCH_V1, NULL, NULL, GEN_RIGHT, 0, 24, false, false, false },
+    { "batch-last-only", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
     { "batch-macro", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
     { "batch-hdr", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
     { "batch-pack", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
     { "batch-flag", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 2, 24, false, false, false },
     { "batch-obj", GEN_BATCH_V1, NULL, NULL, GEN_WRONG, 1, 24, false, false, false },
+    { "batch-group-obj", GEN_BATCH_V1, NULL, NULL, GEN_BESIDE, 0, 25, false, true, false },
+    { "batch-group-mix", GEN_BATCH_V1, NULL, NULL, GEN_BESIDE, 0, 25, false, true, false },
     { "wide and", GEN_WIDE, " & ", " | ", GEN_WRONG, 24u, 200u, false, false, false },
     { "trap", GEN_EXPR, " ^ ", " ^ *(volatile int *)0 ^ ", GEN_CRASH, 20u, 40u, false, false, false },
     { "batch", GEN_INIT, "'a'", "'b'", GEN_BESIDE, 0u, 30u, true, true, false },
@@ -3951,38 +4028,61 @@ static int gen_faulty_batch_cc(int argc, char** argv)
                 (void)unlink(".wf_leaked_drop");
             }
         }
-        char* cmd[64];
-        uint32_t n = 0;
-        cmd[n++] = (char*)clang;
-        cmd[n++] = "-w";
-        for (uint32_t i = 0; i < flag_count; i += 1)
+        bool refuse_single = false;
+        if (strcmp(name, "batch-group-mix") == 0 && out_path == NULL)
         {
-            cmd[n++] = flags[i];
+            size_t len = 0;
+            char* const text = gen_read(inputs[0], &len);
+            refuse_single = text != NULL && strstr(text, "typedef signed char T;") != NULL && strstr(text, " f1(") == NULL;
+            free(text);
         }
-        cmd[n++] = "-c";
-        cmd[n++] = (char*)inputs[0];
-        if (out_path != NULL)
+        if (refuse_single)
         {
-            cmd[n++] = "-o";
-            cmd[n++] = (char*)out_path;
+            fprintf(stderr, "%s:1:1: error: planted singleton refusal\n", inputs[0]);
+            status = 1;
         }
-        cmd[n] = NULL;
-        status = gen_exec(cmd, "/dev/null", "/dev/null", BUSTER_GEN_SECONDS);
+        else
+        {
+            char* cmd[64];
+            uint32_t n = 0;
+            cmd[n++] = (char*)clang;
+            cmd[n++] = "-w";
+            for (uint32_t i = 0; i < flag_count; i += 1)
+            {
+                cmd[n++] = flags[i];
+            }
+            cmd[n++] = "-c";
+            cmd[n++] = (char*)inputs[0];
+            if (out_path != NULL)
+            {
+                cmd[n++] = "-o";
+                cmd[n++] = (char*)out_path;
+            }
+            cmd[n] = NULL;
+            status = gen_exec(cmd, "/dev/null", "/dev/null", BUSTER_GEN_SECONDS);
+        }
     }
     else if (in_count == 2)
     {
-        char* pre_cmd[64];
-        uint32_t pn = 0;
-        pre_cmd[pn++] = (char*)clang;
-        pre_cmd[pn++] = "-w";
-        for (uint32_t i = 0; i < flag_count; i += 1)
+        if (strcmp(name, "batch-last-only") == 0)
         {
-            pre_cmd[pn++] = flags[i];
+            status = 0;
         }
-        pre_cmd[pn++] = "-c";
-        pre_cmd[pn++] = (char*)inputs[0];
-        pre_cmd[pn] = NULL;
-        status = gen_exec(pre_cmd, "/dev/null", "/dev/null", BUSTER_GEN_SECONDS);
+        else
+        {
+            char* pre_cmd[64];
+            uint32_t pn = 0;
+            pre_cmd[pn++] = (char*)clang;
+            pre_cmd[pn++] = "-w";
+            for (uint32_t i = 0; i < flag_count; i += 1)
+            {
+                pre_cmd[pn++] = flags[i];
+            }
+            pre_cmd[pn++] = "-c";
+            pre_cmd[pn++] = (char*)inputs[0];
+            pre_cmd[pn] = NULL;
+            status = gen_exec(pre_cmd, "/dev/null", "/dev/null", BUSTER_GEN_SECONDS);
+        }
         if (status == 0)
         {
             size_t pre_len = 0;
@@ -3995,19 +4095,11 @@ static int gen_faulty_batch_cc(int argc, char** argv)
                                      gen_batch_inject_leak(name, pre_text, tgt_text, leak_buf, leak_cap);
             const bool flag_leaked = strcmp(name, "batch-flag") == 0 && has_drop_undef && access(".wf_leaked_drop", F_OK) == 0;
             (void)unlink(".wf_leaked_drop");
-            char leak_path[PATH_MAX] = "";
+            bool replaced = false;
             if (text_leaked)
             {
-                const char* const slash = strrchr(inputs[1], '/');
-                if (slash != NULL)
-                {
-                    snprintf(leak_path, sizeof(leak_path), "%.*s/target.leak.c", (int)(slash - inputs[1]), inputs[1]);
-                }
-                else
-                {
-                    snprintf(leak_path, sizeof(leak_path), "target.leak.c");
-                }
-                status = gen_batch_write_file(leak_path, leak_buf) ? 0 : 1;
+                replaced = gen_batch_write_file(inputs[1], leak_buf);
+                status = replaced ? 0 : 1;
             }
             if (status == 0)
             {
@@ -4024,18 +4116,13 @@ static int gen_faulty_batch_cc(int argc, char** argv)
                     tgt_cmd[tn++] = "-DBATCH_DROP=77";
                 }
                 tgt_cmd[tn++] = "-c";
-                tgt_cmd[tn++] = text_leaked ? leak_path : (char*)inputs[1];
-                if (text_leaked)
-                {
-                    tgt_cmd[tn++] = "-o";
-                    tgt_cmd[tn++] = "target.o";
-                }
+                tgt_cmd[tn++] = (char*)inputs[1];
                 tgt_cmd[tn] = NULL;
                 status = gen_exec(tgt_cmd, "/dev/null", "/dev/null", BUSTER_GEN_SECONDS);
             }
-            if (leak_path[0] != '\0')
+            if (replaced && tgt_text != NULL)
             {
-                (void)unlink(leak_path);
+                status = gen_batch_write_file(inputs[1], tgt_text) ? status : 1;
             }
             free(leak_buf);
             free(tgt_text);
@@ -4119,6 +4206,10 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
     cfg.known = NULL;
     cfg.quiet = true;
     cfg.shrink = fault->longest > 0u ? 3u : 0u;
+    if (fault->mode == GEN_BATCH_V1 && fault->batch)
+    {
+        cfg.search.seed = 5715;
+    }
     const bool passed = cases != NULL && gen_run(&cfg, cases);
     uint32_t found = 0u;
     uint32_t hits = 0u;
@@ -4146,11 +4237,13 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
     }
     else if (fault->mode == GEN_BATCH_V1 && fault->result == GEN_WRONG)
     {
-        const uint32_t want_found = strcmp(fault->name, "batch-flag") == 0 ? 6 : 4;
-        const char* const want_tok = strcmp(fault->name, "batch-macro") == 0 ? "batch-v1:" :
+        const bool last_only = strcmp(fault->name, "batch-last-only") == 0;
+        const uint32_t want_found = last_only ? 24 : (strcmp(fault->name, "batch-flag") == 0 ? 6 : 4);
+        const char* const want_tok = last_only || strcmp(fault->name, "batch-macro") == 0 ? "batch-v1:" :
                                      strcmp(fault->name, "batch-hdr") == 0 ? "batch-v1:1" :
                                      strcmp(fault->name, "batch-pack") == 0 ? "batch-v1:4" :
                                      strcmp(fault->name, "batch-flag") == 0 ? "batch-v1:01" : "batch-v1:5";
+        const char* const want_msg = last_only ? "missing or invalid predecessor object" : "batch object differs from alone";
         ok = ok && found == want_found;
         for (uint32_t i = 0; ok && i < count; i += 1)
         {
@@ -4166,7 +4259,7 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
                 {
                     char tok[BUSTER_GEN_TOKEN];
                     gen_token(GEN_BATCH_V1, &cases[i].tape, tok);
-                    ok = strcmp(tok, want_tok) == 0 && strstr(cases[i].verdict.reason, "batch object differs from alone") != NULL;
+                    ok = strcmp(tok, want_tok) == 0 && strstr(cases[i].verdict.reason, want_msg) != NULL;
                     checked += 1;
                 }
             }
@@ -4177,6 +4270,18 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
             ok = ok && !gen_replay(&rep);
             rep.wf_args[1] = "sound";
             ok = ok && gen_replay(&rep);
+        }
+    }
+    else if (fault->mode == GEN_BATCH_V1 && fault->result == GEN_BESIDE)
+    {
+        const bool mixed = strcmp(fault->name, "batch-group-mix") == 0;
+        ok = ok && found == 1 && cases[0].verdict.result == GEN_BESIDE && cases[0].verdict.group_only &&
+             strstr(cases[0].verdict.reason, "--mode batch-v1 --cases 1..25 --seed 5715") != NULL &&
+             strstr(cases[0].verdict.reason, "batch object differs from alone") != NULL &&
+             cases[24].verdict.result == (mixed ? GEN_REFUSED : GEN_RIGHT);
+        for (uint32_t i = 1; ok && i < count - 1; i += 1)
+        {
+            ok = cases[i].verdict.result == GEN_RIGHT;
         }
     }
     printf("  %s %s: %u found, the longest of %u choices: %s\n", gen_mode_names[fault->mode], fault->name, found, longest, ok ? "PASS" : "FAIL");

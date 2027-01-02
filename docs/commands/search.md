@@ -340,14 +340,19 @@ and shrink (`base:pp-v1:`, `base:pp-v1:3`, `base:pp-v1:70001`).
 
 ## Batches and state isolation (#5715, G2)
 
-In `batch-v1` each unit is compiled twice in the same mode: once alone (`-c .../cur/target.c`) and
-once in a batch after a predecessor unit (`-c .../pre/pre.c .../cur/target.c`) after first writing a
-stale `target.o` from `pre.c` under a different flag set. Both objects must be byte-for-byte
-identical (and under `-MD`, both `.d` depfiles must match byte-for-byte too), in addition to matching
+In `batch-v1` each unit is compiled in the same compiler mode both alone (`-c .../cur/target.c`) and
+in a warm two-input batch (`-c .../pre/pre.c .../cur/target.c`). Different predecessor CLI flags
+apply to a **separate** stale-output setup invocation (`pre.c` compiled with `pre_flags` to
+`-o target.o` before the batch), while both inputs in the warm two-input batch share one flag set
+(`target_flags`). Every case verifies that the stale-output setup actually wrote `batch/target.o`
+(and `batch/target.d` under `-MD`), that the two-input batch produced fresh, nonempty `batch/pre.o`
+(and `batch/pre.d` under `-MD`), and that `alone/target.o` and `batch/target.o` are byte-for-byte
+identical (along with `alone/target.d` and `batch/target.d` under `-MD`), in addition to matching
 the predicted runtime trace. For example, case 17 runs `flag-pack` under the `inc-dirs` flag set
 (`-std=c17 -ffreestanding -I .../inc -iquote .../qdir -isystem .../sdir -idirafter .../adir -include .../inc/batch_force.h -DBATCH_CLI=3`)
-after `pre.c` compiles with `-std=gnu17 -fhosted -I .../pre_inc -I .../inc -DBATCH_CLI=83` and leaves
-`#pragma pack(1)` active at EOF around `batch_pack_hdr.h`. The target observes `sizeof(struct BatchPackCheck) == 12`,
+after the separate stale-output run compiles `pre.c` with `-std=gnu17 -fhosted -I .../pre_inc -I .../inc -DBATCH_CLI=83`
+and the warm batch compiles `pre.c` (leaving `#pragma pack(1)` active at EOF around `batch_pack_hdr.h`)
+ahead of `cur/target.c`. The target observes `sizeof(struct BatchPackCheck) == 12`,
 `offsetof(b) == 4`, `sizeof(struct BatchHdrAligned) == 6` and `batch_cli_sig() == 15313`, producing
 **53315313** at scale 1 and **54015313** at scale 2. A leaked `#pragma pack(1)` shrinks `sizeof` to 7
 and `offset` to 1, giving **18315313** at scale 1 (**19015313** at scale 2) and differing object bytes.
@@ -400,6 +405,7 @@ To see planted state leaks caught, shrunk and replayed, run the commands below. 
 `wrong` on the stand-in compiler while the references run the original program.
 
 ```sh
+build/wf_gen replay batch-v1:033116 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg batch-last-only --wf-arg clang
 build/wf_gen replay batch-v1:033116 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg batch-macro --wf-arg clang
 build/wf_gen replay batch-v1:122015 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg batch-hdr --wf-arg clang
 build/wf_gen replay batch-v1:411014 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg batch-pack --wf-arg clang
@@ -408,13 +414,19 @@ build/wf_gen replay batch-v1:523116 --shrink --wf-cc build/wf_gen --wf-arg fault
 build/wf_sema --batch build/wf_sema clang 6 -- --fault-batch batch-obj clang
 ```
 
-`batch-macro` leaks `#define BATCH_LEAK 73` into the target and shrinks to `batch-v1:` (305412 vs 304412).
-`batch-hdr` replays `batch_cond.h` under predecessor macros and shrinks to `batch-v1:1` (60204412 vs 2804412).
-`batch-pack` leaks `#pragma pack(1)` and shrinks to `batch-v1:4` (18304412 vs 53304412). `batch-flag`
-leaks the predecessor's `-DBATCH_DROP` past `-UBATCH_DROP` and shrinks to `batch-v1:01` (305115 vs 304615).
-`batch-obj` emits extra predecessor-triggered data into the target object without changing the runtime
-value; it shrinks to `batch-v1:5` and is caught solely by the alone-vs-batch object-byte comparison in
-`wf_gen`, `wf_calls` (`base:batch-v1:5`) and `wf_sema`.
+`batch-last-only` skips the predecessor in the two-input batch and fails the fresh `pre.o` check
+(`batch-v1:` / `base:batch-v1:`). `batch-macro` leaks `#define BATCH_LEAK 73` into the target and
+shrinks to `batch-v1:` (305412 vs 304412). `batch-hdr` replays `batch_cond.h` under predecessor
+macros and shrinks to `batch-v1:1` (60204412 vs 2804412). `batch-pack` leaks `#pragma pack(1)` and
+shrinks to `batch-v1:4` (18304412 vs 53304412). `batch-flag` leaks the separate stale-output run's
+`-DBATCH_DROP` past `-UBATCH_DROP` and shrinks to `batch-v1:01` (305115 vs 304615). `batch-obj`
+keeps the exact `target.c` spelling (first verified by a passing `batch-noop` rewrite control across
+all 24 scenario/flag pairs) and emits extra predecessor-triggered data into the target object
+without changing the runtime value; it shrinks to `batch-v1:5` and is caught solely by the
+alone-vs-batch object-byte comparison in `wf_gen`, `wf_calls` (`base:batch-v1:5`) and `wf_sema`.
+`wf_gen` and `wf_calls` self-tests also verify that a two-case-only batch object mismatch keeps its
+group reproducer (range, seed and configuration) both when isolated cases pass and alongside an
+unrelated singleton refusal or optimizer fallback.
 
 ## Fixtures and planted-fault proof
 
