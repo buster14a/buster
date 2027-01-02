@@ -1711,6 +1711,220 @@ static int run_e2e_tests(int argc, char** argv)
                                 "unconfirmed lost-response POST records unresolved without blind retry");
         free(un_txt);
 
+        // Test 6: Real paired equal-budget alternating compare-run (v0 vs v1) + four-way compare report.
+        // Uses real compiled wf_gen behind a #7187 multi-word stand-in compiler:
+        //   - Snapshot 1 (old-first): planted pp-space fault -> caught ONLY by v1 (pp-v1), missed by v0 (only_new).
+        //   - Snapshot 2 (new-first): planted character fault -> caught by BOTH v0 and v1 (both).
+        // Also verifies negative controls (identical corpora, identical seeds, mismatched expected hash).
+        if (ok && real_wf_gen != NULL && access(real_wf_gen, X_OK) == 0)
+        {
+            char* const abs_gen = realpath(real_wf_gen, NULL);
+            const char* const gen_path = abs_gen != NULL ? abs_gen : real_wf_gen;
+            char cmp_root[PATH_MAX];
+            char cmp_stub[PATH_MAX];
+            char cmp_modes_pp[PATH_MAX];
+            char cmp_modes_ch[PATH_MAX];
+            char cmp_s1[PATH_MAX];
+            char cmp_s2[PATH_MAX];
+            char cmp_bad[PATH_MAX];
+            char cmp_man[PATH_MAX];
+            char cmp_snaps[PATH_MAX];
+            char cmp_defs[PATH_MAX];
+            char cmp_tsv[PATH_MAX];
+            char cmp_md[PATH_MAX];
+            snprintf(cmp_root, sizeof(cmp_root), "%s/cmp-e2e", root);
+            snprintf(cmp_stub, sizeof(cmp_stub), "%s/stub_cc.sh", cmp_root);
+            snprintf(cmp_modes_pp, sizeof(cmp_modes_pp), "%s/modes-pp.tsv", cmp_root);
+            snprintf(cmp_modes_ch, sizeof(cmp_modes_ch), "%s/modes-ch.tsv", cmp_root);
+            snprintf(cmp_s1, sizeof(cmp_s1), "%s/snap1", cmp_root);
+            snprintf(cmp_s2, sizeof(cmp_s2), "%s/snap2", cmp_root);
+            snprintf(cmp_bad, sizeof(cmp_bad), "%s/bad", cmp_root);
+            snprintf(cmp_man, sizeof(cmp_man), "%s/manifest.tsv", cmp_root);
+            snprintf(cmp_snaps, sizeof(cmp_snaps), "%s/snapshots.tsv", cmp_root);
+            snprintf(cmp_defs, sizeof(cmp_defs), "%s/defects.tsv", cmp_root);
+            snprintf(cmp_tsv, sizeof(cmp_tsv), "%s/fourway.tsv", cmp_root);
+            snprintf(cmp_md, sizeof(cmp_md), "%s/fourway.md", cmp_root);
+            ok = ok && mkdir(cmp_root, 0755) == 0;
+
+            char stub_body[2048];
+            snprintf(stub_body, sizeof(stub_body),
+                     "#!/bin/sh\n"
+                     "if [ \"$1\" = \"cc\" ]; then shift; fi\n"
+                     "fault=\"$1\"; shift\n"
+                     "exec %s fault \"$fault\" clang \"$@\"\n",
+                     gen_path);
+            char modes_pp_body[2048];
+            char modes_ch_body[2048];
+            snprintf(modes_pp_body, sizeof(modes_pp_body),
+                     "v3/base/plain\tO0\t%s\tcc\tpp-space\n"
+                     "v3/base/plain\tO1\t%s\tcc\tpp-space\n"
+                     "v3/base/plain\tO2\t%s\tcc\tpp-space\n"
+                     "v3/base/plain\tO3\t%s\tcc\tpp-space\n",
+                     cmp_stub, cmp_stub, cmp_stub, cmp_stub);
+            snprintf(modes_ch_body, sizeof(modes_ch_body),
+                     "v3/base/plain\tO0\t%s\tcc\tcharacter\n"
+                     "v3/base/plain\tO1\t%s\tcc\tcharacter\n"
+                     "v3/base/plain\tO2\t%s\tcc\tcharacter\n"
+                     "v3/base/plain\tO3\t%s\tcc\tcharacter\n",
+                     cmp_stub, cmp_stub, cmp_stub, cmp_stub);
+            ok = ok && write_str(cmp_stub, stub_body) && chmod(cmp_stub, 0755) == 0 &&
+                 write_str(cmp_modes_pp, modes_pp_body) && write_str(cmp_modes_ch, modes_ch_body);
+
+            // Retrieve real frozen v0 and v1 version hashes from search version-hash.
+            char vh0_file[PATH_MAX], vh1_file[PATH_MAX];
+            snprintf(vh0_file, sizeof(vh0_file), "%s/vh0.txt", cmp_root);
+            snprintf(vh1_file, sizeof(vh1_file), "%s/vh1.txt", cmp_root);
+            char* gv0[] = { (char*)search_bin, "version-hash", "--version", "v0", "--modes", cmp_modes_pp, NULL };
+            char* gv1[] = { (char*)search_bin, "version-hash", "--version", "v1", "--modes", cmp_modes_pp, NULL };
+            ok = ok && expect_check(run_cmd(gv0, vh0_file) == 0 && run_cmd(gv1, vh1_file) == 0, "version-hash v0 and v1 succeed for compare-run");
+            char* const t_vh0 = read_all(vh0_file, NULL);
+            char* const t_vh1 = read_all(vh1_file, NULL);
+            char h0[65] = { 0 };
+            char h1[65] = { 0 };
+            const char* const p0 = t_vh0 != NULL ? strstr(t_vh0, "version_hash\t") : NULL;
+            const char* const p1 = t_vh1 != NULL ? strstr(t_vh1, "version_hash\t") : NULL;
+            if (p0 != NULL && p1 != NULL)
+            {
+                snprintf(h0, sizeof(h0), "%.64s", p0 + 13);
+                snprintf(h1, sizeof(h1), "%.64s", p1 + 13);
+            }
+            ok = ok && expect_check(strlen(h0) == 64 && strlen(h1) == 64 && strcmp(h0, h1) != 0, "real v0 and v1 hashes are distinct 64-hex digests");
+            free(t_vh0);
+            free(t_vh1);
+
+            // Snapshot 1 (old-first): pp-space fault (G2-only). v1 hits pp-v1 in batch 2; v0 runs init/expr/wide (0 hits).
+            char* cr1[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-pp", "--revision", "rev-pp", "--timestamp-utc", "1800021600",
+                "--old-version", "v0", "--new-version", "v1",
+                "--expected-old-hash", h0, "--expected-new-hash", h1,
+                "--modes", cmp_modes_pp, "--host", "v3", "--profiles", "v3/base/plain",
+                "--tools", "gen", "--wf-gen", (char*)gen_path,
+                "--old-seed", "571501", "--new-seed", "571502",
+                "--budget", "30", "--order", "old-first",
+                "--batch-cases", "12", "--max-batches", "3", "--jobs", "2",
+                "--out-dir", cmp_s1, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cr1, NULL) == 0, "compare-run snap1 (old-first, pp-space) completes cleanly");
+            char p1_tsv[PATH_MAX], s1_row[PATH_MAX], s1_old_c[PATH_MAX], s1_new_c[PATH_MAX];
+            snprintf(p1_tsv, sizeof(p1_tsv), "%s/paired.tsv", cmp_s1);
+            snprintf(s1_row, sizeof(s1_row), "%s/snapshot-row.tsv", cmp_s1);
+            snprintf(s1_old_c, sizeof(s1_old_c), "%s/old/candidates.tsv", cmp_s1);
+            snprintf(s1_new_c, sizeof(s1_new_c), "%s/new/candidates.tsv", cmp_s1);
+            char* const p1_txt = read_all(p1_tsv, NULL);
+            char* const s1_rtxt = read_all(s1_row, NULL);
+            char* const s1_oc = read_all(s1_old_c, NULL);
+            char* const s1_nc = read_all(s1_new_c, NULL);
+            const bool s1_v0_missed = s1_oc != NULL && strstr(s1_oc, "\twf_gen\t") == NULL;
+            const bool s1_v1_found = s1_nc != NULL && strstr(s1_nc, "\twf_gen\twrong\tpp-v1-") != NULL;
+            ok = ok && expect_check(p1_txt != NULL && s1_rtxt != NULL &&
+                                    strstr(p1_txt, "status\tcomplete\n") != NULL &&
+                                    strstr(p1_txt, "order\told-first\n") != NULL &&
+                                    strstr(p1_txt, "budget_sec_each\t30\n") != NULL &&
+                                    s1_v0_missed && s1_v1_found,
+                                    "paired equal-budget snap1 catches G2 pp-space ONLY in v1 (only_new) and misses in v0");
+            free(p1_txt);
+            free(s1_oc);
+            free(s1_nc);
+
+            // Snapshot 2 (new-first): character fault (shared G1+G2). Both v0 and v1 catch it (both).
+            char* cr2[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-ch", "--revision", "rev-ch", "--timestamp-utc", "1800043200",
+                "--old-version", "v0", "--new-version", "v1",
+                "--expected-old-hash", h0, "--expected-new-hash", h1,
+                "--modes", cmp_modes_ch, "--host", "v3", "--profiles", "v3/base/plain",
+                "--tools", "gen", "--wf-gen", (char*)gen_path,
+                "--old-seed", "571503", "--new-seed", "571504",
+                "--budget", "30", "--order", "new-first",
+                "--batch-cases", "12", "--max-batches", "7", "--jobs", "2",
+                "--out-dir", cmp_s2, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cr2, NULL) == 0, "compare-run snap2 (new-first, character) completes cleanly");
+            char p2_tsv[PATH_MAX], s2_row[PATH_MAX], s2_old_c[PATH_MAX], s2_new_c[PATH_MAX];
+            snprintf(p2_tsv, sizeof(p2_tsv), "%s/paired.tsv", cmp_s2);
+            snprintf(s2_row, sizeof(s2_row), "%s/snapshot-row.tsv", cmp_s2);
+            snprintf(s2_old_c, sizeof(s2_old_c), "%s/old/candidates.tsv", cmp_s2);
+            snprintf(s2_new_c, sizeof(s2_new_c), "%s/new/candidates.tsv", cmp_s2);
+            char* const p2_txt = read_all(p2_tsv, NULL);
+            char* const s2_rtxt = read_all(s2_row, NULL);
+            char* const s2_oc = read_all(s2_old_c, NULL);
+            char* const s2_nc = read_all(s2_new_c, NULL);
+            const bool s2_v0_found = s2_oc != NULL && strstr(s2_oc, "\twf_gen\twrong\t") != NULL;
+            const bool s2_v1_found = s2_nc != NULL && strstr(s2_nc, "\twf_gen\twrong\t") != NULL;
+            ok = ok && expect_check(p2_txt != NULL && s2_rtxt != NULL &&
+                                    strstr(p2_txt, "status\tcomplete\n") != NULL &&
+                                    strstr(p2_txt, "order\tnew-first\n") != NULL &&
+                                    strstr(p2_txt, "budget_sec_each\t30\n") != NULL &&
+                                    s2_v0_found && s2_v1_found,
+                                    "paired equal-budget snap2 catches shared character fault in BOTH v0 and v1 (both)");
+            free(p2_txt);
+            free(s2_oc);
+            free(s2_nc);
+
+            // Negative controls on compare-run: shared corpus, equal seeds, wrong expected hash must fail.
+            char shared_corp[PATH_MAX];
+            snprintf(shared_corp, sizeof(shared_corp), "%s/shared-corpus", cmp_root);
+            char* cr_bad_corp[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad1", "--modes", cmp_modes_pp,
+                "--old-seed", "11", "--new-seed", "12", "--budget", "10", "--order", "old-first",
+                "--old-corpus", shared_corp, "--new-corpus", shared_corp, "--out-dir", cmp_bad, NULL,
+            };
+            char* cr_bad_seed[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad2", "--modes", cmp_modes_pp,
+                "--old-seed", "11", "--new-seed", "11", "--budget", "10", "--order", "old-first",
+                "--out-dir", cmp_bad, NULL,
+            };
+            char* cr_bad_hash[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad3", "--modes", cmp_modes_pp,
+                "--expected-old-hash", h1, "--expected-new-hash", h1,
+                "--old-seed", "11", "--new-seed", "12", "--budget", "10", "--order", "old-first",
+                "--out-dir", cmp_bad, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cr_bad_corp, NULL) != 0, "compare-run rejects shared corpus directory");
+            ok = ok && expect_check(run_cmd(cr_bad_seed, NULL) != 0, "compare-run rejects identical old and new seeds");
+            ok = ok && expect_check(run_cmd(cr_bad_hash, NULL) != 0, "compare-run rejects expected version_hash mismatch");
+
+            // Feed real snapshot rows into search compare and verify exact four-way TSV + Markdown report.
+            char man_buf[2048];
+            snprintf(man_buf, sizeof(man_buf),
+                     "cohort_id\tg2-e2e\nfreeze_utc\t1800000000\nentry_start_utc\t1800000000\nentry_end_utc\t1800604800\n"
+                     "detect_end_utc\t1801209600\nsnapshot_end_utc\t1800691200\nsnapshot_interval_sec\t21600\n"
+                     "old_version\tv0\nold_revision\t886c9a1408\nold_version_hash\t%s\n"
+                     "new_version\tv1\nnew_revision\t9c96aa4712\nnew_version_hash\t%s\n"
+                     "budget_per_snapshot_sec\t30\ndiscover_pct\t90\nshrink_pct\t10\nmin_exposed\t50\n",
+                     h0, h1);
+            char snaps_buf[4096];
+            snprintf(snaps_buf, sizeof(snaps_buf), "%s%s", s1_rtxt != NULL ? s1_rtxt : "", s2_rtxt != NULL ? s2_rtxt : "");
+            static const char defs_buf[] =
+                "D-PP-SPACE\t-\tcompiler\tolder\tconfirmed\t1800021600\t1\t1\t1\t0\t1\tno_row\t-\tG2 pp-v1 caught comment separator bug\n"
+                "D-CHAR-FLT\t-\tcompiler\tolder\tconfirmed\t1800043200\t1\t1\t1\t1\t1\t-\t-\tShared G1/G2 character bug\n";
+            ok = ok && write_str(cmp_man, man_buf) && write_str(cmp_snaps, snaps_buf) && write_str(cmp_defs, defs_buf);
+            char* cmp_cmd[] = {
+                (char*)search_bin, "compare", "--manifest", cmp_man, "--snapshots", cmp_snaps,
+                "--defects", cmp_defs, "--out-tsv", cmp_tsv, "--out-md", cmp_md, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cmp_cmd, NULL) == 0, "search compare renders four-way report from real compare-run outputs");
+            char* const fw_tsv = read_all(cmp_tsv, NULL);
+            char* const fw_md = read_all(cmp_md, NULL);
+            ok = ok && expect_check(fw_tsv != NULL && fw_md != NULL &&
+                                    strstr(fw_tsv, "# comparison_valid\t1\n") != NULL &&
+                                    strstr(fw_tsv, "# complete_snapshots\t2\n") != NULL &&
+                                    strstr(fw_tsv, "# order_balanced\t1\n") != NULL &&
+                                    strstr(fw_tsv, "compiler\tfull\tall\tolder\t2\t1\t0\t1\t0\t0.5000\t") != NULL &&
+                                    strstr(fw_tsv, "\tno_difference\textend_7d\t0\t0\t0\n") != NULL &&
+                                    strstr(fw_md, "# Comparative Four-Way Report (`g2-e2e`)") != NULL,
+                                    "end-to-end compare-run + compare report verifies both=1, only_new=1, order_balanced=1 and extend_7d");
+            free(fw_tsv);
+            free(fw_md);
+            free(s1_rtxt);
+            free(s2_rtxt);
+            free(abs_gen);
+        }
+
         mock_stop(&mock);
     }
     if (root != NULL)

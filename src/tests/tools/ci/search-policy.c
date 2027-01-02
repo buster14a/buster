@@ -1302,6 +1302,384 @@ static bool test_cohort(const char* binary, const char* directory)
     return ok;
 }
 
+static bool run_compare(const char* binary, const char* manifest, const char* snapshots, const char* defects, const char* out_tsv, const char* out_md, int* status)
+{
+    char output[POLICY_MAX_OUTPUT];
+    size_t length = 0;
+    ArgList args = new_args();
+    arg_push(&args, binary);
+    arg_push(&args, "compare");
+    arg_push_option(&args, "--manifest", manifest);
+    arg_push_option(&args, "--snapshots", snapshots);
+    arg_push_option(&args, "--defects", defects);
+    arg_push_option(&args, "--out-tsv", out_tsv);
+    arg_push_option(&args, "--out-md", out_md);
+    const bool ran = run_command(args.items, output, sizeof(output), &length, status);
+    return ran;
+}
+
+static bool expect_compare_rejected(const char* binary, const char* manifest, const char* snapshots, const char* defects, const char* out_tsv, const char* name)
+{
+    int status = -1;
+    const bool ran = run_compare(binary, manifest, snapshots, defects, out_tsv, NULL, &status);
+    return expect(ran && status != 0, name);
+}
+
+static bool test_compare_plan_and_versions(const char* binary, const char* modes, const char* known, const char* directory)
+{
+    bool ok = true;
+    char output_v0[POLICY_MAX_OUTPUT];
+    char output_v1[POLICY_MAX_OUTPUT];
+    size_t len0 = 0;
+    size_t len1 = 0;
+    int st0 = -1;
+    int st1 = -1;
+    char* av0[] = { (char*)binary, "version-hash", "--version", "v0", "--modes", (char*)modes, "--known", (char*)known, NULL };
+    char* av1[] = { (char*)binary, "version-hash", "--version", "v1", "--modes", (char*)modes, "--known", (char*)known, NULL };
+    ok = expect(run_command(av0, output_v0, sizeof(output_v0), &len0, &st0) && st0 == 0, "version-hash v0 succeeds") && ok;
+    ok = expect(run_command(av1, output_v1, sizeof(output_v1), &len1, &st1) && st1 == 0, "version-hash v1 succeeds") && ok;
+    const char* vh0 = strstr(output_v0, "version_hash\t");
+    const char* vh1 = strstr(output_v1, "version_hash\t");
+    const char* mh0 = strstr(output_v0, "modes_hash\t");
+    const char* mh1 = strstr(output_v1, "modes_hash\t");
+    char hash_v0[65] = { 0 };
+    char hash_v1[65] = { 0 };
+    char mhash0[65] = { 0 };
+    char mhash1[65] = { 0 };
+    if (vh0 != NULL && vh1 != NULL && mh0 != NULL && mh1 != NULL)
+    {
+        snprintf(hash_v0, sizeof(hash_v0), "%.64s", vh0 + 13);
+        snprintf(hash_v1, sizeof(hash_v1), "%.64s", vh1 + 13);
+        snprintf(mhash0, sizeof(mhash0), "%.64s", mh0 + 11);
+        snprintf(mhash1, sizeof(mhash1), "%.64s", mh1 + 11);
+    }
+    ok = expect(is_sha256_hex(hash_v0) && is_sha256_hex(hash_v1) && strcmp(hash_v0, hash_v1) != 0, "v0 and v1 produce distinct 64-hex version hashes") && ok;
+    ok = expect(is_sha256_hex(mhash0) && strcmp(mhash0, mhash1) == 0, "v0 and v1 share modes_hash") && ok;
+
+    // Modifying modes.tsv leaves v1 version_hash unchanged (#7187 contract).
+    char modes_copy[POLICY_MAX_PATH];
+    if (join_path(modes_copy, sizeof(modes_copy), directory, "v1-modes-copy.tsv") && copy_file(modes, modes_copy) && append_file(modes_copy, "# v1 modes bump\n"))
+    {
+        char out_mod[POLICY_MAX_OUTPUT];
+        size_t len_mod = 0;
+        int st_mod = -1;
+        char* av_mod[] = { (char*)binary, "version-hash", "--version", "v1", "--modes", modes_copy, "--known", (char*)known, NULL };
+        const bool ran_mod = run_command(av_mod, out_mod, sizeof(out_mod), &len_mod, &st_mod) && st_mod == 0;
+        const char* const vh_mod = ran_mod ? strstr(out_mod, "version_hash\t") : NULL;
+        const char* const mh_mod = ran_mod ? strstr(out_mod, "modes_hash\t") : NULL;
+        ok = expect(vh_mod != NULL && strncmp(vh_mod + 13, hash_v1, 64) == 0 && mh_mod != NULL && strncmp(mh_mod + 11, mhash1, 64) != 0,
+                    "v1 version_hash is invariant to modes.tsv changes (#7187)") && ok;
+    }
+
+    // plan --version v1 uses v1 hash and distinct seeds from v0.
+    char plan_v0[POLICY_MAX_PATH];
+    char plan_v1[POLICY_MAX_PATH];
+    if (join_path(plan_v0, sizeof(plan_v0), directory, "plan-v0.tsv") && join_path(plan_v1, sizeof(plan_v1), directory, "plan-v1.tsv"))
+    {
+        char o0[POLICY_MAX_OUTPUT];
+        char o1[POLICY_MAX_OUTPUT];
+        size_t l0 = 0;
+        size_t l1 = 0;
+        int r0 = -1;
+        int r1 = -1;
+        char* p0[] = { (char*)binary, "plan", "--version", "v0", "--queue-count", "0", "--revision", "rev-g2", "--run-id", "55", "--attempt", "1", "--modes", (char*)modes, "--known", (char*)known, "--out-tsv", plan_v0, NULL };
+        char* p1[] = { (char*)binary, "plan", "--version", "v1", "--queue-count", "0", "--revision", "rev-g2", "--run-id", "55", "--attempt", "1", "--modes", (char*)modes, "--known", (char*)known, "--out-tsv", plan_v1, NULL };
+        PolicyPlan pp0 = { 0 };
+        PolicyPlan pp1 = { 0 };
+        const bool both_ok = run_command(p0, o0, sizeof(o0), &l0, &r0) && r0 == 0 &&
+                             run_command(p1, o1, sizeof(o1), &l1, &r1) && r1 == 0 &&
+                             load_plan(plan_v0, &pp0) && load_plan(plan_v1, &pp1);
+        ok = expect(both_ok && strcmp(pp0.version_hash, hash_v0) == 0 && strcmp(pp1.version_hash, hash_v1) == 0 && !plan_seeds_equal(&pp0, &pp1),
+                    "plan --version v1 uses v1 version_hash and separate seeds from v0") && ok;
+    }
+
+    // compare-plan: equal budgets, 6/6 alternating order, distinct non-zero 24-bit seeds, separate stores.
+    char cplan0[POLICY_MAX_PATH];
+    char cmat0[POLICY_MAX_PATH];
+    char cplan1[POLICY_MAX_PATH];
+    char cplan_wrap[POLICY_MAX_PATH];
+    if (join_path(cplan0, sizeof(cplan0), directory, "cplan0.tsv") &&
+        join_path(cmat0, sizeof(cmat0), directory, "cplan0.json") &&
+        join_path(cplan1, sizeof(cplan1), directory, "cplan1.tsv") &&
+        join_path(cplan_wrap, sizeof(cplan_wrap), directory, "cplan-wrap.tsv"))
+    {
+        char out[POLICY_MAX_OUTPUT];
+        size_t len = 0;
+        int rc = -1;
+        char* cp0[] = {
+            (char*)binary, "compare-plan", "--cohort-id", "g2-2027-01-02", "--revision", "9c96aa4712",
+            "--snapshot-index", "0", "--run-id", "700", "--attempt", "1",
+            "--modes", (char*)modes, "--old-known", (char*)known, "--new-known", (char*)known,
+            "--out-tsv", cplan0, "--out-matrix", cmat0, NULL,
+        };
+        ok = expect(run_command(cp0, out, sizeof(out), &len, &rc) && rc == 0, "compare-plan default 12-job snapshot succeeds") && ok;
+        char* const txt0 = read_file(cplan0, NULL);
+        char* const mat0 = read_file(cmat0, NULL);
+        uint32_t old_first = 0;
+        uint32_t new_first = 0;
+        uint32_t jobs_seen = 0;
+        bool job_rows_ok = txt0 != NULL && mat0 != NULL &&
+                           strstr(txt0, "per_version_budget_sec\t900\n") != NULL &&
+                           strstr(txt0, "discover_sec_each\t810\n") != NULL &&
+                           strstr(txt0, "shrink_sec_each\t90\n") != NULL &&
+                           strstr(txt0, "snapshot_cpu_hours_each\t12.0000\n") != NULL &&
+                           strstr(txt0, "snapshot_discover_cpu_hours_each\t10.8000\n") != NULL &&
+                           strstr(txt0, "snapshot_shrink_cpu_hours_each\t1.2000\n") != NULL &&
+                           strstr(txt0, "stores\told,new\n") != NULL &&
+                           strstr(txt0, hash_v0) != NULL && strstr(txt0, hash_v1) != NULL &&
+                           strstr(mat0, "\"budget_each\":900") != NULL && strstr(mat0, "\"old_store\":\"old\",\"new_store\":\"new\"") != NULL;
+        if (txt0 != NULL)
+        {
+            const char* p = txt0;
+            while (job_rows_ok && (p = strstr(p, "\njob\t")) != NULL)
+            {
+                unsigned j = 0;
+                unsigned bud = 0;
+                unsigned s_old = 0;
+                unsigned s_new = 0;
+                char ord[32] = { 0 };
+                char st_old[16] = { 0 };
+                char st_new[16] = { 0 };
+                const int m = sscanf(p + 1, "job\t%u\t%31[^\t]\t%u\t%u\t%u\t%15[^\t]\t%15[^\n]", &j, ord, &bud, &s_old, &s_new, st_old, st_new);
+                job_rows_ok = m == 7 && j == jobs_seen && bud == 900 &&
+                              s_old >= 1 && s_old <= 0xFFFFFF && s_new >= 1 && s_new <= 0xFFFFFF && s_old != s_new &&
+                              strcmp(st_old, "old") == 0 && strcmp(st_new, "new") == 0;
+                if (strcmp(ord, "old-first") == 0)
+                {
+                    old_first += 1;
+                }
+                else if (strcmp(ord, "new-first") == 0)
+                {
+                    new_first += 1;
+                }
+                else
+                {
+                    job_rows_ok = false;
+                }
+                jobs_seen += 1;
+                p += 5;
+            }
+        }
+        ok = expect(job_rows_ok && jobs_seen == 12 && old_first == 6 && new_first == 6,
+                    "compare-plan produces 12 equal-budget alternating jobs (6 old-first, 6 new-first) with distinct non-zero seeds and separate stores") && ok;
+        free(txt0);
+        free(mat0);
+
+        // Snapshot index 1 starts new-first.
+        char* cp1[] = {
+            (char*)binary, "compare-plan", "--cohort-id", "g2-2027-01-02", "--revision", "9c96aa4712",
+            "--snapshot-index", "1", "--modes", (char*)modes, "--old-known", (char*)known, "--new-known", (char*)known,
+            "--out-tsv", cplan1, NULL,
+        };
+        ok = expect(run_command(cp1, out, sizeof(out), &len, &rc) && rc == 0, "compare-plan snapshot-index 1 succeeds") && ok;
+        char* const txt1 = read_file(cplan1, NULL);
+        ok = expect(txt1 != NULL && strstr(txt1, "\njob\t0\tnew-first\t900\t") != NULL, "snapshot-index 1 alternates starting order to new-first") && ok;
+        free(txt1);
+
+        // Explicit seed wrap at 16777215 keeps non-zero distinct seeds.
+        char* cpw[] = {
+            (char*)binary, "compare-plan", "--cohort-id", "g2-wrap", "--jobs-per-snapshot", "2", "--job-budget", "60",
+            "--seed", "16777215", "--modes", (char*)modes, "--old-known", (char*)known, "--new-known", (char*)known,
+            "--out-tsv", cplan_wrap, NULL,
+        };
+        ok = expect(run_command(cpw, out, sizeof(out), &len, &rc) && rc == 0, "compare-plan seed 16777215 wrap succeeds") && ok;
+        char* const txtw = read_file(cplan_wrap, NULL);
+        ok = expect(txtw != NULL && strstr(txtw, "\njob\t0\told-first\t30\t16777215\t1\told\tnew\n") != NULL &&
+                    strstr(txtw, "\njob\t1\tnew-first\t30\t2\t3\told\tnew\n") != NULL,
+                    "compare-plan wraps explicit seed 16777215 cleanly without zeros or collisions") && ok;
+        free(txtw);
+
+        // Negative controls: odd budget, odd job count, identical version hashes, missing cohort-id.
+        char* bad_odd_b[] = { (char*)binary, "compare-plan", "--cohort-id", "c", "--job-budget", "1801", "--modes", (char*)modes, "--old-known", (char*)known, "--new-known", (char*)known, NULL };
+        char* bad_odd_j[] = { (char*)binary, "compare-plan", "--cohort-id", "c", "--jobs-per-snapshot", "3", "--modes", (char*)modes, "--old-known", (char*)known, "--new-known", (char*)known, NULL };
+        char* bad_same_v[] = { (char*)binary, "compare-plan", "--cohort-id", "c", "--old-version", "v0", "--new-version", "v0", "--modes", (char*)modes, "--old-known", (char*)known, "--new-known", (char*)known, NULL };
+        char* bad_no_id[] = { (char*)binary, "compare-plan", "--modes", (char*)modes, "--old-known", (char*)known, "--new-known", (char*)known, NULL };
+        ok = expect(run_command(bad_odd_b, out, sizeof(out), &len, &rc) && rc != 0, "compare-plan rejects odd job-budget") && ok;
+        ok = expect(run_command(bad_odd_j, out, sizeof(out), &len, &rc) && rc != 0, "compare-plan rejects odd jobs-per-snapshot") && ok;
+        ok = expect(run_command(bad_same_v, out, sizeof(out), &len, &rc) && rc != 0, "compare-plan rejects identical version hashes") && ok;
+        ok = expect(run_command(bad_no_id, out, sizeof(out), &len, &rc) && rc != 0, "compare-plan rejects missing cohort-id") && ok;
+    }
+    return ok;
+}
+
+static bool test_compare_four_way(const char* binary, const char* directory)
+{
+    bool ok = true;
+    static const char old_h[] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    static const char new_h[] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    static const char drift_h[] = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    char man_path[POLICY_MAX_PATH];
+    char snap_path[POLICY_MAX_PATH];
+    char def_path[POLICY_MAX_PATH];
+    char out_tsv[POLICY_MAX_PATH];
+    char out_md[POLICY_MAX_PATH];
+    const bool joined = join_path(man_path, sizeof(man_path), directory, "cmp-manifest.tsv") &&
+                        join_path(snap_path, sizeof(snap_path), directory, "cmp-snapshots.tsv") &&
+                        join_path(def_path, sizeof(def_path), directory, "cmp-defects.tsv") &&
+                        join_path(out_tsv, sizeof(out_tsv), directory, "cmp-out.tsv") &&
+                        join_path(out_md, sizeof(out_md), directory, "cmp-out.md");
+    ok = expect(joined, "compare scratch paths") && ok;
+    if (joined)
+    {
+        // 1. Fresh prospective cohort registration (0 snapshots, 0 defects) is valid and produces clean empty report.
+        char manifest[2048];
+        snprintf(manifest, sizeof(manifest),
+                 "cohort_id\tg2-prospective-2027-01-02\n"
+                 "freeze_utc\t1800000000\n"
+                 "entry_start_utc\t1800000000\n"
+                 "entry_end_utc\t1800604800\n"
+                 "detect_end_utc\t1801209600\n"
+                 "snapshot_end_utc\t1800691200\n"
+                 "snapshot_interval_sec\t21600\n"
+                 "old_version\tv0\n"
+                 "old_revision\t886c9a1408\n"
+                 "old_version_hash\t%s\n"
+                 "new_version\tv1\n"
+                 "new_revision\t9c96aa4712\n"
+                 "new_version_hash\t%s\n"
+                 "budget_per_snapshot_sec\t10800\n"
+                 "discover_pct\t90\n"
+                 "shrink_pct\t10\n"
+                 "min_exposed\t50\n",
+                 old_h, new_h);
+        ok = expect(write_file(man_path, manifest) &&
+                    write_file(snap_path, "# snapshot_id\ttimestamp_utc\trevision\told_version_hash\tnew_version_hash\told_budget_sec\tnew_budget_sec\told_cpu_h\tnew_cpu_h\torder\tstatus\n") &&
+                    write_file(def_path, "# defect_id\tcanonical_id\tdomain\tpopulation\tstatus\treported_utc\texposed_snapshots\tfull_budget\tjudged\told_found\tnew_found\told_miss_reason\tnew_miss_reason\tnote\n"),
+                    "write empty prospective cohort files") && ok;
+        int rc = -1;
+        ok = expect(run_compare(binary, man_path, snap_path, def_path, out_tsv, out_md, &rc) && rc == 0, "empty prospective cohort succeeds") && ok;
+        char* empty_tsv = read_file(out_tsv, NULL);
+        char* empty_md = read_file(out_md, NULL);
+        ok = expect(empty_tsv != NULL && empty_md != NULL &&
+                    strstr(empty_tsv, "# comparison_valid\t1\n") != NULL &&
+                    strstr(empty_tsv, "# complete_snapshots\t0\n") != NULL &&
+                    strstr(empty_tsv, "compiler\tfull\tall\tolder\t0\t0\t0\t0\t0\t0.0000\t0.0000\t0.0000\t0.0000\t0.0000\t0.0000\t0.0000\t0.0000\t0.0000\tno_data\tempty\t0\t0\t0\n") != NULL &&
+                    strstr(empty_md, "# Comparative Four-Way Report (`g2-prospective-2027-01-02`)") != NULL,
+                    "empty prospective cohort report has valid metadata and no_data/empty rows") && ok;
+        free(empty_tsv);
+        free(empty_md);
+
+        // 2. Full four-way table matching Newcombe 1998 published vector (both=36, only_old=2, only_new=12, neither=0)
+        // plus provisional separation, partial budget, linker domain, unexposed, unjudged, late, merged alias, and lost snapshots.
+        char snaps[2048];
+        snprintf(snaps, sizeof(snaps),
+                 "# snapshots\n"
+                 "snap-00\t1800021600\trev0\t%s\t%s\t10800\t10800\t12.000000\t12.000000\told-first\tcomplete\n"
+                 "snap-01\t1800043200\trev1\t%s\t%s\t10800\t10800\t12.000000\t12.000000\tnew-first\tcomplete\n"
+                 "snap-02\t1800064800\trev2\t%s\t%s\t10800\t10800\t5.000000\t0.000000\told-first\tpartial\n"
+                 "snap-03\t1800086400\trev3\t%s\t%s\t10800\t10800\t0.000000\t0.000000\tnew-first\tlost\n",
+                 old_h, new_h, old_h, new_h, old_h, new_h, old_h, new_h);
+        char defs[32768];
+        size_t pos = 0;
+        pos += (size_t)snprintf(defs + pos, sizeof(defs) - pos, "# defects\n");
+        for (uint32_t i = 0; i < 36; i += 1)
+        {
+            pos += (size_t)snprintf(defs + pos, sizeof(defs) - pos, "D-B%02u\t-\tcompiler\tolder\tconfirmed\t1800100000\t2\t1\t1\t1\t1\t-\t-\tboth found\n", i);
+        }
+        for (uint32_t i = 0; i < 12; i += 1)
+        {
+            const char* const st = i == 0 ? "provisional" : "confirmed";
+            pos += (size_t)snprintf(defs + pos, sizeof(defs) - pos, "D-N%02u\t-\tcompiler\tolder\t%s\t1800100000\t2\t1\t1\t0\t1\tno_row\t-\tg2 table hit\n", i, st);
+        }
+        (void)snprintf(defs + pos, sizeof(defs) - pos,
+                       "D-O00\t-\tcompiler\tolder\tconfirmed\t1800100000\t2\t1\t1\t1\t0\t-\tnot_enough_time\tdiluted wide share\n"
+                                "D-O01\t-\tcompiler\tolder\tconfirmed\t1800100000\t2\t1\t1\t1\t0\t-\tnot_generated\tseed missed edge\n"
+                                "D-ALIAS\tD-B00\tcompiler\tolder\tconfirmed\t1800100000\t0\t0\t1\t0\t0\t-\t-\tmerged duplicate\n"
+                                "D-UNEXP\t-\tcompiler\tolder\tconfirmed\t1800100000\t0\t0\t1\t0\t0\tnot_exposed\tnot_exposed\tnot on snapshot\n"
+                                "D-UNJUD\t-\tcompiler\tolder\tconfirmed\t1800100000\t2\t1\t0\t0\t0\t-\t-\tpending triage\n"
+                                "D-LATE\t-\tcompiler\tolder\tconfirmed\t1801300000\t2\t1\t1\t0\t1\tno_row\t-\tafter detect_end\n"
+                                "D-PART\t-\tcompiler\tolder\tconfirmed\t1800100000\t1\t0\t1\t0\t0\tnot_observed\tnot_observed\tpartial budget\n"
+                                "D-INTRO\t-\tcompiler\tintroduced\tconfirmed\t1800200000\t2\t1\t1\t0\t1\tno_row\t-\tnew merge bug\n"
+                                "D-STOP\t-\tcompiler\tstopped\tconfirmed\t1800200000\t1\t1\t1\t1\t1\t-\t-\tstopped in pr\n"
+                                "D-LINK\t-\tlinker\tolder\tconfirmed\t1800200000\t2\t1\t1\t0\t0\tno_row\tno_row\tlinker apart\n");
+        ok = expect(write_file(snap_path, snaps) && write_file(def_path, defs), "write full synthetic four-way cohort") && ok;
+        ok = expect(run_compare(binary, man_path, snap_path, def_path, out_tsv, out_md, &rc) && rc == 0, "full comparative four-way report succeeds") && ok;
+        char* full_tsv = read_file(out_tsv, NULL);
+        char* full_md = read_file(out_md, NULL);
+        ok = expect(full_tsv != NULL && full_md != NULL &&
+                    strstr(full_tsv, "# comparison_valid\t1\n") != NULL &&
+                    strstr(full_tsv, "# complete_snapshots\t2\n") != NULL &&
+                    strstr(full_tsv, "# lost_snapshots\t2\n") != NULL &&
+                    strstr(full_tsv, "# order_balanced\t1\n") != NULL &&
+                    strstr(full_tsv, "# old_cpu_h\t24.000000\n") != NULL &&
+                    strstr(full_tsv, "# new_cpu_h\t24.000000\n") != NULL &&
+                    strstr(full_tsv, "# merged_aliases\t1\n") != NULL &&
+                    strstr(full_tsv, "compiler\tfull\tall\tolder\t50\t36\t2\t12\t0\t0.7600\t") != NULL &&
+                    strstr(full_tsv, "\t0.2000\t0.0569\t0.3404\tgain\tready\t1\t1\t1\n") != NULL &&
+                    strstr(full_tsv, "compiler\tfull\tconfirmed\tolder\t49\t36\t2\t11\t0\t") != NULL &&
+                    strstr(full_tsv, "compiler\tpartial\tall\tolder\t1\t0\t0\t0\t1\t") != NULL &&
+                    strstr(full_tsv, "compiler\tfull\tall\tintroduced\t1\t0\t0\t1\t0\t") != NULL &&
+                    strstr(full_tsv, "compiler\tfull\tall\tstopped\t1\t1\t0\t0\t0\t") != NULL &&
+                    strstr(full_tsv, "linker\tfull\tall\tolder\t1\t0\t0\t0\t1\t") != NULL &&
+                    strstr(full_tsv, "# miss_reason\tcompiler\tfull\tolder\told\tno_row\t12\n") != NULL &&
+                    strstr(full_tsv, "# miss_reason\tcompiler\tfull\tolder\tnew\tnot_enough_time\t1\n") != NULL &&
+                    strstr(full_tsv, "# miss_reason\tcompiler\tpartial\tolder\told\tnot_observed\t1\n") != NULL &&
+                    strstr(full_tsv, "# loss\tD-O00\tcompiler\tfull\tolder\tconfirmed\tnot_enough_time\tdiluted wide share\n") != NULL &&
+                    strstr(full_tsv, "# loss\tD-O01\tcompiler\tfull\tolder\tconfirmed\tnot_generated\tseed missed edge\n") != NULL &&
+                    strstr(full_md, "## Losses explained one by one (`only_old`)") != NULL &&
+                    strstr(full_md, "diluted wide share") != NULL,
+                    "four-way report matches published Newcombe [0.0569, 0.3404], keeps strata/populations/domains/provisional/unexposed/unjudged/late apart, excludes lost snapshots, and lists every loss") && ok;
+        free(full_tsv);
+        free(full_md);
+
+        // 3. Version drift mid-cohort invalidates comparison (PROTOCOL.md A8).
+        char drift_snaps[1024];
+        snprintf(drift_snaps, sizeof(drift_snaps),
+                 "snap-00\t1800021600\trev0\t%s\t%s\t10800\t10800\t12.0\t12.0\told-first\tcomplete\n"
+                 "snap-01\t1800043200\trev1\t%s\t%s\t10800\t10800\t12.0\t12.0\tnew-first\tcomplete\n",
+                 old_h, new_h, old_h, drift_h);
+        ok = expect(write_file(snap_path, drift_snaps) && run_compare(binary, man_path, snap_path, def_path, out_tsv, NULL, &rc) && rc == 0,
+                    "version-drift cohort still renders report with invalidated decision") && ok;
+        char* drift_tsv = read_file(out_tsv, NULL);
+        ok = expect(drift_tsv != NULL &&
+                    strstr(drift_tsv, "# comparison_valid\t0\n") != NULL &&
+                    strstr(drift_tsv, "# version_drift_snapshots\t1\n") != NULL &&
+                    strstr(drift_tsv, "\tinvalid_version_drift\t") != NULL &&
+                    strstr(drift_tsv, "\tgain\t") == NULL,
+                    "version drift flips comparison_valid=0 and blocks gain claims") && ok;
+        free(drift_tsv);
+
+        // 4. Negative controls: restore valid snapshots, then break each invariant one at a time.
+        ok = expect(write_file(snap_path, snaps), "restore valid snapshots") && ok;
+        char bad_def[1024];
+        char bad_snap[1024];
+        char bad_man[2048];
+        // Pre-freeze defect (reported_utc < freeze_utc) MUST be rejected!
+        snprintf(bad_def, sizeof(bad_def), "D-PRE\t-\tcompiler\tolder\tconfirmed\t1799999999\t2\t1\t1\t0\t1\tno_row\t-\tpre-freeze\n");
+        ok = expect(write_file(def_path, bad_def) && expect_compare_rejected(binary, man_path, snap_path, def_path, out_tsv, "compare rejects pre-freeze defect (reported_utc < freeze_utc)"), "pre-freeze check") && ok;
+        // Loss without explanation note MUST be rejected!
+        snprintf(bad_def, sizeof(bad_def), "D-LOSS\t-\tcompiler\tolder\tconfirmed\t1800100000\t2\t1\t1\t1\t0\t-\tnot_generated\t-\n");
+        ok = expect(write_file(def_path, bad_def) && expect_compare_rejected(binary, man_path, snap_path, def_path, out_tsv, "compare rejects only_old loss without explanation"), "loss note check") && ok;
+        // Invalid miss reason MUST be rejected!
+        snprintf(bad_def, sizeof(bad_def), "D-MISS\t-\tcompiler\tolder\tconfirmed\t1800100000\t2\t1\t1\t0\t1\tbogus_reason\t-\tnote\n");
+        ok = expect(write_file(def_path, bad_def) && expect_compare_rejected(binary, man_path, snap_path, def_path, out_tsv, "compare rejects unknown miss_reason"), "miss reason check") && ok;
+        // Unexposed defect claiming found=1 MUST be rejected!
+        snprintf(bad_def, sizeof(bad_def), "D-BADU\t-\tcompiler\tolder\tconfirmed\t1800100000\t0\t0\t1\t1\t0\t-\tnot_exposed\tnote\n");
+        ok = expect(write_file(def_path, bad_def) && expect_compare_rejected(binary, man_path, snap_path, def_path, out_tsv, "compare rejects unexposed defect with old_found=1"), "unexposed check") && ok;
+        // Unjudged defect claiming found=1 MUST be rejected!
+        snprintf(bad_def, sizeof(bad_def), "D-BADJ\t-\tcompiler\tolder\tconfirmed\t1800100000\t2\t1\t0\t0\t1\t-\t-\tnote\n");
+        ok = expect(write_file(def_path, bad_def) && expect_compare_rejected(binary, man_path, snap_path, def_path, out_tsv, "compare rejects unjudged defect with new_found=1"), "unjudged check") && ok;
+        // Dangling canonical_id alias MUST be rejected!
+        snprintf(bad_def, sizeof(bad_def), "D-A1\tD-NOPE\tcompiler\tolder\tconfirmed\t1800100000\t0\t0\t1\t0\t0\t-\t-\tbad alias\n");
+        ok = expect(write_file(def_path, bad_def) && expect_compare_rejected(binary, man_path, snap_path, def_path, out_tsv, "compare rejects dangling canonical_id alias"), "alias check") && ok;
+        // Unequal budgets on complete snapshot MUST be rejected!
+        snprintf(bad_snap, sizeof(bad_snap), "snap-eq\t1800021600\trev0\t%s\t%s\t10800\t5400\t12.0\t6.0\told-first\tcomplete\n", old_h, new_h);
+        ok = expect(write_file(def_path, "# empty\n") && write_file(snap_path, bad_snap) &&
+                    expect_compare_rejected(binary, man_path, snap_path, def_path, out_tsv, "compare rejects unequal budgets on complete snapshot"), "unequal budget check") && ok;
+        // Identical version hashes in manifest MUST be rejected!
+        snprintf(bad_man, sizeof(bad_man),
+                 "cohort_id\tbad-same\nfreeze_utc\t1800000000\nentry_start_utc\t1800000000\nentry_end_utc\t1800604800\n"
+                 "detect_end_utc\t1801209600\nsnapshot_end_utc\t1800691200\nsnapshot_interval_sec\t21600\n"
+                 "old_version\tv0\nold_revision\tr0\nold_version_hash\t%s\n"
+                 "new_version\tv1\nnew_revision\tr1\nnew_version_hash\t%s\n"
+                 "budget_per_snapshot_sec\t10800\ndiscover_pct\t90\nshrink_pct\t10\nmin_exposed\t50\n",
+                 old_h, old_h);
+        ok = expect(write_file(man_path, bad_man) && write_file(snap_path, "# empty\n") &&
+                    expect_compare_rejected(binary, man_path, snap_path, def_path, out_tsv, "compare rejects identical old/new hashes in manifest"), "same-hash manifest check") && ok;
+    }
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     bool ok = true;
@@ -1330,6 +1708,8 @@ int main(int argc, char** argv)
             ok = expect(test_known_policy(binary, modes_path, known_path, directory), "known.tsv policy") && ok;
             ok = expect(test_plan(binary, modes_path, known_path, directory), "plan") && ok;
             ok = expect(test_cohort(binary, directory), "cohort") && ok;
+            ok = expect(test_compare_plan_and_versions(binary, modes_path, known_path, directory), "compare-plan and versions") && ok;
+            ok = expect(test_compare_four_way(binary, directory), "compare four-way report") && ok;
         }
         remove_tree(directory);
     }

@@ -587,6 +587,51 @@ five across caller and callee sides (`base:limit-v1:31`, `base:limit-v1:02`, `ba
 and `wf_sema --self-test` verifies `limit-sound` across all 96 `(limit, pos)` pairs and all five
 planted faults.
 
+## G2 freeze, equal-budget comparison and four-way report (#5715, G2)
+
+Once all six shared G2 modes (`abi-v1`, `scope-v1`, `pp-v1`, `batch-v1`, `num-v1`, `limit-v1`) are
+frozen, `build/search` pins version `v0` (G1) and version `v1` (G2) independently and runs the
+prospective comparative protocol of `PROTOCOL.md` (A1–A8) without changing the scheduled operational
+G1 search defaults:
+
+- **`version-hash`**: computes the frozen 64-hex `version_hash` for `--version v0` or `--version v1`
+  over the version policy tag, `known.tsv`, and the eight frozen tool sources (`search.c`, `search.h`,
+  `gen_model.h`, `gen.c`, `calls.c`, `tokfuzz.c`, `opt/diff.c`, `fuzz.c`), excluding `modes.tsv` so
+  `#7187` driver renames never fork the cohort. `v1` schedules all six G2 modes in `wf_gen` and
+  `wf_calls` alongside G1 modes using seed-and-pass cycle offsets across each table (`limit-v1` on
+  `plain` relocation profiles so documented `-fPIE`/`-fPIC` refusals do not preempt above-limit
+  diagnostics).
+- **`compare-plan`**: plans a 6-hour snapshot's equal-budget paired jobs (default 12 jobs × 1800 s
+  wall = 900 s per version per job on 4 CPUs = **12.0 CPU-h per 6h snapshot per version** = 10.8
+  discover + 1.2 shrink = 48.0 CPU-h/day per version). Rejects odd budgets, odd job counts, and
+  identical version hashes; alternates `old-first` / `new-first` 50/50 within every snapshot and across
+  snapshot indices; derives disjoint non-zero 24-bit seeds for `old` and `new`; and names separate
+  `old` and `new` stores disjoint from `operational`.
+- **`compare-run`**: executes both versions sequentially on the same host with identical `--budget`,
+  separate output directories and separate corpus directories, verifies pinned `--expected-old-hash`
+  and `--expected-new-hash`, records child CPU time (`getrusage(RUSAGE_CHILDREN)`), and writes
+  `paired.tsv` and a `snapshot-row.tsv` row (`complete`, `partial` or `lost`).
+- **`compare`**: evaluates a prospective cohort (`--manifest`, `--snapshots`, `--defects`) into a
+  machine-readable TSV (`--out-tsv`) and Markdown four-way report (`--out-md`). Enforces
+  `reported_utc >= freeze_utc` (rejecting pre-freeze defects), equal budgets on complete snapshots,
+  mid-cohort version-drift invalidation (`comparison_valid=0`, `invalid_version_drift`), exclusion of
+  `lost`/`partial` snapshots, domain (`compiler`/`linker`), budget stratum (`full`/`partial`),
+  inclusion (`all` vs `confirmed`-only sensitivity), and population (`stopped`/`introduced`/`older`)
+  separation, separate `unexposed`/`unjudged`/`late` counts, merged-alias deduplication, required
+  explanations for every `only_old` loss, exact 7-reason miss accounting, Wilson 95% intervals, and
+  Newcombe 1998 method 10 paired 95% confidence intervals (`gain` iff `ci_lo > 0`, `loss` iff
+  `ci_hi < 0`, `no_difference` otherwise; `extend_7d` when `exposed_judged < min_exposed`).
+
+```sh
+build/search version-hash --version v0
+build/search version-hash --version v1
+build/search compare-plan --cohort-id g2-2027-01-02 --revision HEAD --snapshot-index 0 --out-tsv build/cplan.tsv
+build/search compare-run --cohort-id g2-2027-01-02 --snapshot-id snap-00 --revision HEAD \
+  --old-seed 571501 --new-seed 571502 --budget 900 --order old-first --out-dir build/paired-00
+build/search compare --manifest manifest.tsv --snapshots snapshots.tsv --defects defects.tsv \
+  --out-tsv build/fourway.tsv --out-md build/fourway.md
+```
+
 ## Fixtures and planted-fault proof
 
 ```sh
