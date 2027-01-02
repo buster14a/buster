@@ -223,7 +223,30 @@ reason, and checks the selection with a stand-in release in a cache of its own.
 `./build.sh ftlc` builds the programs with [ftlc](https://github.com/rysana-os/ftlc), another C compiler, in some
 seconds: 0.6.2 and 0.6.3 are the versions that were tried. `FTLC=PATH` names one that isn't on `PATH`.
 
+**Use it to develop faster, and clang to decide.** Compiling and linking `buster-cc` with ftlc 0.6.3 and with clang 23.1.8, in a shared 4-core container on
+January 2, 2027. ftlc used all cores and clang one:
+
+| | ftlc | clang | |
+| --- | ---: | ---: | ---: |
+| `-fsyntax-only` | 0.24 s | 1.5 s | 6 times |
+| `-O0` | 0.41 s | 5.7 s | 14 times |
+| `-O3` | 1.0 s | 39.8 s | 38 times |
+
+- **Good for** seeing whether an edit compiles, trying a change on an optimized program, and a first `buster-wf --test`. Name the program that you work on:
+  `./build.sh ftlc buster-cc` took 1.6 s there. Without a name it builds all of them, in about 7 s.
+  `buster-cc --wf-opt` runs the `buster-opt` beside it, so name both to try that.
+- **Not for** gates, sanitizers, fuzzing, timings, or looking at generated code: those are about what ships. Nor does it replace the build with clang in
+  front of a push: ftlc takes code that clang refuses (the last item below), and this command leaves out the `-W` options with `-Werror`.
+
+Get the version that CI uses, and check it against the SHA-256 in `.github/workflows/ftlc.yml`:
+
 ```sh
+mkdir -p ~/.ftlc/bin && curl -fsSL -o ~/.ftlc/bin/ftlc https://github.com/rysana-os/ftlc/releases/download/0.6.3/ftlc-x64-linux && chmod +x ~/.ftlc/bin/ftlc
+sha256sum ~/.ftlc/bin/ftlc
+```
+
+```sh
+BUSTER_HOST_ARCH=znver5 FTLC=~/.ftlc/bin/ftlc ./build.sh ftlc buster-cc
 BUSTER_HOST_ARCH=znver5 FTLC=~/.ftlc/bin/ftlc ./build.sh ftlc
 BUSTER_HOST_ARCH=v3 FTLC=~/.ftlc/bin/ftlc ./build.sh ftlc
 ```
