@@ -234,6 +234,7 @@ January 2, 2027. ftlc used all cores and clang one:
 
 - **Good for** seeing whether an edit compiles, trying a change on an optimized program, and a first `buster-wf --test`. Name the program that you work on:
   `./build.sh ftlc buster-cc` took 1.6 s there. Without a name it builds all of them, in about 7 s.
+  `buster-cc --wf-opt` runs the `buster-opt` beside it, so name both to try that.
 - **Not for** gates, sanitizers, fuzzing, timings, or looking at generated code: those are about what ships. Nor does it replace the build with clang in
   front of a push: ftlc takes code that clang refuses (the last item below), and this command leaves out the `-W` options with `-Werror`.
 

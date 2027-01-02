@@ -331,10 +331,11 @@ Use `./build.sh` (CI tools, Develop at `-O1`). It publishes `build/compiler` and
 `build/buster-ld` from `build/cmake/VARIANT`. Lock and `cores` rules apply.
 `--target wf-edit` runs a Wavefront fixture. Use `--config Release`
 for **all timings** (`BUSTER_DEBUG_INFO=0` omits `-g`),
-`--config Debug` to debug. For quick tries `./build.sh ftlc buster-cc` takes 2 s
+`--config Debug` to debug. Quick tries:
+`BUSTER_HOST_ARCH=znver5 ./build.sh ftlc buster-cc`
 ([setup](docs/commands/build.md#with-ftlc)); clang decides. Read
 [build details](docs/commands/build.md) before changing translation units, flags
-or code-placement experiments. Never commit `build/`, binaries or captures.
+or code placement. Never commit `build/`, binaries or captures.
 
 ## Smoke commands
 
