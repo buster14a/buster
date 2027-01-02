@@ -7,7 +7,7 @@
 //   wf_calls self-test [options]                                       a sound compiler passes, and planted mistakes are found
 //
 // Options: --cc BIN (buster-cc), --opt BIN (buster-opt), --clang BIN, --gcc BIN, --known FILE, --no-shrink, --jobs N, --dir DIR (kept),
-//          --modes FILE --profile HOST/TARGET/RELOCATION, --seed N, --events FILE, --mode abi-v1 (run only).
+//          --modes FILE --profile HOST/TARGET/RELOCATION, --seed N, --events FILE, --mode abi-v1|scope-v1 (run only).
 //
 // A case is a signature, drawn at random: a result, up to 30 arguments, perhaps some of them variable, and how both sides handle
 // them. The caller c<N> and the function f<N> that it calls are in two units. Each compiler compiles both units, and every caller is
@@ -65,6 +65,7 @@
 #include "search.h"
 
 #define BUSTER_CALLS_TAPE 256u
+#define BUSTER_CALLS_TOKEN (BUSTER_CALLS_TAPE + sizeof("aarch64:scope-v1:"))
 #define BUSTER_CALLS_DIGITS 62u // a choice is one letter or digit of a token
 #define BUSTER_CALLS_TEXT (64u * 1024u)
 #define BUSTER_CALLS_UNIT 50u // cases in a unit
@@ -95,6 +96,14 @@ enum CallsConfig
 
 static const char* const calls_config_names[CALLS_CONFIGS] = { "base", "v3", "v4", "aarch64" };
 
+typedef enum CallsMode CallsMode;
+enum CallsMode
+{
+    CALLS_RANDOM,
+    CALLS_ABI_V1,
+    CALLS_SCOPE_V1,
+};
+
 typedef struct CallsCfg CallsCfg;
 struct CallsCfg
 {
@@ -114,7 +123,7 @@ struct CallsCfg
     bool replay_shrink;
     CallsConfig config;
     bool has_config;
-    bool abi_v1;
+    CallsMode mode;
     bool has_cases;
     uint32_t first;
     uint32_t last;
@@ -216,6 +225,7 @@ typedef struct CallsTape CallsTape;
 struct CallsTape
 {
     uint8_t draws[BUSTER_CALLS_TAPE];
+    bool scope_v1; // a distinct grammar, retained when the shrinker removes every choice
     uint32_t count; // choices given; after them come random ones, or zeros
     uint32_t at;
     uint64_t random; // 0: no random choices
@@ -272,6 +282,7 @@ typedef struct Calls Calls;
 struct Calls
 {
     CallsTape* tape;
+    GenScopeCase scope;
     CallsConfig config;
     uint32_t id;
     bool overflow; // a limit was reached: the case is left out
@@ -327,6 +338,20 @@ static void calls_abi_prefix(CallsTape* tape, uint32_t number)
     }
 }
 
+static void calls_seed_mode(CallsTape* tape, CallsConfig config, CallsMode mode, uint32_t number, uint32_t seed)
+{
+    calls_seed(tape, config, number, seed);
+    if (mode == CALLS_ABI_V1)
+    {
+        calls_abi_prefix(tape, number);
+    }
+    else if (mode == CALLS_SCOPE_V1)
+    {
+        tape->scope_v1 = true;
+        tape->count = gen_scope_prefix(tape->draws, number);
+    }
+}
+
 // A choice below N. A given choice that is too large for this place becomes 0.
 static uint32_t calls_pick(Calls* c, uint32_t n)
 {
@@ -366,9 +391,9 @@ static void calls_span(Calls* c, uint32_t begin)
 
 static const char calls_digits[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-static void calls_token(CallsConfig config, const CallsTape* tape, char token[BUSTER_CALLS_TAPE + 16u])
+static void calls_token(CallsConfig config, const CallsTape* tape, char token[BUSTER_CALLS_TOKEN])
 {
-    size_t n = (size_t)snprintf(token, 16u, "%s:", calls_config_names[config]);
+    size_t n = (size_t)snprintf(token, BUSTER_CALLS_TOKEN, "%s:%s", calls_config_names[config], tape->scope_v1 ? "scope-v1:" : "");
     for (uint32_t i = 0u; i < tape->count; i += 1u)
     {
         token[n] = calls_digits[tape->draws[i]];
@@ -393,7 +418,13 @@ static bool calls_parse_token(const char* token, CallsConfig* config, CallsTape*
     const char* const colon = strchr(token, ':');
     memset(tape, 0, sizeof(*tape));
     bool ok = colon != NULL && calls_parse_config(token, (size_t)(colon - token), config);
-    for (const char* at = ok ? colon + 1 : ""; ok && *at != '\0'; at += 1)
+    const char* digits = ok ? colon + 1 : "";
+    if (strncmp(digits, "scope-v1:", sizeof("scope-v1:") - 1) == 0)
+    {
+        tape->scope_v1 = true;
+        digits += sizeof("scope-v1:") - 1;
+    }
+    for (const char* at = digits; ok && *at != '\0'; at += 1)
     {
         const char* const digit = strchr(calls_digits, *at);
         ok = digit != NULL && tape->count < BUSTER_CALLS_TAPE;
@@ -768,7 +799,12 @@ static void calls_put_give(Calls* c, CallsText* t, uint32_t k, bool cast, char v
     const CallsParam* const p = &c->params[k];
     char type[48], to[16], from[96];
     (void)calls_type(c, p->node, type);
-    if (p->give == 1u)
+    if (c->tape->scope_v1)
+    {
+        calls_put(c, t, "%s", c->scope.text);
+        snprintf(value, 96, "trace");
+    }
+    else if (p->give == 1u)
     {
         snprintf(value, 96u, "*(%s *)in[%u]", type, k);
     }
@@ -864,25 +900,26 @@ static void calls_put_parameters(Calls* c, CallsText* t, const uint32_t* order, 
     calls_put(c, t, "%s", c->count > c->named ? ", ..." : c->count == 0u ? "void" : "");
 }
 
-// Draws a case from TAPE and writes its lines. False when a limit was reached. TAPE's count becomes the choices that the case took.
-static bool calls_draw(Calls* c, CallsConfig config, CallsTape* tape, uint32_t id)
+// The scope trace crosses the call as one unsigned long. Use the ordinary call styles, forwarding
+// and integer reader, with the predicted trace in place of the usual register pattern.
+static void calls_scope_signature(Calls* c)
 {
-    tape->at = 0u;
-    c->tape = tape;
-    c->config = config;
-    c->id = id;
-    c->overflow = false;
-    c->narrow = false;
-    c->span_count = 0u;
-    c->node_count = 1u;
-    memset(c->nodes, 0, sizeof(c->nodes[0]));
-    c->types.length = 0u;
-    c->caller.length = 0u;
-    c->callee.length = 0u;
-    c->around.length = 0u;
-    c->types.text[0] = '\0';
+    for (uint32_t i = 0; i < GEN_SCOPE_DRAWS; i += 1)
+    {
+        (void)calls_pick(c, gen_scope_limits[i]);
+    }
+    c->overflow = !gen_scope_case(&c->scope, c->tape->draws);
+    c->count = c->scope.slot;
+    c->named = c->count;
+    c->params[0] = (CallsParam){ 0 };
+    c->params[c->scope.slot] = (CallsParam){
+        .node = calls_node(c, (CallsNode){ .kind = CALLS_LEAF, .leaf = gen_abi_types[GEN_ABI_ULONG].leaf }),
+    };
+}
 
-    // The signature. Arguments come in runs of one type, so that registers run out, and some runs are only there for that.
+// Arguments come in runs of one type, so that registers run out, and some runs are only there for that.
+static void calls_signature(Calls* c)
+{
     c->params[0] = (CallsParam){ 0 };
     if (calls_pick(c, 3u) != 0u)
     {
@@ -913,6 +950,33 @@ static bool calls_draw(Calls* c, CallsConfig config, CallsTape* tape, uint32_t i
         }
         c->named = r < (runs > 0u ? runs : 1u) ? c->count : c->named;
         calls_span(c, begin);
+    }
+}
+
+// Draws a case from TAPE and writes its lines. False when a limit was reached. TAPE's count becomes the choices that the case took.
+static bool calls_draw(Calls* c, CallsConfig config, CallsTape* tape, uint32_t id)
+{
+    tape->at = 0u;
+    c->tape = tape;
+    c->config = config;
+    c->id = id;
+    c->overflow = false;
+    c->narrow = false;
+    c->span_count = 0u;
+    c->node_count = 1u;
+    memset(c->nodes, 0, sizeof(c->nodes[0]));
+    c->types.length = 0u;
+    c->caller.length = 0u;
+    c->callee.length = 0u;
+    c->around.length = 0u;
+    c->types.text[0] = '\0';
+    if (tape->scope_v1)
+    {
+        calls_scope_signature(c);
+    }
+    else
+    {
+        calls_signature(c);
     }
     const uint32_t how = calls_pick(c, 4u); // a direct call, one through a pointer, one without a prototype
     const CallsBody body = calls_pick(c, 4u) == 3u && c->count > 0u ? CALLS_FORWARDS : CALLS_READS;
@@ -1008,7 +1072,7 @@ static bool calls_draw(Calls* c, CallsConfig config, CallsTape* tape, uint32_t i
     }
     for (uint32_t k = 1u; k <= c->count; k += 1u)
     {
-        if (calls_has_variable(c, k))
+        if (!tape->scope_v1 && calls_has_variable(c, k))
         {
             calls_put(c, t, "kept(%u, &v%u); ", k, k);
         }
@@ -1078,7 +1142,11 @@ static bool calls_draw(Calls* c, CallsConfig config, CallsTape* tape, uint32_t i
             calls_put(c, t, "static void mark%u_%u(void *pt, void *pb) { %s *t = pt, *b = pb; (void)t; (void)b; ", id, k, type);
             calls_put_object(c, t, calls_is_record(&c->nodes[node]) ? node : 0u, c->nodes[node].leaf, "", NULL, NULL);
             calls_put(c, t, "} ");
-            if (calls_is_int(c, node))
+            if (tape->scope_v1)
+            {
+                calls_put(c, t, "static long long value%u_%u(const void *p) { (void)p; return %u; } ", id, k, c->scope.expected);
+            }
+            else if (calls_is_int(c, node))
             {
                 calls_put(c, t, "static long long value%u_%u(const void *p) { return *(const %s *)p; } ", id, k, type);
             }
@@ -1915,7 +1983,7 @@ static bool calls_emit_case(const CallsCfg* cfg, const CallsTape* tape, const Ca
         }
         if (ok)
         {
-            char token[BUSTER_CALLS_TAPE + 16];
+            char token[BUSTER_CALLS_TOKEN];
             calls_token(cfg->config, tape, token);
             for (uint32_t side = 0; side < BUSTER_CALLS_SIDES; side += 1)
             {
@@ -2142,8 +2210,7 @@ static void calls_try(CallsShrink* s, uint32_t begin, uint32_t end, const uint8_
     const uint32_t stop = end < best->count ? end : best->count;
     if (!s->moved && begin < best->count && begin + count + (best->count - stop) <= BUSTER_CALLS_TAPE)
     {
-        CallsTape t;
-        memset(&t, 0, sizeof(t));
+        CallsTape t = { .scope_v1 = best->scope_v1 };
         memcpy(t.draws, best->draws, begin);
         memcpy(t.draws + begin, with, count);
         memcpy(t.draws + begin + count, best->draws + stop, best->count - stop);
@@ -2431,11 +2498,7 @@ static bool calls_job(const CallsCfg* cfg, uint32_t job, CallsCase* cases, uint3
             for (uint32_t i = 0u; i < count; i += 1u)
             {
                 const uint32_t number = cfg->first + begin + i;
-                calls_seed(&tapes[i], cfg->config, number, cfg->search.seed);
-                if (cfg->abi_v1)
-                {
-                    calls_abi_prefix(&tapes[i], number);
-                }
+                calls_seed_mode(&tapes[i], cfg->config, cfg->mode, number, cfg->search.seed);
             }
             CallsObs* const obs = unit_obs != NULL ? unit_obs : single_obs;
             ok = calls_judge(cfg, cfg->config, dir, BUSTER_CALLS_EVERY, tapes, count, verdicts, obs);
@@ -2524,8 +2587,8 @@ static void calls_print_case(CallsConfig config, const CallsTape* tape)
 // Prints what isn't as listed, one of each shrunk case with the cases that came to it, and the totals. True when nothing is unexpected.
 static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t count, const CallsList* list)
 {
-    // Both modes have a base case 19, for example. Only a token is independent of the mode.
-    const char* const mode = cfg->abi_v1 ? "/abi-v1" : "";
+    // Every mode has a base case 19, for example. A token alone describes the case.
+    const char* const mode = cfg->mode == CALLS_ABI_V1 ? "/abi-v1" : cfg->mode == CALLS_SCOPE_V1 ? "/scope-v1" : "";
     uint32_t right = 0u;
     uint32_t listed = 0u;
     uint32_t splits = 0u;
@@ -2577,7 +2640,7 @@ static bool calls_report(const CallsCfg* cfg, const CallsCase* cases, uint32_t c
             }
             if (!cfg->quiet)
             {
-                char token[BUSTER_CALLS_TAPE + 16u];
+                char token[BUSTER_CALLS_TOKEN];
                 calls_token(cfg->config, &cases[i].tape, token);
                 printf("%s%s\t%u\t%s\t%s\n", calls_config_names[cfg->config], mode, number, result, token);
                 if (first == i)
@@ -2761,20 +2824,24 @@ struct CallsFault
     const char* some;  // a result that at least one case must have
     uint32_t never;    // pairings that must be right in every case
     bool lists;        // also run with lists of known failures
+    uint32_t scope_first; // nonzero for a run of scope-v1 from this case
 };
 
 #define BUSTER_CALLS_WITH_CC (BUSTER_CALLS_PAIR(2u, 0u) | BUSTER_CALLS_PAIR(2u, 1u) | BUSTER_CALLS_PAIR(0u, 2u) | BUSTER_CALLS_PAIR(1u, 2u))
 
 static const CallsFault calls_faults[] = {
-    { "sound", false, NULL, NULL, 100u, 0u, NULL, BUSTER_CALLS_WITH_CC | BUSTER_CALLS_PAIR(2u, 2u), true },
+    { "sound", false, NULL, NULL, 100u, 0u, NULL, BUSTER_CALLS_WITH_CC | BUSTER_CALLS_PAIR(2u, 2u), true, 0 },
     // The mistake that no test of one compiler finds: caller and callee share a convention of their own. It has no variable arguments.
-    { "shared convention", false, " HOW ", " __attribute__((ms_abi)) ", 50u, 12u, "clang>cc,gcc>cc,cc>clang,cc>gcc", BUSTER_CALLS_PAIR(2u, 2u), true },
+    { "shared convention", false, " HOW ", " __attribute__((ms_abi)) ", 50u, 12u, "clang>cc,gcc>cc,cc>clang,cc>gcc", BUSTER_CALLS_PAIR(2u, 2u), true, 0 },
     // clang relies on the caller to extend a narrow argument, and gcc doesn't.
-    { "narrow arguments", true, " signext", "", 200u, 0u, "cc>clang", BUSTER_CALLS_PAIR(2u, 2u) | BUSTER_CALLS_PAIR(2u, 1u), false },
-    { "callee's result", false, "in[0]", "(in[0] + 1)", 50u, 0u, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_PAIR(2u, 0u) | BUSTER_CALLS_PAIR(2u, 1u), false },
-    { "caller's crash", false, "in[1]", "(unsigned char *)8", 50u, 0u, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_PAIR(0u, 2u) | BUSTER_CALLS_PAIR(1u, 2u), false },
-    { "refusal", false, "__int128", NULL, 50u, 0u, "cc>-,->cc", BUSTER_CALLS_WITH_CC | BUSTER_CALLS_PAIR(2u, 2u), true },
-    { "everything", false, "void", NULL, 10u, 0u, "cc>-,->cc", 0u, true }, // the run must fail for want of results, with a list too
+    { "narrow arguments", true, " signext", "", 200u, 0u, "cc>clang", BUSTER_CALLS_PAIR(2u, 2u) | BUSTER_CALLS_PAIR(2u, 1u), false, 0 },
+    { "callee's result", false, "in[0]", "(in[0] + 1)", 50u, 0u, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_PAIR(2u, 0u) | BUSTER_CALLS_PAIR(2u, 1u), false, 0 },
+    { "caller's crash", false, "in[1]", "(unsigned char *)8", 50u, 0u, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_PAIR(0u, 2u) | BUSTER_CALLS_PAIR(1u, 2u), false, 0 },
+    { "refusal", false, "__int128", NULL, 50u, 0u, "cc>-,->cc", BUSTER_CALLS_WITH_CC | BUSTER_CALLS_PAIR(2u, 2u), true, 0 },
+    { "everything", false, "void", NULL, 10u, 0u, "cc>-,->cc", 0u, true, 0 }, // the run must fail for want of results, with a list too
+    { "outer", false, "T x = 3 * step; trace = trace * 10 + x;", "T x = 3 * step; trace = trace * 10 + *outer;",
+      4, 1, "cc>clang,cc>gcc,cc>cc", BUSTER_CALLS_CALLED(2), false, 1 },
+    { "restart", false, "n += 2 * step;", "n = 2 * step;", 4, 5, "clang>cc,gcc>cc,cc>cc", BUSTER_CALLS_CALLS(2), false, 173 },
 };
 
 // Writes TEXT to PATH with FIND replaced.
@@ -2875,12 +2942,13 @@ static bool calls_check_fault(CallsCfg cfg, uint32_t index)
     cfg.cc_arg_count = 3u;
     cfg.opt = NULL;
     cfg.config = CALLS_BASE;
-    cfg.first = 1u;
-    cfg.last = count;
+    cfg.mode = fault->scope_first == 0 ? CALLS_RANDOM : CALLS_SCOPE_V1;
+    cfg.first = fault->scope_first == 0 ? 1 : fault->scope_first;
+    cfg.last = cfg.first + count - 1;
     cfg.known = NULL;
     cfg.quiet = true;
     cfg.shrink = fault->longest > 0u ? 1u : 0u;
-    (void)calls_run(&cfg, cases);
+    const bool passed = calls_run(&cfg, cases);
     uint32_t judged = 0u;
     uint32_t some = 0u;
     uint32_t never = 0u;
@@ -2898,6 +2966,15 @@ static bool calls_check_fault(CallsCfg cfg, uint32_t index)
         shortest = !split && !calls_right(v) && cases[i].tape.count < shortest ? cases[i].tape.count : shortest;
     }
     bool ok = judged == count && (some > 0u) == (fault->some != NULL) && never == 0u && (fault->longest == 0u || shortest <= fault->longest);
+    if (fault->scope_first != 0)
+    {
+        ok = ok && !passed && some == 1;
+        for (uint32_t i = 0; ok && i < count; i += 1)
+        {
+            const CallsCase* const c = &cases[i];
+            ok = c->tape.scope_v1 && (calls_right(&c->verdict) || (c->verdict.wrong != 0 && c->small.wrong == c->verdict.wrong));
+        }
+    }
     printf("  %s: %u of %u cases show it, %u pairings that it can't touch are wrong: %s\n", fault->name, some, count, never, ok ? "PASS" : "FAIL");
 
     // With every failure listed a run passes. With a right case listed, or another result, it doesn't.
@@ -2960,17 +3037,23 @@ static bool calls_check_rows(void)
     return ok;
 }
 
-// The G1 signatures at 886c9a140, including their observers and their positions in units of 50.
+// G1 at 886c9a140 and abi-v1 at 3725e507f, including the observers and positions in units of 50.
 static bool calls_check_frozen(Calls* c)
 {
     static const struct
     {
+        CallsConfig config;
+        CallsMode mode;
         uint32_t count;
         uint64_t digest;
     } frozen[] = {
-        [CALLS_BASE] = { 1500, UINT64_C(0x24a031a26aba01a2) },
-        [CALLS_V3] = { 600, UINT64_C(0xd44a96c74885de01) },
-        [CALLS_V4] = { 600, UINT64_C(0x0765cfd997bdda0f) },
+        { CALLS_BASE, CALLS_RANDOM, 1500, UINT64_C(0x24a031a26aba01a2) },
+        { CALLS_V3, CALLS_RANDOM, 600, UINT64_C(0xd44a96c74885de01) },
+        { CALLS_V4, CALLS_RANDOM, 600, UINT64_C(0x0765cfd997bdda0f) },
+        { CALLS_BASE, CALLS_ABI_V1, 56, UINT64_C(0x10caefc8ae6be183) },
+        { CALLS_V3, CALLS_ABI_V1, 56, UINT64_C(0xc3fd8d19b8885b00) },
+        { CALLS_V4, CALLS_ABI_V1, 56, UINT64_C(0x5c3b6bc1326124fe) },
+        { CALLS_AARCH64, CALLS_ABI_V1, 56, UINT64_C(0x3cc0ed94e7981677) },
     };
     bool ok = true;
     for (uint32_t m = 0; m < BUSTER_CALLS_COUNT(frozen); m += 1)
@@ -2983,10 +3066,10 @@ static bool calls_check_frozen(Calls* c)
                 hash = gen_replay_digest(hash, calls_prelude);
             }
             CallsTape tape;
-            char token[BUSTER_CALLS_TAPE + 16];
-            calls_seed(&tape, (CallsConfig)m, i + 1, 0);
-            const bool fits = calls_draw(c, (CallsConfig)m, &tape, i % BUSTER_CALLS_UNIT);
-            calls_token((CallsConfig)m, &tape, token);
+            char token[BUSTER_CALLS_TOKEN];
+            calls_seed_mode(&tape, frozen[m].config, frozen[m].mode, i + 1, 0);
+            const bool fits = calls_draw(c, frozen[m].config, &tape, i % BUSTER_CALLS_UNIT);
+            calls_token(frozen[m].config, &tape, token);
             hash = gen_replay_digest(hash, token);
             hash = gen_replay_digest(hash, fits ? c->caller.text : "");
             hash = gen_replay_digest(hash, fits ? c->callee.text : "");
@@ -2994,7 +3077,7 @@ static bool calls_check_frozen(Calls* c)
         }
         if (hash != frozen[m].digest)
         {
-            fprintf(stderr, "wf_calls: G1 %s tokens or signatures changed\n", calls_config_names[m]);
+            fprintf(stderr, "wf_calls: frozen %s%s tokens or signatures changed\n", calls_config_names[frozen[m].config], frozen[m].mode == CALLS_ABI_V1 ? "/abi-v1" : "");
             ok = false;
         }
     }
@@ -3013,35 +3096,50 @@ static bool calls_check_abi(const Calls* c, uint32_t number)
 }
 
 // A token must give its tape back, and a tape its case, whatever its choices were.
+static bool calls_check_mode(Calls* a, Calls* b, CallsMode mode, uint32_t count)
+{
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < count; i += 1)
+    {
+        CallsTape tape;
+        CallsTape again;
+        CallsConfig config = CALLS_BASE;
+        char token[BUSTER_CALLS_TOKEN];
+        const CallsConfig want = (CallsConfig)(i % CALLS_CONFIGS);
+        const uint32_t number = mode == CALLS_RANDOM ? i : 1 + i / CALLS_CONFIGS;
+        calls_seed_mode(&tape, want, mode, number, mode == CALLS_RANDOM ? 0 : 5715);
+        const bool fits = calls_draw(a, want, &tape, 0);
+        if (mode == CALLS_SCOPE_V1)
+        {
+            const bool argument = number <= GEN_SCOPE_CASES / 2;
+            ok = fits && tape.scope_v1 && a->count == (argument ? 1 : 0) && strstr(argument ? a->caller.text : a->callee.text, a->scope.text) != NULL;
+        }
+        else if (mode == CALLS_ABI_V1)
+        {
+            ok = fits && calls_check_abi(a, number);
+        }
+        if (ok && fits)
+        {
+            calls_token(want, &tape, token);
+            ok = calls_parse_token(token, &config, &again) && config == want && again.scope_v1 == tape.scope_v1 && calls_draw(b, config, &again, 0) &&
+                 strcmp(a->caller.text, b->caller.text) == 0 && strcmp(a->callee.text, b->callee.text) == 0 &&
+                 strcmp(a->around.text, b->around.text) == 0 && calls_order(&tape, &again) == 0;
+        }
+    }
+    return ok;
+}
+
 static bool calls_check_tokens(void)
 {
     Calls* const a = calls_new();
     Calls* const b = calls_new();
     bool ok = a != NULL && b != NULL && calls_check_frozen(a);
-    for (uint32_t i = 0; ok && i < 4000 + CALLS_CONFIGS * GEN_ABI_CASES; i += 1)
-    {
-        CallsTape tape;
-        CallsTape again;
-        CallsConfig config = CALLS_BASE;
-        char token[BUSTER_CALLS_TAPE + 16u];
-        const CallsConfig want = (CallsConfig)(i % CALLS_CONFIGS);
-        const bool shared = i >= 4000;
-        const uint32_t number = shared ? 1 + (i - 4000) / CALLS_CONFIGS : i;
-        calls_seed(&tape, want, number, shared ? 5715 : 0);
-        if (shared)
-        {
-            calls_abi_prefix(&tape, number);
-        }
-        const bool fits = calls_draw(a, want, &tape, 0);
-        ok = !shared || (fits && calls_check_abi(a, number));
-        if (ok && fits)
-        {
-            calls_token(want, &tape, token);
-            ok = calls_parse_token(token, &config, &again) && config == want && calls_draw(b, config, &again, 0) &&
-                 strcmp(a->caller.text, b->caller.text) == 0 && strcmp(a->callee.text, b->callee.text) == 0 &&
-                 strcmp(a->around.text, b->around.text) == 0 && calls_order(&tape, &again) == 0;
-        }
-    }
+    ok = ok && calls_check_mode(a, b, CALLS_RANDOM, 4000);
+    ok = ok && calls_check_mode(a, b, CALLS_ABI_V1, CALLS_CONFIGS * GEN_ABI_CASES);
+    ok = ok && calls_check_mode(a, b, CALLS_SCOPE_V1, CALLS_CONFIGS * GEN_SCOPE_CASES);
+    CallsConfig config = CALLS_BASE;
+    CallsTape rejected;
+    ok = ok && !calls_parse_token("base:scope-v1:!", &config, &rejected) && !calls_parse_token("base:scope-v1x:0", &config, &rejected);
     printf("  tokens replay their cases: %s\n", ok ? "PASS" : "FAIL");
     calls_delete(a);
     calls_delete(b);
@@ -3103,8 +3201,8 @@ static bool calls_option(CallsCfg* cfg, const char* name, const char* value)
     }
     else if (strcmp(name, "--mode") == 0)
     {
-        ok = !cfg->abi_v1 && strcmp(value, "abi-v1") == 0;
-        cfg->abi_v1 = ok;
+        ok = cfg->mode == CALLS_RANDOM && (strcmp(value, "abi-v1") == 0 || strcmp(value, "scope-v1") == 0);
+        cfg->mode = strcmp(value, "abi-v1") == 0 ? CALLS_ABI_V1 : CALLS_SCOPE_V1;
     }
     else if (strcmp(name, "--cases") == 0)
     {
@@ -3206,7 +3304,7 @@ int main(int argc, char** argv)
         const bool aarch64 = active_config == CALLS_AARCH64;
         const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
         ok = ok && length > 0 && (!run || (cfg.has_config && cfg.has_cases));
-        ok = ok && (!cfg.abi_v1 || (run && cfg.known == NULL));
+        ok = ok && (cfg.mode == CALLS_RANDOM || (run && cfg.known == NULL));
         ok = ok && (!cfg.replay_shrink || replay);
         ok = ok && (!replay || !cfg.has_config || cfg.config == token_config);
         ok = ok && (cfg.search.modes == NULL) == (cfg.search.profile == NULL);
@@ -3227,7 +3325,7 @@ int main(int argc, char** argv)
         }
         if (!ok)
         {
-            fprintf(stderr, "usage: wf_calls run --config base|v3|v4|aarch64 [--mode abi-v1] --cases A..B | replay TOKEN | self-test\n"
+            fprintf(stderr, "usage: wf_calls run --config base|v3|v4|aarch64 [--mode abi-v1|scope-v1] --cases A..B | replay TOKEN | self-test\n"
                             "       [--cc BIN] [--opt BIN] [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n"
                             "       [--modes FILE --profile HOST/TARGET/RELOCATION] [--seed N] [--events FILE]\n");
         }

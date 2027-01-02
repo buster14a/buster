@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2027 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// wf_gen's first shared rows (#5715, G2). A scalar object or a read through a pointer crosses a function
-// boundary. The three tools observe the same choices differently: predicted value, ABI and conversion.
+// The shared rows of wf_gen, wf_calls and wf_sema (#5715, G2). abi-v1 sends a scalar across a
+// function boundary. scope-v1 sends a record of the bindings read inside and after a statement.
 #pragma once
 
+#include <stdio.h>
 #include "../../buster/base.h"
 
 // The order is abi-v1's. The numbers are independent: expr's type and id<N> function, calls' leaf,
@@ -42,10 +43,10 @@ enum GenType
 };
 #undef BUSTER_GEN_TYPE_ID
 
-// gen_make_variable's storage, calls_put_give's choice and the convert and into matrices' operand.
-#define BUSTER_GEN_ABI_FORMS(X)   \
-    X(OBJECT,   1, 0, "g_##s")    \
-    X(INDIRECT, 2, 1, "*p_##s")
+// gen_make_variable's storage, calls_put_give's choice, the conversion operand and the read on block exit.
+#define BUSTER_GEN_ABI_FORMS(X)          \
+    X(OBJECT,   1, 0, "g_##s",  "x")    \
+    X(INDIRECT, 2, 1, "*p_##s", "*outer")
 
 // gen_in_place's context, the parameter slot in a one-value signature (0 is the result) and the convert column.
 #define BUSTER_GEN_ABI_PLACES(X)  \
@@ -67,6 +68,7 @@ struct GenAbiForm
     uint8_t storage;
     uint8_t give;
     const char* operand;
+    const char* after;
 };
 
 typedef struct GenAbiPlace GenAbiPlace;
@@ -78,7 +80,7 @@ struct GenAbiPlace
 };
 
 #define BUSTER_GEN_ABI_TYPE(id, expr, spelling, width, sign, promotion, use, leaf, arith, tag) { GEN_T_##id, leaf, spelling, #tag },
-#define BUSTER_GEN_ABI_FORM(id, storage, give, operand) { storage, give, operand },
+#define BUSTER_GEN_ABI_FORM(id, storage, give, operand, after) { storage, give, operand, after },
 #define BUSTER_GEN_ABI_PLACE(id, context, slot, column) { context, slot, column },
 static const GenAbiType gen_abi_types[] = { BUSTER_GEN_ABI_TYPES(BUSTER_GEN_ABI_TYPE) };
 static const GenAbiForm gen_abi_forms[] = { BUSTER_GEN_ABI_FORMS(BUSTER_GEN_ABI_FORM) };
@@ -114,6 +116,115 @@ static inline GenAbiCase gen_abi_case(uint32_t number)
         .form = index / GEN_ABI_TYPES % GEN_ABI_FORMS,
         .place = index / (GEN_ABI_TYPES * GEN_ABI_FORMS),
     };
+}
+
+// scope-v1. The statement executes the same declarations once or twice. In the for statement
+// the loop counter itself hides x until the loop ends (C17 6.8.5p5).
+typedef struct GenStatement GenStatement;
+struct GenStatement
+{
+    const char* enter;
+    const char* leave;
+    bool twice;
+};
+
+static const GenStatement gen_statements[] = {
+    { "{ ", "} ", false },
+    { "if (x == step) { ", "} else { trace = 99; } ", false },
+    { "switch (x) { case step: { ", "} break; default: trace = 99; } ", false },
+    { "for (int x = 0; x < 2; ++x) { ", "} ", true },
+    { "int i = 0; do { ", "} while (++i < 2); ", true },
+};
+
+// Each read appends a digit at step 1. The last read is the outer object, directly or through
+// the pointer saved before the statement. The two answers include that read. Scaling all values
+// scales the whole trace, and even 9 * 13 fits in signed char.
+typedef struct GenScope GenScope;
+struct GenScope
+{
+    const char* body;
+    uint32_t once;
+    uint32_t twice;
+};
+
+static const GenScope gen_scopes[] = {
+    // Both exits restore a different binding of x.
+    { "T x = 2 * step; { T x = 3 * step; trace = trace * 10 + x; } trace = trace * 10 + x; ", 321, 32321 },
+    // A write to the hidden object must leave the visible one alone.
+    { "T x = 4 * step; *outer = 5 * step; trace = trace * 10 + x; trace = trace * 10 + *outer; ", 455, 45455 },
+    // Re-entry initializes x anew. n survives both the block and the loop (C17 6.2.4).
+    { "static T n; T x = 2 * step; n += 2 * step; x += 5 * step; trace = trace * 10 + x; trace = trace * 10 + n; reset = &n; ", 721, 72741 },
+    // Two disjoint lifetimes with the same spelling.
+    { "{ T x = 8 * step; trace = trace * 10 + x; } { T x = 9 * step; trace = trace * 10 + x; } ", 891, 89891 },
+};
+
+// Use the ABI table's positions, not expr's type numbers.
+#define BUSTER_GEN_ABI_INDEX(id, ...) GEN_ABI_##id,
+enum
+{
+    BUSTER_GEN_ABI_TYPES(BUSTER_GEN_ABI_INDEX)
+};
+#undef BUSTER_GEN_ABI_INDEX
+
+static const uint8_t gen_scope_types[] = { GEN_ABI_INT, GEN_ABI_CHAR, GEN_ABI_USHORT, GEN_ABI_LONG };
+
+// Both tapes take these choices in order, even during shrinking. Only the last one is random.
+enum
+{
+    GEN_SCOPE_BODY,
+    GEN_SCOPE_STATEMENT,
+    GEN_SCOPE_TYPE,
+    GEN_SCOPE_FORM,
+    GEN_SCOPE_PLACE,
+    GEN_SCOPE_SCALE,
+    GEN_SCOPE_DRAWS,
+    GEN_SCOPE_CASES = BUSTER_ARRAY_LENGTH(gen_scopes) * BUSTER_ARRAY_LENGTH(gen_statements) * BUSTER_ARRAY_LENGTH(gen_scope_types) * GEN_ABI_FORMS * GEN_ABI_PLACES,
+};
+static const uint8_t gen_scope_limits[GEN_SCOPE_DRAWS] = {
+    [GEN_SCOPE_BODY] = BUSTER_ARRAY_LENGTH(gen_scopes),
+    [GEN_SCOPE_STATEMENT] = BUSTER_ARRAY_LENGTH(gen_statements),
+    [GEN_SCOPE_TYPE] = BUSTER_ARRAY_LENGTH(gen_scope_types),
+    [GEN_SCOPE_FORM] = GEN_ABI_FORMS,
+    [GEN_SCOPE_PLACE] = GEN_ABI_PLACES,
+    [GEN_SCOPE_SCALE] = 13,
+};
+_Static_assert(GEN_SCOPE_CASES == 320, "Changing the case numbering needs a new mode");
+
+static inline uint32_t gen_scope_prefix(uint8_t* draws, uint32_t number)
+{
+    uint32_t index = number == 0 ? GEN_SCOPE_CASES - 1 : (number - 1) % GEN_SCOPE_CASES;
+    for (uint32_t i = 0; i < GEN_SCOPE_SCALE; i += 1)
+    {
+        draws[i] = index % gen_scope_limits[i];
+        index /= gen_scope_limits[i];
+    }
+    return GEN_SCOPE_SCALE;
+}
+
+typedef struct GenScopeCase GenScopeCase;
+struct GenScopeCase
+{
+    char text[768];
+    uint32_t expected;
+    uint8_t slot;
+};
+
+// One line per case for the two batched tools. wf_calls invokes each side four times. Only a
+// static object's address escapes its block, to restore its initial value between invocations.
+static inline bool gen_scope_case(GenScopeCase* out, const uint8_t* draws)
+{
+    const GenStatement* const statement = &gen_statements[draws[GEN_SCOPE_STATEMENT]];
+    const GenScope* const scope = &gen_scopes[draws[GEN_SCOPE_BODY]];
+    const char* const type = gen_abi_types[gen_scope_types[draws[GEN_SCOPE_TYPE]]].spelling;
+    const char* const read = gen_abi_forms[draws[GEN_SCOPE_FORM]].after;
+    const uint32_t step = 1 + draws[GEN_SCOPE_SCALE];
+    out->slot = gen_abi_places[draws[GEN_SCOPE_PLACE]].slot;
+    out->expected = step * (statement->twice ? scope->twice : scope->once);
+    const int n = snprintf(out->text, sizeof(out->text),
+                           "typedef %s T; enum { step = %u }; T x = step; T *outer = &x; T *reset = 0; unsigned long trace = 0; "
+                           "%s%s%strace = trace * 10 + %s; if (reset) *reset = 0; ",
+                           type, step, statement->enter, scope->body, statement->leave, read);
+    return n > 0 && (size_t)n < sizeof(out->text);
 }
 
 // FNV-1a, including the terminating zero. The token and the text together pin both directions:

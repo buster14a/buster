@@ -128,6 +128,70 @@ participates in `version_hash`. The hourly search and queue still select the ori
 slice checks which programs are drawn and the values they produce. A comparison of defect detection needs a later
 [cohort](../coverage-model.md#comparing-two-versions).
 
+## Statements and scopes (#5715, G2)
+
+In `scope-v1` the value crossing the call records which object each read of `x` found. For example,
+case 15 visits a block twice in a `for` loop. At scale 1, the automatic `x` starts at 2 each time
+and becomes 7. The static local `n` starts at zero once and takes the values 2 and 4. After the loop,
+`x` again names the outer 1. Appending each read in order gives **72741**. Restarting `n` on each visit
+would give **72721**.
+
+The [shared tables](../../src/tests/compiler/gen_model.h) draw 320 cases per cycle. The first
+four cases use a plain block. The same four bodies follow in an `if`, a `switch`, a `for` with
+its own `x`, then a `do` loop. Both loops enter the body twice.
+
+| First case | What the body tests | One entry | Two entries |
+| --- | --- | ---: | ---: |
+| 1 | Two nested declarations of `x` and the binding restored at each exit | 321 | 32321 |
+| 2 | Writing through a saved pointer while a different `x` is visible | 455 | 45455 |
+| 3 | Automatic initialization and static storage duration | 721 | 72741 |
+| 4 | Reusing a local name in sibling blocks | 891 | 89891 |
+
+Each group of 20 changes the object type, in order `int`, `signed char`, `unsigned short`, `long`.
+Cases 81–160 repeat the first 80 with the final read through the saved pointer. The first 160
+pass the trace as an argument. Cases 161–320 return it from the callee. Case 321 starts over
+and case 0 selects the last row of the previous cycle.
+
+The first five tape choices select body, statement, type, final read and call position. The next
+choice scales the values by 1 through 13, independently in the two tape generators. Even the
+largest value of `x`, 117, fits in `signed char`. The table predicts the trace multiplied by the same
+factor. Only the static counter's address outlives its declaring block. The program uses it to
+reset the counter after recording the trace, so `wf_calls` can repeat the call four times.
+
+Use the [build instructions above](#shared-scalar-arguments-and-results-5715-first-part-of-g2).
+The following commands run a cycle and replay case 15 at seed 5715. Both tokens happen to
+select a factor of 12. The isolated `wf_sema` program uses a factor of 1 and checks the restored
+type with `_Generic`.
+
+```sh
+modes=src/samples/compiler/search/modes.tsv
+build/wf_gen run --mode scope-v1 --cases 1..320 --seed 5715 --modes "$modes" --profile vector/base/plain --level O2
+build/wf_calls run --config base --mode scope-v1 --cases 1..320 --seed 5715 --modes "$modes" --profile vector/base/plain
+build/wf_gen replay scope-v1:23000b --modes "$modes" --profile vector/base/plain --level O2
+build/wf_calls replay base:scope-v1:23000b22 --modes "$modes" --profile vector/base/plain
+build/wf_sema --unit scope-v1 15 > build/scope.c
+clang -std=c17 build/scope.c -o build/scope && build/scope
+```
+
+`wf_gen` requires both references to agree with the prediction. For each caller–callee pairing,
+`wf_calls` checks the received `unsigned long` against the prediction in a separate translation
+unit. Its tokens carry `scope-v1:` after the configuration, including
+when shrinking removes all the choices. Earlier tokens keep their grammar. The three self-tests
+also fingerprint the `abi-v1` programs from `3725e507f`. The new units stay outside the frozen
+semantic matrices, numbered known lists and scheduled modes.
+
+To see a planted error, run either command below. Each must exit 1 with `wrong`. Only the
+stand-in compiler changes a read or update. The references run the original program.
+
+```sh
+build/wf_gen replay scope-v1:000009 --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg outer --wf-arg clang
+build/wf_gen replay scope-v1:23000b --shrink --wf-cc build/wf_gen --wf-arg fault --wf-arg restart --wf-arg clang
+```
+
+The first shrinks to `scope-v1:` and reads the outer 1 in place of the inner 3, giving 121
+instead of 321. The second shrinks to `scope-v1:23` and produces 72721. `wf_calls self-test`
+plants these mistakes on the argument and result sides separately and checks which pairings fail.
+
 ## Fixtures and planted-fault proof
 
 ```sh

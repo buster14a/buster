@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Generated C expressions and initializers, from a compiler under test against clang and gcc (#5638).
 //
-//   wf_gen run --mode init|expr|wide|abi-v1 --cases A..B [options]    the cases A to B; what fails is shrunk and printed with its token
+//   wf_gen run --mode init|expr|wide|abi-v1|scope-v1 --cases A..B [options]    cases A to B, shrinking each failure
 //   wf_gen replay TOKEN [options]                         one program, and what each compiler makes of it
 //   wf_gen self-test [options]                            a sound compiler passes, and planted faults are found and shrunk
 //
@@ -23,6 +23,7 @@
 //          compound literals, members that aren't aligned), more forms (gen_expr_wide) and constant expressions, which the compiler
 //          must evaluate itself. A mode of its own, so that the numbers of the `expr` cases keep their programs.
 //   abi-v1 the shared scalar types, forms and places of gen_model.h, with a value from the wide mode's tape.
+//   scope-v1 the sequence of values read across block entries and exits, as an argument or result.
 //
 // The judge (gen_judge) puts many cases in a unit. clang and gcc drop the lines that they refuse. The compiler under test must
 // accept the rest: a unit that it refuses is halved until the cases at fault are alone. One program prints every case's bytes,
@@ -63,7 +64,7 @@
 #define BUSTER_GEN_TAPE 1024u
 #define BUSTER_GEN_DIGITS 62 // smaller choices are one letter or digit of a token
 #define BUSTER_GEN_ESCAPE '~' // larger choices are this and two digits
-#define BUSTER_GEN_TOKEN (3 * BUSTER_GEN_TAPE + 8)
+#define BUSTER_GEN_TOKEN (3 * BUSTER_GEN_TAPE + sizeof("scope-v1:"))
 #define BUSTER_GEN_TEXT (96u * 1024u)
 #define BUSTER_GEN_UNIT 200u // cases in a unit
 #define BUSTER_GEN_SPANS 512u
@@ -88,9 +89,15 @@ enum GenMode
     GEN_EXPR,
     GEN_WIDE,
     GEN_ABI_V1,
+    GEN_SCOPE_V1,
 };
 
-static const char* const gen_mode_names[] = { "init", "expr", "wide", "abi-v1" };
+static const char* const gen_mode_names[] = { "init", "expr", "wide", "abi-v1", "scope-v1" };
+
+static bool gen_shared_mode(GenMode mode)
+{
+    return mode == GEN_ABI_V1 || mode == GEN_SCOPE_V1;
+}
 
 typedef struct GenCfg GenCfg;
 struct GenCfg
@@ -304,6 +311,10 @@ static void gen_seed(GenTape* tape, GenMode mode, uint32_t number)
         tape->draws[1] = row.form;
         tape->draws[2] = row.place;
         tape->count = 3;
+    }
+    else if (mode == GEN_SCOPE_V1)
+    {
+        tape->count = gen_scope_prefix(tape->draws, number);
     }
 }
 
@@ -2010,6 +2021,29 @@ static void gen_abi_expression(Gen* g)
     gen_in_place(g, context, type, e);
 }
 
+static void gen_scope_expression(Gen* g)
+{
+    for (uint32_t i = 0; i < GEN_SCOPE_DRAWS; i += 1)
+    {
+        (void)gen_pick(g, gen_scope_limits[i]);
+    }
+    GenScopeCase row;
+    if (gen_scope_case(&row, g->tape->draws))
+    {
+        gen_put(g, g->locals, &g->locals_length, "%s", row.text);
+        const GenValue e = {
+            .text = "trace",
+            .type = GEN_T_ULONG,
+            .i = row.expected,
+        };
+        gen_in_place(g, gen_abi_places[g->tape->draws[GEN_SCOPE_PLACE]].context, e.type, e);
+    }
+    else
+    {
+        g->overflow = true;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 5. Programs
 // ---------------------------------------------------------------------------
@@ -2077,6 +2111,10 @@ static bool gen_program(Gen* g, GenMode mode, GenTape* tape, uint32_t id)
     {
         gen_abi_expression(g);
     }
+    else if (mode == GEN_SCOPE_V1)
+    {
+        gen_scope_expression(g);
+    }
     else if (mode == GEN_WIDE && gen_pick(g, 5u) == 4u)
     {
         gen_constant_expression(g);
@@ -2128,10 +2166,10 @@ static bool gen_failed(GenResult result)
     return result == GEN_WRONG || result == GEN_CRASH || result == GEN_REFUSED;
 }
 
-// Every abi-v1 case is a defined scalar conversion. An oracle split or a refused input leaves a hole.
+// Every shared case is defined. An oracle split or a refused input leaves a hole.
 static bool gen_needs_answer(GenMode mode, GenResult result)
 {
-    return mode == GEN_ABI_V1 && (result == GEN_INVALID || result == GEN_DISAGREE);
+    return gen_shared_mode(mode) && (result == GEN_INVALID || result == GEN_DISAGREE);
 }
 
 // What one executable printed: for each case the offset of its bytes, and their count, or -1 for a crash, -2 for no answer.
@@ -3287,6 +3325,9 @@ static const GenFault gen_faults[] = {
     { "string", GEN_INIT, "\"x\" \"yz\"", NULL, GEN_REFUSED, 20u, 40u, false, false, false },
     { "or", GEN_EXPR, " | ", " & ", GEN_WRONG, 20u, 100u, false, false, false },
     { "sound", GEN_WIDE, NULL, NULL, GEN_RIGHT, 0u, 400u, false, false, false },
+    { "sound", GEN_SCOPE_V1, NULL, NULL, GEN_RIGHT, 0, GEN_SCOPE_CASES, false, false, false },
+    { "outer", GEN_SCOPE_V1, "T x = 3 * step; trace = trace * 10 + x;", "T x = 3 * step; trace = trace * 10 + *outer;", GEN_WRONG, 1, 4, false, false, false },
+    { "restart", GEN_SCOPE_V1, "n += 2 * step;", "n = 2 * step;", GEN_WRONG, 2, 16, false, false, false },
     { "wide and", GEN_WIDE, " & ", " | ", GEN_WRONG, 24u, 200u, false, false, false },
     { "trap", GEN_EXPR, " ^ ", " ^ *(volatile int *)0 ^ ", GEN_CRASH, 20u, 40u, false, false, false },
     { "batch", GEN_INIT, "'a'", "'b'", GEN_BESIDE, 0u, 30u, true, true, false },
@@ -3387,6 +3428,15 @@ static bool gen_check_fault(GenCfg cfg, uint32_t index)
     }
     bool ok = passed == (fault->result == GEN_RIGHT) && model == 0u && (found > 0u) == (fault->result != GEN_RIGHT);
     ok = ok && (fault->longest == 0u || longest <= fault->longest);
+    if (fault->mode == GEN_SCOPE_V1 && fault->result == GEN_WRONG)
+    {
+        ok = ok && found == 1;
+        for (uint32_t i = 0; ok && i < count; i += 1)
+        {
+            const GenResult result = cases[i].verdict.result;
+            ok = result == GEN_RIGHT || result == GEN_WRONG;
+        }
+    }
     printf("  %s %s: %u found, the longest of %u choices: %s\n", gen_mode_names[fault->mode], fault->name, found, longest, ok ? "PASS" : "FAIL");
 
     // The list of known failures: a run with each failure listed passes, and with a right case listed it doesn't.
@@ -3459,7 +3509,7 @@ static bool gen_check_dropped(GenCfg cfg)
     return ok;
 }
 
-// The G1 programs at 886c9a140, including their positions in units of 200. No compiler or known verdict
+// G1 at 886c9a140 and abi-v1 at 3725e507f, including positions in units of 200. No compiler or known verdict
 // participates in these digests: a compiler fix may change the verdict while the input stays frozen.
 static bool gen_check_frozen(Gen* g)
 {
@@ -3471,6 +3521,7 @@ static bool gen_check_frozen(Gen* g)
         [GEN_INIT] = { 2000, UINT64_C(0xc1b8d9be638eef55) },
         [GEN_EXPR] = { 6000, UINT64_C(0x3c19ebc8575eba9c) },
         [GEN_WIDE] = { 4000, UINT64_C(0x1dfd6a5a961f170c) },
+        [GEN_ABI_V1] = { 56, UINT64_C(0xe0d3d29461f4bee6) },
     };
     bool ok = true;
     for (uint32_t m = 0; m < BUSTER_GEN_COUNT(frozen); m += 1)
@@ -3491,7 +3542,7 @@ static bool gen_check_frozen(Gen* g)
         }
         if (hash != frozen[m].digest)
         {
-            fprintf(stderr, "wf_gen: G1 %s tokens or programs changed\n", gen_mode_names[m]);
+            fprintf(stderr, "wf_gen: frozen %s tokens or programs changed\n", gen_mode_names[m]);
             ok = false;
         }
     }
@@ -3517,6 +3568,20 @@ static bool gen_check_abi(const Gen* g, uint32_t number)
     return g->var_count == 1 && g->vars[0].type == type->type && strstr(g->text, use) != NULL;
 }
 
+// A plain block, if and switch can all give the same answer. Check which statements and
+// bindings were drawn, independently of both the predictor and the tape's round trip.
+static bool gen_check_scope(const Gen* g, uint32_t number)
+{
+    static const char* const bodies[] = { "T x = 3 * step;", "*outer = 5 * step;", "static T n;", "T x = 9 * step;" };
+    static const char* const statements[] = { "trace = 0; { ", "if (x == step)", "switch (x)", "for (int x =", "do { " };
+    static const char* const types[] = { "typedef int T;", "typedef signed char T;", "typedef unsigned short T;", "typedef long T;" };
+    const uint32_t i = number == 0 ? 319 : (number - 1) % 320;
+    const char* const read = i / 80 % 2 == 0 ? "trace = trace * 10 + x; if (reset)" : "trace = trace * 10 + *outer; if (reset)";
+    const char* const use = i < 160 ? "id3(trace)" : "return trace;";
+    return g->expect_count == 1 && strstr(g->text, bodies[i % 4]) != NULL && strstr(g->text, statements[i / 4 % 5]) != NULL &&
+           strstr(g->text, types[i / 20 % 4]) != NULL && strstr(g->text, read) != NULL && strstr(g->text, use) != NULL;
+}
+
 // A token must give its tape back, and a tape its program, whatever its choices were.
 static bool gen_check_tokens(void)
 {
@@ -3535,6 +3600,7 @@ static bool gen_check_tokens(void)
             gen_seed(&tape, want, i);
             const bool fits = gen_program(a, want, &tape, 0);
             ok = want != GEN_ABI_V1 || (fits && gen_check_abi(a, i));
+            ok = ok && (want != GEN_SCOPE_V1 || (fits && gen_check_scope(a, i)));
             if (ok && fits)
             {
                 gen_token(want, &tape, token);
@@ -3553,7 +3619,8 @@ static bool gen_check_tokens(void)
         overlong[5 + BUSTER_GEN_TAPE + 1] = '\0';
         ok = !gen_parse_token("bogus:0", &mode, &rejected) && !gen_parse_token("widex:0", &mode, &rejected) && !gen_parse_token("init:!", &mode, &rejected) &&
              !gen_parse_token("wide:!", &mode, &rejected) && !gen_parse_token(overlong, &mode, &rejected) && !gen_parse_token("wide:~", &mode, &rejected) &&
-             !gen_parse_token("wide:~1", &mode, &rejected) && !gen_parse_token("wide:~00", &mode, &rejected) && !gen_parse_token("wide:~48", &mode, &rejected);
+             !gen_parse_token("wide:~1", &mode, &rejected) && !gen_parse_token("wide:~00", &mode, &rejected) && !gen_parse_token("wide:~48", &mode, &rejected) &&
+             !gen_parse_token("scope-v1:!", &mode, &rejected) && !gen_parse_token("scope-v1x:0", &mode, &rejected);
     }
     printf("  tokens replay their programs: %s\n", ok ? "PASS" : "FAIL");
     gen_delete(a);
@@ -3792,12 +3859,12 @@ int main(int argc, char** argv)
         const bool seed_ok = cfg.search.seed == 0 || (run && cfg.known == NULL);
         const bool events_ok = cfg.search.events == NULL || (!self_test && cfg.known == NULL);
         const bool shrink_ok = !cfg.replay_shrink || replay;
-        ok = ok && (cfg.mode != GEN_ABI_V1 || (run && cfg.known == NULL));
+        ok = ok && (!gen_shared_mode(cfg.mode) || (run && cfg.known == NULL));
         const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
         ok = ok && length > 0 && modes_ok && level_ok && seed_ok && events_ok && shrink_ok && (!run || (cfg.has_mode && cfg.has_cases));
         if (!ok)
         {
-            fprintf(stderr, "usage: wf_gen run --mode init|expr|wide|abi-v1 --cases A..B | replay TOKEN | self-test\n"
+            fprintf(stderr, "usage: wf_gen run --mode init|expr|wide|abi-v1|scope-v1 --cases A..B | replay TOKEN | self-test\n"
                             "       [--wf-cc BIN] [--wf-arg ARG]... [--modes FILE --profile NAME --level O0..O3]\n"
                             "       [--seed N] [--events FILE] [--clang BIN] [--gcc BIN] [--known FILE] [--no-shrink] [--jobs N] [--dir DIR]\n");
         }
