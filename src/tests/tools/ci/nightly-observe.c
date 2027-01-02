@@ -627,6 +627,10 @@ static const char fake_gh[] =
     "                campaign-missing-finish) jq '(.jobs[] | select(.name == \"Native measurement block (machine)\")) |= del(.completed_at)' \"$FIXTURES/campaign-jobs.json\" ;;\n"
     "                campaign-reversed-times) jq '(.jobs[] | select(.name == \"Native measurement block (machine)\").completed_at)=\"2026-11-26T01:59:59Z\"' \"$FIXTURES/campaign-jobs.json\" ;;\n"
     "                campaign-summary-only) cat \"$FIXTURES/jobs-1.json\" ;;\n"
+    "                campaign-dup-prepare) jq '.jobs += [{\"id\":9101,\"run_id\":700,\"run_attempt\":1,\"name\":\"prepare-hosted-tools\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"started_at\":\"2026-11-26T01:01:48Z\",\"completed_at\":\"2026-11-26T01:01:47Z\"},{\"id\":9102,\"run_id\":700,\"run_attempt\":1,\"name\":\"prepare-hosted-tools\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"started_at\":\"2026-11-26T01:02:11Z\",\"completed_at\":\"2026-11-26T01:02:11Z\"}] | .total_count=(.jobs|length)' \"$FIXTURES/campaign-jobs.json\" ;;\n"
+    "                campaign-dup-prepare-three) jq '.jobs += [{\"id\":9101,\"run_id\":700,\"run_attempt\":1,\"name\":\"prepare-hosted-tools\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"started_at\":\"2026-11-26T01:01:48Z\",\"completed_at\":\"2026-11-26T01:01:47Z\"},{\"id\":9102,\"run_id\":700,\"run_attempt\":1,\"name\":\"prepare-hosted-tools\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"started_at\":\"2026-11-26T01:02:11Z\",\"completed_at\":\"2026-11-26T01:02:11Z\"},{\"id\":9103,\"run_id\":700,\"run_attempt\":1,\"name\":\"prepare-hosted-tools\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"started_at\":\"2026-11-26T01:02:20Z\",\"completed_at\":\"2026-11-26T01:02:20Z\"}] | .total_count=(.jobs|length)' \"$FIXTURES/campaign-jobs.json\" ;;\n"
+    "                campaign-dup-prepare-mixed) jq '.jobs += [{\"id\":9101,\"run_id\":700,\"run_attempt\":1,\"name\":\"prepare-hosted-tools\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"started_at\":\"2026-11-26T01:01:48Z\",\"completed_at\":\"2026-11-26T01:01:47Z\"},{\"id\":9102,\"run_id\":700,\"run_attempt\":1,\"name\":\"prepare-hosted-tools\",\"status\":\"completed\",\"conclusion\":\"failure\",\"started_at\":\"2026-11-26T01:02:11Z\",\"completed_at\":\"2026-11-26T01:02:11Z\"}] | .total_count=(.jobs|length)' \"$FIXTURES/campaign-jobs.json\" ;;\n"
+    "                campaign-dup-block) jq '.jobs += [{\"id\":9101,\"run_id\":700,\"run_attempt\":1,\"name\":\"Native measurement block (wavefront)\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"started_at\":\"2026-11-26T01:02:11Z\",\"completed_at\":\"2026-11-26T01:02:11Z\"},{\"id\":9102,\"run_id\":700,\"run_attempt\":1,\"name\":\"Native measurement block (wavefront)\",\"status\":\"completed\",\"conclusion\":\"skipped\",\"started_at\":\"2026-11-26T01:02:12Z\",\"completed_at\":\"2026-11-26T01:02:12Z\"}] | .total_count=(.jobs|length)' \"$FIXTURES/campaign-jobs.json\" ;;\n"
     "                *) cat \"$FIXTURES/campaign-jobs.json\" ;;\n"
     "            esac\n"
     "        elif [[ \"$CASE\" == wrong-attempt ]]; then jq '.jobs[0].run_attempt=2' \"$FIXTURES/jobs-1.json\"; else cat \"$FIXTURES/jobs-1.json\"; fi ;;\n"
@@ -1635,6 +1639,12 @@ int main(int argc, char** argv)
     run_case("campaign-missing", 2);
     run_case("campaign-skipped", 2);
     run_case("campaign-summary-only", 2);
+    run_case("campaign-dup-prepare", 0);
+    snprintf(expected_path, sizeof(expected_path), "%s/campaign-dup-prepare/report.md", work);
+    expect_file(expected_path, "complete-at-pin", "two distinct skipped prepare-hosted-tools jobs do not withhold a complete campaign");
+    run_case("campaign-dup-prepare-three", 2);
+    run_case("campaign-dup-prepare-mixed", 2);
+    run_case("campaign-dup-block", 2);
     // The measured commit's own block set decides (#5838): a commit from before `wavefront` completes with its three,
     // and neither set passes for the other.
     run_case("campaign-historical", 0);

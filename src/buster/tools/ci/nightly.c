@@ -89,6 +89,8 @@
 #define BUSTER_NIGHTLY_WORKFLOW ".github/workflows/9700x.yml"
 #define BUSTER_NIGHTLY_HARDWARE_JOB "Native tests and benchmarks on Benchpress (Ryzen 7 9700X)"
 #define BUSTER_NIGHTLY_PREPARE_JOB "Prepare native campaign on Benchpress (Ryzen 7 9700X)"
+// Shared by `prepare-early` and `prepare-hosted-tools` in 9700x.yml since #6904; both are skipped on runs that reuse hosted rows.
+#define BUSTER_NIGHTLY_HOSTED_PREPARE_JOB "prepare-hosted-tools"
 #define BUSTER_NIGHTLY_BLOCK_PREFIX "Native measurement block ("
 // The required aggregate (9700x.yml's `qualification`), which passes a merge-queue candidate after its coverage check.
 #define BUSTER_NIGHTLY_AGGREGATE_JOB "Integration qualification"
@@ -871,7 +873,8 @@ static NightlyRun* nightly_find_run(const NightlyFacts* facts, uint64_t id)
 }
 
 // Reads `run`, `job` and `pr` lines. False on the first invalid line (reported to stderr), or a repeated run, job or
-// pull request: a fact counted twice could make a cancelled shard look like a second, successful one.
+// pull request: a fact counted twice could make a cancelled shard look like a second, successful one. The sole
+// exception is `prepare-hosted-tools` when both occurrences completed as skipped (two jobs share that name since #6904).
 static bool nightly_facts_parse(NightlyFacts* facts, NightlyText text)
 {
     size_t offset = 0;
@@ -914,9 +917,16 @@ static bool nightly_facts_parse(NightlyFacts* facts, NightlyText text)
             NightlyJob job = { 0 };
             valid = count == 5 && facts->job_count < BUSTER_NIGHTLY_JOBS && nightly_id(fields[1], &job.run) && strlen(fields[4]) < sizeof(job.name) && fields[4][0] != 0;
             valid = valid && (strcmp(fields[2], "completed") == 0 || strcmp(fields[2], "queued") == 0 || strcmp(fields[2], "in_progress") == 0 || strcmp(fields[2], "waiting") == 0 || strcmp(fields[2], "pending") == 0);
+            const bool skipped_prepare = valid && strcmp(fields[2], "completed") == 0 && strcmp(fields[3], "skipped") == 0 && strcmp(fields[4], BUSTER_NIGHTLY_HOSTED_PREPARE_JOB) == 0;
+            uint32_t seen = 0;
             for (uint32_t i = 0; valid && i < facts->job_count; i += 1)
             {
-                valid = facts->jobs[i].run != job.run || strcmp(facts->jobs[i].name, fields[4]) != 0;
+                if (facts->jobs[i].run == job.run && strcmp(facts->jobs[i].name, fields[4]) == 0)
+                {
+                    seen += 1;
+                    // Reject a third copy or any non-skipped occurrence so duplicate real work is never masked.
+                    valid = skipped_prepare && seen == 1 && facts->jobs[i].completed && facts->jobs[i].conclusion == NIGHTLY_CONCLUSION_SKIPPED;
+                }
             }
             if (valid)
             {
@@ -4657,6 +4667,19 @@ static void nightly_test_facts(NightlyTest* test)
         nightly_facts_free(&facts);
     }
 
+    // Two distinct skipped `prepare-hosted-tools` jobs share a name since #6904; other duplicates remain refused.
+    static const char* const dual_prepare[] = {
+        "job\t1\tcompleted\tskipped\tprepare-hosted-tools\njob\t1\tcompleted\tsuccess\tprepare-zen5 / prepare\njob\t1\tcompleted\tskipped\tprepare-hosted-tools\n",
+        "job\t1\tcompleted\tskipped\tprepare-hosted-tools\njob\t1\tcompleted\tskipped\tprepare-hosted-tools\njob\t2\tcompleted\tskipped\tprepare-hosted-tools\njob\t2\tcompleted\tskipped\tprepare-hosted-tools\n",
+    };
+    for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(dual_prepare); i += 1)
+    {
+        NightlyFacts accepted = nightly_facts_new();
+        nightly_expect(test, nightly_facts_parse(&accepted, nightly_test_text(dual_prepare[i])), "two completed skipped prepare-hosted-tools jobs per run parse");
+        nightly_expect(test, accepted.job_count == (i == 0 ? 3 : 4), "both skipped prepare-hosted-tools jobs are retained");
+        nightly_facts_free(&accepted);
+    }
+
     // Invalid facts are refused whole.
     static const char* const invalid[] = {
         "run\t1\t1\tpush\tcompleted\tsuccess\tnot-a-sha\t.github/workflows/9700x.yml\tmain\t1\t2\t1421805693\tx\n",
@@ -4665,6 +4688,22 @@ static void nightly_test_facts(NightlyTest* test)
         "run\t0\t1\tpush\tcompleted\tsuccess\t0000000000000000000000000000000000000000\t.github/workflows/9700x.yml\tmain\t1\t2\t1421805693\tx\n",
         "run\t1\t1\tpush\tcompleted\tsuccess\t0000000000000000000000000000000000000000\t.github/workflows/9700x.yml\tmain\t1\t2\t1421805693\tx\nrun\t1\t1\tpush\tcompleted\tsuccess\t0000000000000000000000000000000000000000\t.github/workflows/9700x.yml\tmain\t1\t2\t1421805693\tx\n",
         "job\t1\tcompleted\tsuccess\tA\njob\t1\tcompleted\tfailure\tA\n",
+        "job\t1\tcompleted\tskipped\tA\njob\t1\tcompleted\tskipped\tA\n",
+        "job\t1\tcompleted\tskipped\tprepare-hosted-tools\njob\t1\tcompleted\tskipped\tprepare-hosted-tools\njob\t1\tcompleted\tskipped\tprepare-hosted-tools\n",
+        "job\t1\tcompleted\tskipped\tprepare-hosted-tools\njob\t1\tcompleted\tsuccess\tprepare-hosted-tools\n",
+        "job\t1\tcompleted\tsuccess\tprepare-hosted-tools\njob\t1\tcompleted\tskipped\tprepare-hosted-tools\n",
+        "job\t1\tcompleted\tskipped\tprepare-hosted-tools\njob\t1\tcompleted\tfailure\tprepare-hosted-tools\n",
+        "job\t1\tcompleted\tfailure\tprepare-hosted-tools\njob\t1\tcompleted\tskipped\tprepare-hosted-tools\n",
+        "job\t1\tcompleted\tsuccess\tprepare-hosted-tools\njob\t1\tcompleted\tsuccess\tprepare-hosted-tools\n",
+        "job\t1\tin_progress\tskipped\tprepare-hosted-tools\njob\t1\tcompleted\tskipped\tprepare-hosted-tools\n",
+        "job\t1\tcompleted\tskipped\tprepare-hosted-tools\njob\t1\tin_progress\tskipped\tprepare-hosted-tools\n",
+        "job\t1\tcompleted\tskipped\tprepare-hosted-tools / prepare\njob\t1\tcompleted\tskipped\tprepare-hosted-tools / prepare\n",
+        "job\t1\tcompleted\tskipped\tprepare-hosted-tools \njob\t1\tcompleted\tskipped\tprepare-hosted-tools \n",
+        "job\t1\tcompleted\tskipped\tNative measurement block (wavefront)\njob\t1\tcompleted\tskipped\tNative measurement block (wavefront)\n",
+        "job\t1\tcompleted\tskipped\tPrepare native campaign on Benchpress (Ryzen 7 9700X)\njob\t1\tcompleted\tskipped\tPrepare native campaign on Benchpress (Ryzen 7 9700X)\n",
+        "job\t1\tcompleted\tskipped\tNative tests and benchmarks on Benchpress (Ryzen 7 9700X)\njob\t1\tcompleted\tskipped\tNative tests and benchmarks on Benchpress (Ryzen 7 9700X)\n",
+        "job\t1\tcompleted\tskipped\tTests on Ubuntu 26.04 (Clang 23, x86-64, none, O3, shard 1 of 4)\njob\t1\tcompleted\tskipped\tTests on Ubuntu 26.04 (Clang 23, x86-64, none, O3, shard 1 of 4)\n",
+        "job\t1\tcompleted\tskipped\tchanges\njob\t1\tcompleted\tskipped\tchanges\n",
         "job\t1\tcompleted\tsuccess\t\n",
         "pr\t5\t2\tmain\t-\t0000000000000000000000000000000000000000\t1421805693\n",
         "bogus\t1\n",
