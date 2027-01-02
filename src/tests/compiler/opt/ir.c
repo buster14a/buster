@@ -4858,16 +4858,19 @@ static const char wf_test_passes_ir[] =
     "  ret %26\n"
     "}\n";
 
-// The bytes of FN's rows, blocks and edges, one behind the other, in TO, which has ROOM for them. Returns how many there are.
+// The bytes of FN's rows, blocks, edges and side tables, one behind the other, in TO, which has ROOM for them. Returns how many there are.
 static size_t wf_test_passes_bytes(const WfOptFunc* fn, uint8_t* to, size_t room)
 {
-    const void* const from[] = { fn->insts, fn->aux, fn->blocks, fn->preds, fn->succs, fn->home_writes, fn->home_tys };
-    const size_t sizes[] = { fn->inst_count * sizeof(*fn->insts), fn->inst_count * sizeof(*fn->aux), fn->block_count * sizeof(*fn->blocks), fn->pred_count * sizeof(*fn->preds),
-                             fn->succ_count * sizeof(*fn->succs), fn->home_write_count * sizeof(*fn->home_writes), fn->home_count * sizeof(*fn->home_tys) };
+    const void* const from[] = { fn->insts, fn->aux, fn->blocks, fn->preds, fn->succs, fn->phi_args, fn->call_args, fn->home_writes, fn->home_tys };
+    const size_t sizes[] = { fn->inst_count * sizeof(*fn->insts),         fn->inst_count * sizeof(*fn->aux),
+                             fn->block_count * sizeof(*fn->blocks),       fn->pred_count * sizeof(*fn->preds),
+                             fn->succ_count * sizeof(*fn->succs),         fn->phi_arg_count * sizeof(*fn->phi_args),
+                             fn->call_arg_count * sizeof(*fn->call_args), fn->home_write_count * sizeof(*fn->home_writes),
+                             fn->home_count * sizeof(*fn->home_tys) };
     size_t at = 0;
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i += 1)
     {
-        if (at + sizes[i] <= room)
+        if (sizes[i] != 0 && at + sizes[i] <= room)
         {
             memcpy(to + at, from[i], sizes[i]);
         }
@@ -4904,7 +4907,7 @@ static bool wf_test_passes_with(size_t room, uint32_t* done)
             {
                 const bool changed = pass == 0   ? wf_values_run(&mod.arena, &rows, asks, &saved, &shared)
                                      : pass == 1 ? wf_choose_run(&mod.arena, &rows, &saved, &shared)
-                                                 : wf_hoist_run(&mod.arena, &rows, &saved);
+                                                 : wf_hoist_run(&mod.arena, &rows, &saved, &shared, &mod);
                 *done += changed ? 1 : 0;
             }
             mod.arena.cap = cap;
@@ -4957,6 +4960,761 @@ static bool test_passes_without_room(void)
     else
     {
         fprintf(stderr, "  FAIL: test_passes_without_room (%u passes change something with room, seen %x)\n", most, seen);
+    }
+    return ok;
+}
+
+typedef struct WfTestHoistCase WfTestHoistCase;
+struct WfTestHoistCase
+{
+    const char* name;
+    const char* ir;
+    uint64_t want;
+    uint32_t want_guards;
+    bool check_untouched_ends;
+    bool check_phi_args;
+};
+
+// Runs wf_hoist_run on CASE's @work function in three storage modes (0: unshared at mod->insts_buf tail, 1: unshared non-tail, 2: shared),
+// plus optional arena cap ROOM, checking verifier, pre/post interpreter identity, in-place pointer/arena invariants, and untouched original bytes.
+static bool wf_test_hoist_case(const WfTestHoistCase* tc, uint32_t mode, size_t room, bool* did_change)
+{
+    static uint8_t before[1 << 14];
+    static uint8_t after[1 << 14];
+    WfOptModule mod;
+    WfOptIrArena scratch;
+    char why[256] = "";
+    *did_change = false;
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(16) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20);
+    if (ok)
+    {
+        const bool parsed = wf_opt_parse_ir(tc->ir, strlen(tc->ir), &mod, why, sizeof(why));
+        const WfOptVerifyResult v0 = parsed ? wf_opt_verify_module(&scratch, &mod) : (WfOptVerifyResult){ 0 };
+        ok = parsed && v0.ok;
+        if (ok)
+        {
+            WfOptInterpResult pre;
+            memset(&pre, 0, sizeof(pre));
+            ok = wf_opt_interp_run(&mod, "go", NULL, 0, UINT64_C(200000), &pre) && pre.ok && pre.ret_u64 == tc->want;
+            wf_opt_interp_result_destroy(&pre);
+            WfOptFunc* const work = &mod.funcs[0];
+            if (ok && mode == 0 && mod.insts_buf != NULL && mod.aux_buf != NULL && work->inst_count + 64 <= mod.insts_cap)
+            {
+                memcpy(mod.insts_buf, work->insts, (size_t)work->inst_count * sizeof(*work->insts));
+                memcpy(mod.aux_buf, work->aux, (size_t)work->inst_count * sizeof(*work->aux));
+                work->insts = mod.insts_buf;
+                work->aux = mod.aux_buf;
+                work->inst_cap = work->inst_count;
+                mod.insts_used = work->inst_count;
+            }
+            const WfOptFunc orig = *work;
+            const WfOptInst* const orig_insts = work->insts;
+            const uint32_t orig_nb = work->block_count;
+            const uint32_t orig_ni = work->inst_count;
+            const uint32_t orig_first_off = work->blocks[0].inst_off;
+            const uint32_t orig_first_cnt = work->blocks[0].inst_count;
+            const uint32_t orig_last_off = work->blocks[orig_nb - 1].inst_off;
+            const uint32_t orig_last_cnt = work->blocks[orig_nb - 1].inst_count;
+            const size_t orig_bytes = wf_test_passes_bytes(&orig, before, sizeof(before));
+            const size_t cap = mod.arena.cap;
+            const size_t mark = mod.arena.used;
+            if (room != SIZE_MAX)
+            {
+                mod.arena.cap = mark + room < cap ? mark + room : cap;
+            }
+            WfOptFunc* saved = NULL;
+            bool shared = mode == 2;
+            WfValues rows;
+            const uint32_t asks = wf_values_begin(&mod.arena, &rows, work);
+            (void)asks;
+            const size_t mark_hoist = mod.arena.used;
+            const bool changed = rows.calls != NULL && wf_hoist_run(&mod.arena, &rows, &saved, &shared, &mod);
+            const size_t used_after = mod.arena.used;
+            mod.arena.cap = cap;
+            *did_change = changed;
+            const WfOptVerifyResult v = wf_opt_verify_module(&scratch, &mod);
+            WfOptInterpResult post;
+            memset(&post, 0, sizeof(post));
+            (void)wf_opt_interp_run(&mod, "go", NULL, 0, UINT64_C(200000), &post);
+            ok = ok && v.ok && post.ok && post.ret_u64 == tc->want;
+            if (ok && room == SIZE_MAX)
+            {
+                ok = changed && work->block_count == orig_nb + tc->want_guards;
+                if (mode == 0)
+                {
+                    ok = ok && work->insts == orig_insts && saved == NULL && !shared;
+                    ok = ok && mod.insts_used == work->inst_count;
+                    if (tc->want_guards == 0)
+                    {
+                        ok = ok && work->inst_count == orig_ni && used_after == mark_hoist;
+                    }
+                }
+                else if (mode == 1)
+                {
+                    ok = ok && saved == NULL && !shared;
+                    ok = ok && (tc->want_guards != 0 || (work->insts == orig_insts && used_after == mark_hoist));
+                }
+                else
+                {
+                    ok = ok && saved != NULL && !shared;
+                }
+                if (tc->check_untouched_ends && tc->want_guards == 0)
+                {
+                    ok = ok && work->blocks[0].inst_off == orig_first_off && work->blocks[0].inst_count == orig_first_cnt &&
+                         work->blocks[orig_nb - 1].inst_off == orig_last_off && work->blocks[orig_nb - 1].inst_count == orig_last_cnt;
+                }
+                if (tc->check_phi_args)
+                {
+                    ok = ok && work->phi_arg_count >= 3;
+                }
+            }
+            if (ok && (mode == 2 || !changed))
+            {
+                const WfOptFunc* const check = saved != NULL ? saved : work;
+                ok = wf_test_passes_bytes(check, after, sizeof(after)) == orig_bytes && orig_bytes <= sizeof(before) && memcmp(before, after, orig_bytes) == 0;
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "  FAIL [hoist_ranges/%s mode=%u room=%zu]: changed=%d v=%d(%s) post=%d got=%llu want=%llu nb=%u->%u ni=%u->%u\n", tc->name, mode, room,
+                        changed ? 1 : 0, v.ok ? 1 : 0, v.msg, post.ok ? 1 : 0, (unsigned long long)post.ret_u64, (unsigned long long)tc->want, orig_nb, work->block_count, orig_ni,
+                        work->inst_count);
+            }
+            wf_opt_interp_result_destroy(&post);
+        }
+        else
+        {
+            fprintf(stderr, "  FAIL [hoist_ranges/%s]: parse=%d(%s) verify=%d(%s)\n", tc->name, parsed ? 1 : 0, why, v0.ok ? 1 : 0, v0.msg);
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Affected-range loop hoisting (#7230): ordering, CFG edges, home writes, phi/call args, scatter pairs and arena safety across multiple and nested loops.
+static bool test_hoist_ranges(void)
+{
+    static const char ir_disjoint[] =
+        "fn @work(i64, i64, i64) -> i64 [loop_count=2] {\n"
+        "homes [i64, i64]\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = param 2\n"
+        "  %3:i64 = iconst 3\n"
+        "  %4:i64 = call @mix(%2, %3)\n"
+        "  %5:i64 = iconst 0\n"
+        "  home_write %h0 = %4\n"
+        "  home_write %h1 = %5\n"
+        "  br bb1#0\n"
+        "bb1:\n"
+        "  br bb2#0\n"
+        "bb2:\n"
+        "  %8:i1 = icmp slt %h1, %0\n"
+        "  cond_br %8, bb3#0, bb4#0\n"
+        "bb3:\n"
+        "  %10:i64 = iconst 7\n"
+        "  %11:i64 = mul %2, %10\n"
+        "  %12:i64 = add %h0, %11\n"
+        "  %13:i64 = iconst 1\n"
+        "  %14:i64 = add %h1, %13\n"
+        "  home_write %h0 = %12\n"
+        "  home_write %h1 = %14\n"
+        "  br bb2#1\n"
+        "bb4:\n"
+        "  %16:i64 = call @mix(%h0, %4)\n"
+        "  %17:i64 = iconst 0\n"
+        "  home_write %h0 = %16\n"
+        "  home_write %h1 = %17\n"
+        "  br bb5#0\n"
+        "bb5:\n"
+        "  br bb6#0\n"
+        "bb6:\n"
+        "  %20:i1 = icmp slt %h1, %1\n"
+        "  cond_br %20, bb7#0, bb8#0\n"
+        "bb7:\n"
+        "  %22:i64 = iconst 11\n"
+        "  %23:i64 = mul %16, %22\n"
+        "  %24:i64 = add %h0, %23\n"
+        "  %25:i64 = iconst 1\n"
+        "  %26:i64 = add %h1, %25\n"
+        "  home_write %h0 = %24\n"
+        "  home_write %h1 = %26\n"
+        "  br bb6#1\n"
+        "bb8:\n"
+        "  %28:i64 = call @mix(%h0, %16)\n"
+        "  %29:i64 = add %28, %4\n"
+        "  ret %29\n"
+        "}\n"
+        "fn @mix(i64, i64) -> i64 [leaf, acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = xor %0, %1\n"
+        "  %3:i64 = iconst 5\n"
+        "  %4:i64 = add %2, %3\n"
+        "  ret %4\n"
+        "}\n"
+        "fn @go() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = iconst 4\n"
+        "  %1:i64 = iconst 3\n"
+        "  %2:i64 = iconst 9\n"
+        "  %3:i64 = call @work(%0, %1, %2)\n"
+        "  %4:i64 = iconst 0\n"
+        "  %5:i64 = iconst 0\n"
+        "  %6:i64 = iconst 13\n"
+        "  %7:i64 = call @work(%4, %5, %6)\n"
+        "  %8:i64 = add %3, %7\n"
+        "  ret %8\n"
+        "}\n";
+    // Three-level nested unguarded loops: L0 hoists from L2 to bb0, L1 hoists a row using L0's value and L1.from's home_write, L2 hoists a row using L1's value.
+    static const char ir_nested_unguarded[] =
+        "fn @work(i64, i64, i64, i64) -> i64 [leaf, loop_count=1] {\n"
+        "homes [i64, i64, i64, i64, i64]\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = param 2\n"
+        "  %3:i64 = param 3\n"
+        "  %4:i64 = iconst 0\n"
+        "  home_write %h0 = %4\n"
+        "  home_write %h1 = %4\n"
+        "  br bb1#0\n"
+        "bb1:\n"
+        "  %6:i1 = icmp slt %h1, %0\n"
+        "  cond_br %6, bb2#0, bb9#0\n"
+        "bb2:\n"
+        "  %8:i64 = iconst 5\n"
+        "  %9:i64 = add %h1, %8\n"
+        "  %10:i64 = iconst 0\n"
+        "  home_write %h2 = %10\n"
+        "  home_write %h4 = %9\n"
+        "  br bb3#0\n"
+        "bb3:\n"
+        "  %12:i1 = icmp slt %h2, %1\n"
+        "  cond_br %12, bb4#0, bb8#0\n"
+        "bb4:\n"
+        "  %14:i64 = iconst 0\n"
+        "  home_write %h3 = %14\n"
+        "  br bb5#0\n"
+        "bb5:\n"
+        "  %16:i1 = icmp slt %h3, %2\n"
+        "  cond_br %16, bb6#0, bb7#0\n"
+        "bb6:\n"
+        "  %18:i64 = iconst 7\n"
+        "  %19:i64 = mul %3, %18\n"
+        "  %20:i64 = add %19, %h4\n"
+        "  %21:i64 = xor %20, %h2\n"
+        "  %22:i64 = add %21, %h3\n"
+        "  %23:i64 = add %h0, %22\n"
+        "  %24:i64 = iconst 1\n"
+        "  %25:i64 = add %h3, %24\n"
+        "  home_write %h0 = %23\n"
+        "  home_write %h3 = %25\n"
+        "  br bb5#1\n"
+        "bb7:\n"
+        "  %27:i64 = iconst 1\n"
+        "  %28:i64 = add %h2, %27\n"
+        "  home_write %h2 = %28\n"
+        "  br bb3#1\n"
+        "bb8:\n"
+        "  %30:i64 = iconst 1\n"
+        "  %31:i64 = add %h1, %30\n"
+        "  home_write %h1 = %31\n"
+        "  br bb1#1\n"
+        "bb9:\n"
+        "  ret %h0\n"
+        "}\n"
+        "fn @go() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = iconst 3\n"
+        "  %1:i64 = iconst 4\n"
+        "  %2:i64 = iconst 5\n"
+        "  %3:i64 = iconst 11\n"
+        "  %4:i64 = call @work(%0, %1, %2, %3)\n"
+        "  ret %4\n"
+        "}\n";
+    // Nested guarded outer + guarded inner: L0 hoists a faulting load from bb2 (which is also L1.from, so bb2 has pad!=0 && loop_tag!=0)
+    // and hoists k*3 out of L1.head; L1 hoists two faulting loads (delta < 0 pad). Called with null pointers when n0==0 and when n1==0.
+    static const char ir_nested_guarded[] =
+        "fn @work(ptr, ptr, i64, i64, i64) -> i64 [leaf, loop_count=1] {\n"
+        "homes [i64, i64, i64]\n"
+        "bb0:\n"
+        "  %0:ptr = param 0\n"
+        "  %1:ptr = param 1\n"
+        "  %2:i64 = param 2\n"
+        "  %3:i64 = param 3\n"
+        "  %4:i64 = param 4\n"
+        "  %5:i64 = iconst 0\n"
+        "  home_write %h0 = %5\n"
+        "  home_write %h1 = %5\n"
+        "  br bb1#0\n"
+        "bb1:\n"
+        "  %7:i1 = icmp slt %h1, %2\n"
+        "  cond_br %7, bb2#0, bb6#0\n"
+        "bb2:\n"
+        "  %9:i32 = load %0 align 4 alias 0\n"
+        "  %10:i64 = sext %9\n"
+        "  %11:i64 = add %h0, %10\n"
+        "  %12:i64 = iconst 0\n"
+        "  home_write %h0 = %11\n"
+        "  home_write %h2 = %12\n"
+        "  br bb3#0\n"
+        "bb3:\n"
+        "  %14:i64 = iconst 3\n"
+        "  %15:i64 = mul %4, %14\n"
+        "  %16:i64 = add %h2, %15\n"
+        "  %17:i64 = add %3, %15\n"
+        "  %18:i1 = icmp slt %16, %17\n"
+        "  cond_br %18, bb4#0, bb5#0\n"
+        "bb4:\n"
+        "  %20:i32 = load %1 align 4 alias 0\n"
+        "  %21:i64 = sext %20\n"
+        "  %22:i64 = iconst 4\n"
+        "  %23:ptr = ptradd %1, %22\n"
+        "  %24:i32 = load %23 align 4 alias 0\n"
+        "  %25:i64 = sext %24\n"
+        "  %26:i64 = add %21, %25\n"
+        "  %27:i64 = add %26, %10\n"
+        "  %28:i64 = add %h0, %27\n"
+        "  %29:i64 = iconst 1\n"
+        "  %30:i64 = add %h2, %29\n"
+        "  home_write %h0 = %28\n"
+        "  home_write %h2 = %30\n"
+        "  br bb3#1\n"
+        "bb5:\n"
+        "  %32:i64 = iconst 1\n"
+        "  %33:i64 = add %h1, %32\n"
+        "  home_write %h1 = %33\n"
+        "  br bb1#1\n"
+        "bb6:\n"
+        "  ret %h0\n"
+        "}\n"
+        "fn @go() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:ptr = alloca size 4 align 4\n"
+        "  %1:i32 = iconst 17\n"
+        "  store %0, %1 align 4 alias 0\n"
+        "  %3:ptr = alloca size 8 align 4\n"
+        "  %4:i64 = iconst 4\n"
+        "  %5:ptr = ptradd %3, %4\n"
+        "  %6:i32 = iconst 23\n"
+        "  %7:i32 = iconst 31\n"
+        "  store %3, %6 align 4 alias 0\n"
+        "  store %5, %7 align 4 alias 0\n"
+        "  %10:i64 = iconst 0\n"
+        "  %11:ptr = inttoptr %10\n"
+        "  %12:i64 = iconst 3\n"
+        "  %13:i64 = iconst 4\n"
+        "  %14:i64 = iconst 5\n"
+        "  %15:i64 = call @work(%11, %11, %10, %13, %14)\n"
+        "  %16:i64 = call @work(%0, %11, %12, %10, %14)\n"
+        "  %17:i64 = call @work(%0, %3, %12, %13, %14)\n"
+        "  %18:i64 = add %15, %16\n"
+        "  %19:i64 = add %18, %17\n"
+        "  ret %19\n"
+        "}\n";
+    // Two disjoint guarded loops both with positive delta (5-row header test, 1 hoisted faulting load -> delta=+3 each),
+    // exercising shift_in, gap memmove, tail memmove, home_delta, call_args and home_writes remapping.
+    static const char ir_multi_pos_delta[] =
+        "fn @work(ptr, ptr, i64, i64) -> i64 [loop_count=2] {\n"
+        "homes [i64, i64]\n"
+        "bb0:\n"
+        "  %0:ptr = param 0\n"
+        "  %1:ptr = param 1\n"
+        "  %2:i64 = param 2\n"
+        "  %3:i64 = param 3\n"
+        "  %4:i64 = iconst 0\n"
+        "  home_write %h0 = %4\n"
+        "  home_write %h1 = %4\n"
+        "  br bb1#0\n"
+        "bb1:\n"
+        "  %6:i64 = iconst 1\n"
+        "  %7:i64 = add %h1, %6\n"
+        "  %8:i64 = sub %7, %6\n"
+        "  %9:i1 = icmp slt %8, %2\n"
+        "  cond_br %9, bb2#0, bb3#0\n"
+        "bb2:\n"
+        "  %11:i64 = load %0 align 8 alias 0\n"
+        "  %12:i64 = add %h0, %11\n"
+        "  %13:i64 = iconst 1\n"
+        "  %14:i64 = add %h1, %13\n"
+        "  home_write %h0 = %12\n"
+        "  home_write %h1 = %14\n"
+        "  br bb1#1\n"
+        "bb3:\n"
+        "  %16:i64 = call @bump(%h0, %2)\n"
+        "  %17:i64 = iconst 0\n"
+        "  home_write %h0 = %16\n"
+        "  home_write %h1 = %17\n"
+        "  br bb4#0\n"
+        "bb4:\n"
+        "  %19:i64 = iconst 1\n"
+        "  %20:i64 = add %h1, %19\n"
+        "  %21:i64 = sub %20, %19\n"
+        "  %22:i1 = icmp slt %21, %3\n"
+        "  cond_br %22, bb5#0, bb6#0\n"
+        "bb5:\n"
+        "  %24:i64 = load %1 align 8 alias 0\n"
+        "  %25:i64 = add %h0, %24\n"
+        "  %26:i64 = iconst 1\n"
+        "  %27:i64 = add %h1, %26\n"
+        "  home_write %h0 = %25\n"
+        "  home_write %h1 = %27\n"
+        "  br bb4#1\n"
+        "bb6:\n"
+        "  %29:i64 = call @bump(%h0, %16)\n"
+        "  ret %29\n"
+        "}\n"
+        "fn @bump(i64, i64) -> i64 [leaf, acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = add %0, %1\n"
+        "  %3:i64 = iconst 1\n"
+        "  %4:i64 = add %2, %3\n"
+        "  ret %4\n"
+        "}\n"
+        "fn @go() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:ptr = alloca size 8 align 8\n"
+        "  %1:ptr = alloca size 8 align 8\n"
+        "  %2:i64 = iconst 19\n"
+        "  %3:i64 = iconst 29\n"
+        "  store %0, %2 align 8 alias 0\n"
+        "  store %1, %3 align 8 alias 0\n"
+        "  %6:i64 = iconst 0\n"
+        "  %7:ptr = inttoptr %6\n"
+        "  %8:i64 = iconst 3\n"
+        "  %9:i64 = iconst 4\n"
+        "  %10:i64 = call @work(%7, %7, %6, %6)\n"
+        "  %11:i64 = call @work(%0, %1, %8, %9)\n"
+        "  %12:i64 = add %10, %11\n"
+        "  ret %12\n"
+        "}\n";
+    // Outer loop L0 with last_bb (bb2) < L0.last (bb5) and inner loop L1 sharing bb5 (L1.last == L0.last).
+    // Disjoint spans [bb0..bb2] and [bb3..bb5]: right-to-left mutates blocks[bb5] in place before emitting L0, proving loop_end[] caps L0's scan.
+    static const char ir_outer_short_last[] =
+        "fn @work(i64, i64, i64) -> i64 [leaf, loop_count=1] {\n"
+        "homes [i64, i64, i64]\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = param 2\n"
+        "  %3:i64 = iconst 0\n"
+        "  home_write %h0 = %3\n"
+        "  home_write %h1 = %3\n"
+        "  br bb1#0\n"
+        "bb1:\n"
+        "  %5:i1 = icmp slt %h1, %0\n"
+        "  cond_br %5, bb2#0, bb6#0\n"
+        "bb2:\n"
+        "  %7:i64 = iconst 13\n"
+        "  %8:i64 = mul %2, %7\n"
+        "  %9:i64 = add %h0, %8\n"
+        "  %10:i64 = iconst 1\n"
+        "  %11:i64 = add %h1, %10\n"
+        "  home_write %h0 = %9\n"
+        "  home_write %h1 = %11\n"
+        "  br bb3#0\n"
+        "bb3:\n"
+        "  %13:i64 = iconst 0\n"
+        "  home_write %h2 = %13\n"
+        "  br bb4#0\n"
+        "bb4:\n"
+        "  %15:i1 = icmp slt %h2, %1\n"
+        "  cond_br %15, bb5#0, bb1#1\n"
+        "bb5:\n"
+        "  %17:i64 = iconst 17\n"
+        "  %18:i64 = mul %h1, %17\n"
+        "  %19:i64 = add %h0, %18\n"
+        "  %20:i64 = iconst 1\n"
+        "  %21:i64 = add %h2, %20\n"
+        "  home_write %h0 = %19\n"
+        "  home_write %h2 = %21\n"
+        "  br bb4#1\n"
+        "bb6:\n"
+        "  ret %h0\n"
+        "}\n"
+        "fn @go() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = iconst 4\n"
+        "  %1:i64 = iconst 3\n"
+        "  %2:i64 = iconst 5\n"
+        "  %3:i64 = call @work(%0, %1, %2)\n"
+        "  ret %3\n"
+        "}\n";
+    // Unrelated block bb2 numbered between L.from (bb1) and L.head (bb3), whose value is read by a phi after the loop.
+    static const char ir_intervening[] =
+        "fn @work(i64, i64, i64) -> i64 [leaf, loop_count=1] {\n"
+        "homes [i64, i64]\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = param 2\n"
+        "  %3:i64 = iconst 0\n"
+        "  %4:i1 = icmp ne %0, %3\n"
+        "  home_write %h0 = %3\n"
+        "  home_write %h1 = %3\n"
+        "  cond_br %4, bb1#0, bb2#0\n"
+        "bb1:\n"
+        "  br bb3#0\n"
+        "bb2:\n"
+        "  %7:i64 = iconst 19\n"
+        "  %8:i64 = mul %2, %7\n"
+        "  br bb5#0\n"
+        "bb3:\n"
+        "  %10:i1 = icmp slt %h1, %1\n"
+        "  cond_br %10, bb4#0, bb5#1\n"
+        "bb4:\n"
+        "  %12:i64 = iconst 7\n"
+        "  %13:i64 = mul %2, %12\n"
+        "  %14:i64 = add %h0, %13\n"
+        "  %15:i64 = iconst 1\n"
+        "  %16:i64 = add %h1, %15\n"
+        "  home_write %h0 = %14\n"
+        "  home_write %h1 = %16\n"
+        "  br bb3#1\n"
+        "bb5:\n"
+        "  %18:i64 = phi %8, %h0\n"
+        "  ret %18\n"
+        "}\n"
+        "fn @go() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = iconst 1\n"
+        "  %1:i64 = iconst 4\n"
+        "  %2:i64 = iconst 6\n"
+        "  %3:i64 = call @work(%0, %1, %2)\n"
+        "  %4:i64 = iconst 0\n"
+        "  %5:i64 = call @work(%4, %1, %2)\n"
+        "  %6:i64 = add %3, %5\n"
+        "  ret %6\n"
+        "}\n";
+    // Unhoistable outer loop (contains a call) whose header bb1 < first_lo holds a phi reading a value hoisted out of inner loop header bb3 to bb2.
+    static const char ir_backedge_phi[] =
+        "fn @work(i64, i64, i64) -> i64 [loop_count=1] {\n"
+        "homes [i64, i64, i64]\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = param 2\n"
+        "  %3:i64 = iconst 0\n"
+        "  home_write %h0 = %3\n"
+        "  home_write %h1 = %3\n"
+        "  br bb1#0\n"
+        "bb1:\n"
+        "  %5:i64 = phi %2, %10\n"
+        "  %6:i1 = icmp slt %h1, %0\n"
+        "  cond_br %6, bb2#0, bb6#0\n"
+        "bb2:\n"
+        "  %8:i64 = iconst 0\n"
+        "  home_write %h2 = %8\n"
+        "  br bb3#0\n"
+        "bb3:\n"
+        "  %10:i64 = add %5, %0\n"
+        "  %11:i1 = icmp slt %h2, %1\n"
+        "  cond_br %11, bb4#0, bb5#0\n"
+        "bb4:\n"
+        "  %13:i64 = add %h0, %10\n"
+        "  %14:i64 = iconst 1\n"
+        "  %15:i64 = add %h2, %14\n"
+        "  home_write %h0 = %13\n"
+        "  home_write %h2 = %15\n"
+        "  br bb3#1\n"
+        "bb5:\n"
+        "  %17:i64 = call @step(%h0, %10)\n"
+        "  %18:i64 = iconst 1\n"
+        "  %19:i64 = add %h1, %18\n"
+        "  home_write %h0 = %17\n"
+        "  home_write %h1 = %19\n"
+        "  br bb1#1\n"
+        "bb6:\n"
+        "  %21:i64 = add %h0, %5\n"
+        "  ret %21\n"
+        "}\n"
+        "fn @step(i64, i64) -> i64 [leaf, acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = xor %0, %1\n"
+        "  ret %2\n"
+        "}\n"
+        "fn @go() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = iconst 3\n"
+        "  %1:i64 = iconst 4\n"
+        "  %2:i64 = iconst 5\n"
+        "  %3:i64 = call @work(%0, %1, %2)\n"
+        "  ret %3\n"
+        "}\n";
+    // Guarded loop with negative delta (2 hoisted faulting divisions vs 1-row header -> pad=1 NOP) whose last_bb has a vec.mask + vec.scatter pair.
+    // Proves NOP padding lands right before the terminator and never splits vec.mask/vec.scatter.
+    static const char ir_scatter_pad[] =
+        "fn @work(i64, i64, i64, i64) -> i64 [leaf, loop_count=1, x86-64-v4] {\n"
+        "homes [i64, i64]\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = param 2\n"
+        "  %3:i64 = param 3\n"
+        "  %4:ptr = alloca size 64 align 64\n"
+        "  %5:i32 = iconst 0\n"
+        "  %6:v512 = vbroadcast %5\n"
+        "  %7:k16 = iconst 1\n"
+        "  %8:i64 = iconst 0\n"
+        "  home_write %h0 = %8\n"
+        "  home_write %h1 = %8\n"
+        "  br bb1#0\n"
+        "bb1:\n"
+        "  %10:i1 = icmp slt %h1, %0\n"
+        "  cond_br %10, bb2#0, bb3#0\n"
+        "bb2:\n"
+        "  %12:i64 = sdiv %1, %3\n"
+        "  %13:i64 = sdiv %2, %3\n"
+        "  %14:i64 = add %12, %13\n"
+        "  vec.mask %7\n"
+        "  vec.scatter scatter.dd %4, %6, %6 imm 0\n"
+        "  %17:i64 = add %h0, %14\n"
+        "  %18:i64 = iconst 1\n"
+        "  %19:i64 = add %h1, %18\n"
+        "  home_write %h0 = %17\n"
+        "  home_write %h1 = %19\n"
+        "  br bb1#1\n"
+        "bb3:\n"
+        "  ret %h0\n"
+        "}\n"
+        "fn @go() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = iconst 0\n"
+        "  %1:i64 = iconst 100\n"
+        "  %2:i64 = iconst 200\n"
+        "  %3:i64 = call @work(%0, %1, %2, %0)\n"
+        "  %4:i64 = iconst 3\n"
+        "  %5:i64 = iconst 5\n"
+        "  %6:i64 = call @work(%4, %1, %2, %5)\n"
+        "  %7:i64 = add %3, %6\n"
+        "  ret %7\n"
+        "}\n";
+    // Three-predecessor PHI (out-of-line fn->phi_args, not PHI2) at outer header bb1 < first_lo reading an untouched param,
+    // an inner-loop early-hoisted value, and a home shifted by positive-delta guarded hoisting, alongside call_args in bb5.
+    static const char ir_phi3_out_of_line[] =
+        "fn @work(ptr, i64, i64, i64) -> i64 [loop_count=1] {\n"
+        "homes [i64, i64, i64]\n"
+        "bb0:\n"
+        "  %0:ptr = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = param 2\n"
+        "  %3:i64 = param 3\n"
+        "  %4:i64 = iconst 0\n"
+        "  home_write %h0 = %4\n"
+        "  home_write %h1 = %4\n"
+        "  br bb1#0\n"
+        "bb1:\n"
+        "  %6:i64 = phi %3, %11, %h0\n"
+        "  %7:i1 = icmp slt %h1, %1\n"
+        "  cond_br %7, bb2#0, bb7#0\n"
+        "bb2:\n"
+        "  %9:i64 = iconst 0\n"
+        "  home_write %h2 = %9\n"
+        "  br bb3#0\n"
+        "bb3:\n"
+        "  %11:i64 = add %6, %1\n"
+        "  %12:i64 = iconst 1\n"
+        "  %13:i64 = add %h2, %12\n"
+        "  %14:i64 = sub %13, %12\n"
+        "  %15:i1 = icmp slt %14, %2\n"
+        "  cond_br %15, bb4#0, bb5#0\n"
+        "bb4:\n"
+        "  %17:i64 = load %0 align 8 alias 0\n"
+        "  %18:i64 = add %17, %11\n"
+        "  %19:i64 = add %h0, %18\n"
+        "  %20:i64 = iconst 1\n"
+        "  %21:i64 = add %h2, %20\n"
+        "  home_write %h0 = %19\n"
+        "  home_write %h2 = %21\n"
+        "  br bb3#1\n"
+        "bb5:\n"
+        "  %23:i64 = call @step(%h0, %11)\n"
+        "  %24:i64 = iconst 1\n"
+        "  %25:i64 = add %h1, %24\n"
+        "  %26:i64 = and %h1, %24\n"
+        "  %27:i64 = iconst 0\n"
+        "  %28:i1 = icmp eq %26, %27\n"
+        "  home_write %h0 = %23\n"
+        "  home_write %h1 = %25\n"
+        "  cond_br %28, bb1#1, bb6#0\n"
+        "bb6:\n"
+        "  br bb1#2\n"
+        "bb7:\n"
+        "  %31:i64 = add %h0, %6\n"
+        "  ret %31\n"
+        "}\n"
+        "fn @step(i64, i64) -> i64 [leaf, acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:i64 = param 0\n"
+        "  %1:i64 = param 1\n"
+        "  %2:i64 = xor %0, %1\n"
+        "  ret %2\n"
+        "}\n"
+        "fn @go() -> i64 [acyclic, loop_count=0] {\n"
+        "bb0:\n"
+        "  %0:ptr = alloca size 8 align 8\n"
+        "  %1:i64 = iconst 19\n"
+        "  store %0, %1 align 8 alias 0\n"
+        "  %3:i64 = iconst 0\n"
+        "  %4:ptr = inttoptr %3\n"
+        "  %5:i64 = iconst 3\n"
+        "  %6:i64 = iconst 4\n"
+        "  %7:i64 = iconst 5\n"
+        "  %8:i64 = call @work(%4, %5, %3, %7)\n"
+        "  %9:i64 = call @work(%0, %6, %5, %7)\n"
+        "  %10:i64 = add %8, %9\n"
+        "  ret %10\n"
+        "}\n";
+    static const WfTestHoistCase cases[] = {
+        { "disjoint_unguarded", ir_disjoint, 8807, 0, true, false },
+        { "nested_unguarded", ir_nested_unguarded, 5090, 0, false, false },
+        { "nested_guarded", ir_nested_guarded, 954, 2, false, false },
+        { "multi_pos_delta", ir_multi_pos_delta, 242, 2, false, false },
+        { "outer_short_last", ir_outer_short_last, 770, 0, false, false },
+        { "intervening_block", ir_intervening, 282, 0, false, false },
+        { "backedge_phi", ir_backedge_phi, 167, 0, false, false },
+        { "scatter_pad", ir_scatter_pad, 180, 1, false, false },
+        { "phi3_out_of_line", ir_phi3_out_of_line, 3423, 1, false, true },
+    };
+    bool ok = true;
+    for (uint32_t c = 0; c < sizeof(cases) / sizeof(cases[0]) && ok; c += 1)
+    {
+        for (uint32_t mode = 0; mode < 3 && ok; mode += 1)
+        {
+            bool changed = false;
+            ok = wf_test_hoist_case(&cases[c], mode, SIZE_MAX, &changed);
+        }
+    }
+    // Constrained-arena OOM sweep over nested_guarded (unshared-tail & shared) and phi3_out_of_line (shared, covering phi_args/call_args).
+    static const uint32_t oom_cases[3] = { 2, 2, 8 };
+    static const uint32_t oom_modes[3] = { 0, 2, 2 };
+    size_t oom_max = 0;
+    for (uint32_t m = 0; m < 3 && ok; m += 1)
+    {
+        bool saw_fail = false;
+        bool saw_pass = false;
+        size_t room = 0;
+        for (; ok && !saw_pass && room < (size_t)1 << 16; room += 64)
+        {
+            bool changed = false;
+            ok = wf_test_hoist_case(&cases[oom_cases[m]], oom_modes[m], room, &changed);
+            saw_fail = saw_fail || !changed;
+            saw_pass = saw_pass || changed;
+        }
+        ok = ok && saw_fail && saw_pass;
+        oom_max = room > oom_max ? room : oom_max;
+    }
+    if (ok)
+    {
+        printf("  [hoist_ranges] PASS (#7230: %u multi/nested/guarded/scatter cases x 3 modes + 64B OOM sweep up to %zu B)\n",
+               (uint32_t)(sizeof(cases) / sizeof(cases[0])), oom_max);
     }
     return ok;
 }
@@ -8223,11 +8981,12 @@ static bool wf_opt_ir_test_run(void)
     ok = test_c_op_family_opt1_integration() && ok;
     ok = test_arena_dirty_top_and_reuse() && ok;
     ok = test_passes_without_room() && ok;
+    ok = test_hoist_ranges() && ok;
     ok = test_table_growth() && ok;
     ok = test_opcode_traits_against_interp() && ok;
     if (ok)
     {
-        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 28 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront M1a (#5523 Opt-2.1 + #5524 Opt-3.1/3.2): ALL 29 TEST GROUPS PASS ===\n");
     }
     else
     {
