@@ -162,8 +162,54 @@ long F(pressed_sum)(int* p, int* q, long n, long k)
     return (b ^ c ^ d ^ e ^ f ^ g ^ n ^ k) + a;
 }
 
+// Constant-operand MUL folded to LEA after a dead if (0) (#7260): same constant, distinct {3,5,9},
+// non-{3,5,9} partner, and >32-bit 64-bit partner.
+// CODE dead_branch_lea lea==1 imul==0
+long F(dead_branch_lea)(int* p, int* q, long n, long k)
+{
+    int base = 3;
+    if (0)
+    {
+        (void)(base + 1);
+    }
+    return base * 3 + 2;
+}
+
+// CODE dead_branch_lea_comm lea==1 imul==0
+long F(dead_branch_lea_comm)(int* p, int* q, long n, long k)
+{
+    int base = 5;
+    if (0)
+    {
+        (void)(base + 1);
+    }
+    return 3 * base - 2;
+}
+
+// CODE dead_branch_lea_non359 lea==1 imul==0
+long F(dead_branch_lea_non359)(int* p, int* q, long n, long k)
+{
+    int base = 3;
+    if (0)
+    {
+        (void)(base + 1);
+    }
+    return base * 7 + 2;
+}
+
+// CODE dead_branch_lea_big lea==1 imul==0
+long F(dead_branch_lea_big)(int* p, int* q, long n, long k)
+{
+    long base = 3;
+    if (0)
+    {
+        (void)(base + 1);
+    }
+    return base * 0x100000003L;
+}
+
 #define ALL(X) \
-    X(add) X(three) X(five) X(nine) X(odd) X(sum) X(forty) X(seven) X(element) X(wraps) X(swap) X(swap_masked) X(swap_long) X(not_shift) X(not_mask) X(not_one) X(not_unsigned) X(not_apart) X(not_apart_long) X(pressed) X(pressed_sum)
+    X(add) X(three) X(five) X(nine) X(odd) X(sum) X(forty) X(seven) X(element) X(wraps) X(swap) X(swap_masked) X(swap_long) X(not_shift) X(not_mask) X(not_one) X(not_unsigned) X(not_apart) X(not_apart_long) X(pressed) X(pressed_sum) X(dead_branch_lea) X(dead_branch_lea_comm) X(dead_branch_lea_non359) X(dead_branch_lea_big)
 
 ALL(EACH)
 

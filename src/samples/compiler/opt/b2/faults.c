@@ -230,3 +230,15 @@ struct pair fallthrough_pair(int x)
     }
     global_sum += 1;
 }
+
+// Constant-operand MUL+ADD folded to LEA after a dead branch (#7260): exercises B2_FAULT_MATCH_LEA_SCALE and
+// B2_FAULT_MATCH_LEA_DISP on a two-constant product.
+int dead_branch_lea_const(void)
+{
+    int base = 3;
+    if (0)
+    {
+        (void)(base + 1);
+    }
+    return base * 3 + 2;
+}
