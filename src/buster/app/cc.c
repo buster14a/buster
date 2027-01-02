@@ -15,7 +15,7 @@
 // `used` and has an initializer where it finds it, and any other when it is first named.
 static WfCli wf_cc_cli __attribute__((used)) = { 0 };
 // What every start writes is in the same page: behind the front it would have one of its own.
-static uintptr_t* wf_cc_entry_sp __attribute__((used)) = NULL;
+static uintptr_t* wf_cc_entry_sp __attribute__((used, unused)) = NULL; // for the start of glibc alone, which is assembly
 
 // These two are alone in their section, so that the front stands right behind what has to lie below it (wf_static_front_open_cold
 // looks).
@@ -145,7 +145,7 @@ static bool wf_cc_has_parsed_opt_flag_cold(int argc, char** argv)
 // Option A optimizing-path dispatch (#5522 Opt-1.1): off the -O0 path (cold), resolves sibling buster-opt
 // via raw readlinkat/execve syscalls (zero glibc start-up, +0 B in .text.wf_* hot/warm sections).
 BUSTER_WF_COLD
-static void wf_cc_exec_opt_cold(int argc, char** argv)
+static void wf_cc_exec_opt_cold(char** argv)
 {
     char exe_buf[4096];
     const long n = wf_sys_readlinkat(AT_FDCWD, "/proc/self/exe", exe_buf, sizeof(exe_buf) - 32u);
@@ -158,7 +158,7 @@ static void wf_cc_exec_opt_cold(int argc, char** argv)
             const char* const name = "buster-opt";
             memcpy(slash + 1, name, strlen(name) + 1u);
             char* empty_env[1] = { NULL };
-            char** const envp = wf_cc_entry_sp != NULL ? (char**)(wf_cc_entry_sp + 1 + argc + 1) : empty_env;
+            char* const* const envp = wf_cc_envp != NULL ? wf_cc_envp : empty_env; // either way in has set it (app/cc_start.c)
             (void)wf_sys_execve(exe_buf, argv, envp);
         }
     }
@@ -348,7 +348,7 @@ static int wf_cc_main(int argc, char** argv)
         {
             if (wf_cc_has_parsed_opt_flag_cold(argc, argv))
             {
-                wf_cc_exec_opt_cold(argc, argv);
+                wf_cc_exec_opt_cold(argv);
             }
             break;
         }

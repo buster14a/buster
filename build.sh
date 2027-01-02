@@ -305,7 +305,9 @@ case "$command" in
         # The programs by another compiler, FTLC (else PATH's ftlc), into build/ftlc/ARCH (docs/commands/build.md, "With ftlc").
         [ "${#arguments[@]}" -eq 0 ] || die "$command takes no arguments"
         ftlc="$(command -v "${FTLC:-ftlc}")" || die "ftlc isn't on PATH; FTLC=PATH names another one"
-        arch="${BUSTER_HOST_ARCH:-native}"
+        # By name alone: what `native` is decides which programs there are, and how ftlc's vectors have to be declared (src/buster/ftlc/compat.h).
+        arch="${BUSTER_HOST_ARCH:-}"
+        [[ "$arch" =~ ^(znver5|vector|v3)$ ]] || die "$command needs BUSTER_HOST_ARCH=znver5 or vector (AVX-512) or v3 (AVX2), not '${arch:-native}'"
         mapfile -t host < <(describe host-flags)
         mapfile -t flags < <(describe compile-flags | sed '/^-W/d')
         [ "${#host[@]}" -gt 0 ] && [ "${#flags[@]}" -gt 0 ] || die "couldn't read the build's flags"

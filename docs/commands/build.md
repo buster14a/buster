@@ -228,7 +228,7 @@ BUSTER_HOST_ARCH=znver5 FTLC=~/.ftlc/bin/ftlc ./build.sh ftlc
 BUSTER_HOST_ARCH=v3 FTLC=~/.ftlc/bin/ftlc ./build.sh ftlc
 ```
 
-They go to `build/ftlc/ARCH/`: `buster-cc`, `buster-opt`, `buster-cxx` and `buster-wf`, and for Zen 5 `buster-ld` and
+The target has to be named, as `znver5`, `vector` or `v3`; `native` is refused. The programs go to `build/ftlc/ARCH/`: `buster-cc`, `buster-opt`, `buster-cxx` and `buster-wf`, and for Zen 5 `buster-ld` and
 `compiler`. The linker has no AVX2 version with any compiler yet ([Host 2](../hosts.md)). Nothing that ships is built
 this way, and no timing of buster comes from it.
 
