@@ -329,17 +329,18 @@ minipc is up (`tailscale status`). Other subagents still need the owner's ask.
 
 Use `./build.sh` (CI tools, Develop at `-O1`). It publishes `build/compiler` and
 `build/buster-ld` from `build/cmake/VARIANT`. Lock and `cores` rules apply.
-`--target wf-edit` runs a quick Wavefront fixture. Use `--config Release`
-for **all timings and benchmarks** (`BUSTER_DEBUG_INFO=0` omits `-g`),
-`--config Debug` to debug. Read [build details](docs/commands/build.md) before
-changing translation units, flags or code-placement experiments.
-`build/` is disposable; never commit binaries or captures.
+`--target wf-edit` runs a Wavefront fixture. Use `--config Release`
+for **all timings** (`BUSTER_DEBUG_INFO=0` omits `-g`),
+`--config Debug` to debug. For quick tries `./build.sh ftlc buster-cc` takes 2 s
+([setup](docs/commands/build.md#with-ftlc)); clang decides. Read
+[build details](docs/commands/build.md) before changing translation units, flags
+or code-placement experiments. Never commit `build/`, binaries or captures.
 
 ## Smoke commands
 
-From the repository root, on the Ryzen 7 9700X. Build, then run the commands of the module
-you changed, and its benchmark only where "How much to check" asks for one. The
-wavefront compiler's gate is `wf_gates` ([guide](docs/commands/wavefront.md#wf_gates)).
+From the repository root, on the 9700X. Build, then run the commands of the module
+you changed, and its benchmark only where "How much to check" asks for one.
+`wf_gates` is Wavefront's.
 
 ```sh
 ./build.sh --config Release
