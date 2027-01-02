@@ -65,7 +65,8 @@ BUSTER_ISA_INLINE __m512i buster_isa_join256(__m256i lo, __m256i hi)
     ((__m256i*)(void*)&result)[1] = hi;
     return result;
 }
-#else
+#endif
+#if !defined(__FTLC__)
 BUSTER_ISA_INLINE __m256i buster_isa_lo256(__m512i a)
 {
     const BusterIsaV8i64 v = (BusterIsaV8i64)a;
