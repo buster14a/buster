@@ -13,7 +13,10 @@
 //   wf_sema --unit scope-v1 NUMBER                                                         one shared binding trace
 //   wf_sema --unit pp-v1 NUMBER                                                            one shared preprocessing trace
 //   wf_sema --unit batch-v1 NUMBER                                                         one shared batch isolation unit
+//   wf_sema --unit num-v1 NUMBER                                                           one shared numeric boundary unit
+//   wf_sema --unit limit-v1 NUMBER                                                         one shared registered-limit unit
 //   wf_sema --batch DRIVER CLANG A..B [--jobs N] [-- DRIVER_ARGUMENT...]                   checks batch-vs-alone object invariance
+//   wf_sema --limits DRIVER CLANG A..B [--jobs N] [-- DRIVER_ARGUMENT...]                  checks registered compiler limits
 //   wf_sema --self-test CLANG                                                              planted faults must be found
 //
 // A cell's answer is a text: `refused` (exit 1, a message, no object), the value of the unit's `s` (a number, bytes, or an
@@ -668,7 +671,7 @@ static int sema_spawn_in(const char* work_dir, const char* const* argv, const ch
     int status = -1;
     char cwd[BUSTER_SEMA_PATH_BYTES];
     char resolved[2 * BUSTER_SEMA_PATH_BYTES];
-    const char* args[BUSTER_SEMA_MAX_ARGUMENTS + 32];
+    const char* args[BUSTER_SEMA_MAX_ARGUMENTS + 384];
     uint32_t count = 0;
     bool ok = argv[0] != NULL;
     const bool relative = ok && argv[0][0] != '/' && strchr(argv[0], '/') != NULL;
@@ -1949,6 +1952,48 @@ static bool sema_batch_unit(uint32_t number, char* unit, uint32_t cap)
     return ok;
 }
 
+static bool sema_num_unit(uint32_t number, char* unit, uint32_t cap)
+{
+    uint8_t draws[GEN_NUM_DRAWS] = { 0 };
+    (void)gen_num_prefix(draws, number);
+    GenNumCase row;
+    bool ok = gen_num_case(&row, draws);
+    if (ok)
+    {
+        const uint32_t type_id = draws[GEN_NUM_TYPE];
+        const char* const type = gen_abi_types[type_id].spelling;
+        const char* const ext = (type_id == GEN_ABI_INT128 || type_id == GEN_ABI_UINT128) ? "__extension__ " : "";
+        const char* const start = row.slot == 0 ? "static unsigned long give(void) { " :
+                                                  "static void take(unsigned long v) { printf(\"%lu\\n\", v); }\nint main(void) { ";
+        const char* const end = row.slot == 0 ? "return trace; }\nint main(void) { printf(\"%lu\\n\", give()); " : "take(trace); ";
+        const int n = snprintf(unit, cap,
+                               "typedef __SIZE_TYPE__ size_t;\nvoid *memcpy(void *, const void *, size_t);\nint printf(const char *, ...);\n"
+                               "%s%s%s_Static_assert(_Generic((T)0, %s: 1, default: 0), \"num type\"); %sreturn 0; }\n",
+                               start, row.text, ext, type, end);
+        ok = n > 0 && (uint32_t)n < cap;
+    }
+    return ok;
+}
+
+static bool sema_limit_unit(uint32_t number, char* unit, uint32_t cap)
+{
+    uint8_t draws[GEN_LIMIT_DRAWS] = { 0 };
+    (void)gen_limit_prefix(draws, number);
+    GenLimitCase* const row = calloc(1, sizeof(GenLimitCase));
+    bool ok = row != NULL && gen_limit_case(row, draws);
+    if (ok)
+    {
+        const char* const start = row->slot == 0 ? "static unsigned long give(void) { " :
+                                                   "static void take(unsigned long v) { printf(\"%lu\\n\", v); }\nint main(void) { ";
+        const char* const end = row->slot == 0 ? "return trace; }\nint main(void) { printf(\"%lu\\n\", give()); " : "take(trace); ";
+        const int n = snprintf(unit, cap, "int printf(const char *, ...);\n%s%s%s%sreturn 0; }\n",
+                               row->prologue, start, row->body, end);
+        ok = n > 0 && (uint32_t)n < cap;
+    }
+    free(row);
+    return ok;
+}
+
 static bool sema_batch_first_line(const char* log, char* dst, size_t cap)
 {
     size_t size = 0;
@@ -2265,10 +2310,366 @@ static int sema_batch_check(const SemaDriver* driver, const char* range_text, ui
     return ok && wrong == 0 ? 0 : 1;
 }
 
+static bool sema_limit_case_check(const SemaDriver* driver, const char* work_dir, uint32_t number, char* reason, size_t cap)
+{
+    char src_dir[BUSTER_SEMA_PATH_BYTES];
+    char out_dir[BUSTER_SEMA_PATH_BYTES];
+    char target_c[BUSTER_SEMA_PATH_BYTES];
+    char ref_o[BUSTER_SEMA_PATH_BYTES];
+    char ref_d[BUSTER_SEMA_PATH_BYTES];
+    char target_o[BUSTER_SEMA_PATH_BYTES];
+    char target_d[BUSTER_SEMA_PATH_BYTES];
+    char log[BUSTER_SEMA_PATH_BYTES];
+    char program[BUSTER_SEMA_PATH_BYTES];
+    char unit[BUSTER_SEMA_UNIT_BYTES];
+    uint8_t draws[GEN_LIMIT_DRAWS] = { 0 };
+    (void)gen_limit_prefix(draws, number);
+    GenLimitCase* const row = calloc(1, sizeof(GenLimitCase));
+    reason[0] = '\0';
+    bool ok = row != NULL && gen_limit_case(row, draws) && sema_limit_unit(number, unit, sizeof(unit));
+    if (ok)
+    {
+        const int n0 = snprintf(src_dir, sizeof(src_dir), "%s/lim_src", work_dir);
+        const int n1 = snprintf(out_dir, sizeof(out_dir), "%s/lim_out", work_dir);
+        const int n2 = snprintf(target_c, sizeof(target_c), "%s/lim_src/target.c", work_dir);
+        const int n3 = snprintf(ref_o, sizeof(ref_o), "%s/ref.o", work_dir);
+        const int n4 = snprintf(ref_d, sizeof(ref_d), "%s/ref.d", work_dir);
+        const int n5 = snprintf(target_o, sizeof(target_o), "%s/target.o", work_dir);
+        const int n6 = snprintf(target_d, sizeof(target_d), "%s/target.d", work_dir);
+        const int n7 = snprintf(log, sizeof(log), "%s/limit.txt", work_dir);
+        const int n8 = snprintf(program, sizeof(program), "%s/limit.x", work_dir);
+        ok = n0 > 0 && (size_t)n0 < sizeof(src_dir) &&
+             n1 > 0 && (size_t)n1 < sizeof(out_dir) &&
+             n2 > 0 && (size_t)n2 < sizeof(target_c) &&
+             n3 > 0 && (size_t)n3 < sizeof(ref_o) &&
+             n4 > 0 && (size_t)n4 < sizeof(ref_d) &&
+             n5 > 0 && (size_t)n5 < sizeof(target_o) &&
+             n6 > 0 && (size_t)n6 < sizeof(target_d) &&
+             n7 > 0 && (size_t)n7 < sizeof(log) &&
+             n8 > 0 && (size_t)n8 < sizeof(program);
+        if (ok)
+        {
+            sema_remove_dir(src_dir, 2);
+            ok = gen_batch_mkdir(work_dir) && gen_batch_mkdir(out_dir) &&
+                 gen_limit_write_files(src_dir, row->entry, row->pos) &&
+                 gen_batch_write_file(target_c, unit);
+        }
+        if (!ok)
+        {
+            snprintf(reason, cap, "cannot set up limit workspace");
+        }
+    }
+    if (ok)
+    {
+        const GenLimitEntry* const e = &gen_limit_registry[row->entry];
+        char fbuf[260][64];
+        char* fargs[320];
+        const uint32_t fn = gen_limit_flags_argv(row->entry, row->pos, "../lim_src", fbuf, fargs);
+        char want[32];
+        snprintf(want, sizeof(want), "%u", row->expected);
+        (void)unlink(ref_o);
+        (void)unlink(ref_d);
+        (void)unlink(target_o);
+        (void)unlink(target_d);
+        const char* ref_argv[384];
+        uint32_t rac = 0;
+        ref_argv[rac++] = driver->linker;
+        ref_argv[rac++] = "-std=gnu17";
+        ref_argv[rac++] = "-O0";
+        ref_argv[rac++] = "-fno-pie";
+        ref_argv[rac++] = "-w";
+        for (uint32_t i = 0; i < fn; i += 1)
+        {
+            ref_argv[rac++] = fargs[i];
+        }
+        ref_argv[rac++] = "-c";
+        ref_argv[rac++] = "../lim_src/target.c";
+        ref_argv[rac++] = "-o";
+        ref_argv[rac++] = "../ref.o";
+        ref_argv[rac] = NULL;
+        const int ref_status = sema_spawn_in(out_dir, ref_argv, log, BUSTER_SEMA_TIMEOUT_SECONDS);
+        if (ref_status != 0)
+        {
+            char line[256];
+            (void)sema_batch_first_line(log, line, sizeof(line));
+            snprintf(reason, cap, "reference clang failed (status 0x%x)%s%s", (unsigned)ref_status, line[0] != '\0' ? ": " : "", line);
+            ok = false;
+        }
+        else
+        {
+            SemaText ref_got = { { 0 } };
+            sema_run_program(driver, ref_o, NULL, program, log, &ref_got);
+            if (strcmp(ref_got.bytes, want) != 0)
+            {
+                snprintf(reason, cap, "reference clang got %s, want %s", ref_got.bytes, want);
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            const char* drv_argv[BUSTER_SEMA_MAX_ARGUMENTS + 360];
+            uint32_t dac = 0;
+            drv_argv[dac++] = driver->path;
+            for (uint32_t i = 0; i < driver->argument_count; i += 1)
+            {
+                drv_argv[dac++] = driver->arguments[i];
+            }
+            for (uint32_t i = 0; i < fn; i += 1)
+            {
+                drv_argv[dac++] = fargs[i];
+            }
+            drv_argv[dac++] = "-c";
+            drv_argv[dac++] = "../lim_src/target.c";
+            drv_argv[dac++] = "-o";
+            drv_argv[dac++] = "../target.o";
+            drv_argv[dac] = NULL;
+            const int st = sema_spawn_in(out_dir, drv_argv, log, BUSTER_SEMA_TIMEOUT_SECONDS);
+            if (row->pos < 2)
+            {
+                if (st != 0)
+                {
+                    char line[256];
+                    (void)sema_batch_first_line(log, line, sizeof(line));
+                    snprintf(reason, cap, "refused below/at limit %s (%u) (status 0x%x)%s%s", e->name, row->count, (unsigned)st, line[0] != '\0' ? ": " : "", line);
+                    ok = false;
+                }
+                else if (!gen_batch_check_object(target_o, "object", reason, cap))
+                {
+                    ok = false;
+                }
+                else
+                {
+                    SemaText got = { { 0 } };
+                    sema_run_program(driver, target_o, NULL, program, log, &got);
+                    if (strcmp(got.bytes, want) != 0)
+                    {
+                        snprintf(reason, cap, "got %s, want %s", got.bytes, want);
+                        ok = false;
+                    }
+                }
+            }
+            else
+            {
+                const bool exited = st >= 0 && WIFEXITED(st);
+                const int code = exited ? WEXITSTATUS(st) : -1;
+                const bool has_obj = access(target_o, F_OK) == 0;
+                size_t lsize = 0;
+                char* const ltext = (char*)sema_read(log, &lsize);
+                if (st >= 0 && WIFSIGNALED(st))
+                {
+                    snprintf(reason, cap, "above limit %s (%u): signal %d", e->name, row->count, WTERMSIG(st));
+                    ok = false;
+                }
+                else if (code == 0)
+                {
+                    snprintf(reason, cap, "accepted above limit %s (%u > %u)", e->name, row->count, e->at);
+                    ok = false;
+                }
+                else if (!exited || code != 1)
+                {
+                    snprintf(reason, cap, "above limit %s (%u): exit status %d instead of 1", e->name, row->count, code);
+                    ok = false;
+                }
+                else if (has_obj)
+                {
+                    snprintf(reason, cap, "above limit %s (%u): emitted object despite refusal", e->name, row->count);
+                    ok = false;
+                }
+                else if (ltext == NULL || strstr(ltext, e->diag) == NULL)
+                {
+                    char line[160];
+                    (void)sema_batch_first_line(log, line, sizeof(line));
+                    snprintf(reason, cap, "above limit %s (%u): missing '%s', got '%s'", e->name, row->count, e->diag, line);
+                    ok = false;
+                }
+                free(ltext);
+            }
+        }
+    }
+    free(row);
+    return ok;
+}
+
+static int sema_limits_check(const SemaDriver* driver, const char* range_text, uint32_t jobs)
+{
+    static const char* const pos_names[GEN_LIMIT_POSITIONS] = { "below", "at", "above" };
+    uint32_t first = 0;
+    uint32_t last = 0;
+    bool ok = sema_parse_range(range_text, &first, &last);
+    if (!ok)
+    {
+        fprintf(stderr, "sema: bad case range `%s`\n", range_text);
+    }
+    const uint32_t count = ok ? last - first + 1 : 0;
+    char dir[] = "/tmp/wf_sema.XXXXXX";
+    const bool made = ok && mkdtemp(dir) != NULL;
+    SemaText* const reasons = made ? mmap(NULL, (size_t)count * sizeof(SemaText), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
+    ok = made && reasons != MAP_FAILED;
+    const uint32_t workers = ok && jobs < count ? jobs : (ok ? count : 0);
+    pid_t pids[BUSTER_SEMA_MAX_JOBS] = { 0 };
+    uint32_t launched = 0;
+    for (uint32_t j = 0; ok && j < workers; j += 1)
+    {
+        pids[j] = fork();
+        if (pids[j] == 0)
+        {
+            char work[BUSTER_SEMA_PATH_BYTES];
+            snprintf(work, sizeof(work), "%s/j%u", dir, j);
+            for (uint32_t idx = j; idx < count; idx += workers)
+            {
+                char reason[BUSTER_SEMA_ANSWER_BYTES];
+                if (!sema_limit_case_check(driver, work, first + idx, reason, sizeof(reason)))
+                {
+                    snprintf(reasons[idx].bytes, sizeof(reasons[idx].bytes), "%s", reason[0] != '\0' ? reason : "failed");
+                }
+            }
+            _exit(0);
+        }
+        if (pids[j] > 0)
+        {
+            launched += 1;
+        }
+        else
+        {
+            ok = false;
+        }
+    }
+    for (uint32_t j = 0; j < launched; j += 1)
+    {
+        int status = -1;
+        ok = waitpid(pids[j], &status, 0) == pids[j] && status == 0 && ok;
+    }
+    uint32_t wrong = 0;
+    if (ok)
+    {
+        for (uint32_t idx = 0; idx < count; idx += 1)
+        {
+            if (reasons[idx].bytes[0] != '\0')
+            {
+                wrong += 1;
+                if (wrong <= BUSTER_SEMA_MAX_REPORTS)
+                {
+                    uint8_t draws[GEN_LIMIT_DRAWS] = { 0 };
+                    (void)gen_limit_prefix(draws, first + idx);
+                    const uint32_t entry = draws[GEN_LIMIT_ENTRY];
+                    const uint32_t pos = draws[GEN_LIMIT_POS];
+                    printf("sema limit-v1: case %u (%s, %s=%u): %s\n",
+                           first + idx, gen_limit_registry[entry].name, pos_names[pos], gen_limit_count_for(entry, pos), reasons[idx].bytes);
+                }
+            }
+        }
+        printf("sema limit-v1: %u cases: %u right, %u wrong\n", count, count - wrong, wrong);
+    }
+    if (reasons != MAP_FAILED)
+    {
+        (void)munmap(reasons, (size_t)count * sizeof(SemaText));
+    }
+    if (made)
+    {
+        sema_remove_dir(dir, 4);
+    }
+    return ok && wrong == 0 ? 0 : 1;
+}
+
 static bool sema_faulty_takes_operand(const char* flag)
 {
     return strcmp(flag, "-I") == 0 || strcmp(flag, "-iquote") == 0 || strcmp(flag, "-isystem") == 0 ||
-           strcmp(flag, "-idirafter") == 0 || strcmp(flag, "-include") == 0;
+           strcmp(flag, "-idirafter") == 0 || strcmp(flag, "-include") == 0 ||
+           strcmp(flag, "-MT") == 0 || strcmp(flag, "-D") == 0 || strcmp(flag, "-U") == 0;
+}
+
+static int sema_faulty_limit_cc(int argc, char** argv)
+{
+    const char* const name = argv[2];
+    const char* const clang = argv[3];
+    const char* flags[384];
+    uint32_t flag_count = 0;
+    const char* in_path = NULL;
+    const char* out_path = NULL;
+    for (int i = 4; i < argc; i += 1)
+    {
+        const char* const a = argv[i];
+        if (strcmp(a, "-c") != 0)
+        {
+            if (strcmp(a, "-o") == 0 && i + 1 < argc)
+            {
+                out_path = argv[i + 1];
+                i += 1;
+            }
+            else if (sema_faulty_takes_operand(a) && i + 1 < argc && flag_count + 2 < BUSTER_SEMA_COUNT(flags))
+            {
+                flags[flag_count++] = argv[i];
+                flags[flag_count++] = argv[i + 1];
+                i += 1;
+            }
+            else if (a[0] == '-' && flag_count + 1 < BUSTER_SEMA_COUNT(flags))
+            {
+                flags[flag_count++] = argv[i];
+            }
+            else if (a[0] != '-' && in_path == NULL)
+            {
+                in_path = a;
+            }
+        }
+    }
+    int status = 2;
+    char diag[256] = "";
+    bool wrap_brace = false;
+    if (in_path != NULL && out_path != NULL)
+    {
+        if (gen_limit_standin_check(name, argc - 4, argv + 4, in_path, diag, sizeof(diag), &wrap_brace))
+        {
+            fprintf(stderr, "%s:1:1: %s\n", in_path, diag);
+            status = 1;
+        }
+        else
+        {
+            char tmp_path[BUSTER_SEMA_PATH_BYTES];
+            const char* compile_in = in_path;
+            bool ok = true;
+            if (wrap_brace)
+            {
+                size_t bytes = 0;
+                char* const text = (char*)sema_read(in_path, &bytes);
+                const char* const hit = text != NULL ? strstr(text, "a += 1;") : NULL;
+                const int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.fault.c", out_path);
+                FILE* const f = hit != NULL && tn > 0 && (size_t)tn < sizeof(tmp_path) ? fopen(tmp_path, "wb") : NULL;
+                ok = f != NULL;
+                if (ok)
+                {
+                    (void)fwrite(text, 1, (size_t)(hit - text), f);
+                    fputs("a += 0;", f);
+                    fputs(hit + 7, f);
+                    ok = fclose(f) == 0;
+                    compile_in = tmp_path;
+                }
+                free(text);
+            }
+            if (ok)
+            {
+                const char* cmd[400];
+                uint32_t n = 0;
+                cmd[n++] = clang;
+                cmd[n++] = "-std=gnu17";
+                cmd[n++] = "-w";
+                for (uint32_t i = 0; i < flag_count; i += 1)
+                {
+                    cmd[n++] = flags[i];
+                }
+                cmd[n++] = "-c";
+                cmd[n++] = compile_in;
+                cmd[n++] = "-o";
+                cmd[n++] = out_path;
+                cmd[n] = NULL;
+                status = sema_spawn(cmd, "/dev/null", BUSTER_SEMA_TIMEOUT_SECONDS);
+            }
+            else
+            {
+                status = 1;
+            }
+        }
+    }
+    return status == 0 ? 0 : 1;
 }
 
 static int sema_faulty_batch_cc(int argc, char** argv)
@@ -2417,7 +2818,8 @@ static int sema_print_unit(int argc, char** argv)
     static char unit[BUSTER_SEMA_UNIT_BYTES];
     bool ok = false;
     if (argc == 2 && (strcmp(argv[0], "abi-v1") == 0 || strcmp(argv[0], "scope-v1") == 0 ||
-                      strcmp(argv[0], "pp-v1") == 0 || strcmp(argv[0], "batch-v1") == 0))
+                      strcmp(argv[0], "pp-v1") == 0 || strcmp(argv[0], "batch-v1") == 0 ||
+                      strcmp(argv[0], "num-v1") == 0 || strcmp(argv[0], "limit-v1") == 0))
     {
         char* end = NULL;
         const unsigned long number = strtoul(argv[1], &end, 10);
@@ -2425,7 +2827,9 @@ static int sema_print_unit(int argc, char** argv)
         ok = ok && (strcmp(argv[0], "abi-v1") == 0 ? sema_abi_unit((uint32_t)number, unit, sizeof(unit)) :
                     strcmp(argv[0], "scope-v1") == 0 ? sema_scope_unit((uint32_t)number, unit, sizeof(unit)) :
                     strcmp(argv[0], "pp-v1") == 0 ? sema_pp_unit((uint32_t)number, unit, sizeof(unit)) :
-                                                    sema_batch_unit((uint32_t)number, unit, sizeof(unit)));
+                    strcmp(argv[0], "batch-v1") == 0 ? sema_batch_unit((uint32_t)number, unit, sizeof(unit)) :
+                    strcmp(argv[0], "num-v1") == 0 ? sema_num_unit((uint32_t)number, unit, sizeof(unit)) :
+                                                     sema_limit_unit((uint32_t)number, unit, sizeof(unit)));
     }
     else if (argc >= 3)
     {
@@ -2603,12 +3007,18 @@ static bool sema_test_batch(const char* self_path, const char* clang, const char
     char work[BUSTER_SEMA_PATH_BYTES];
     char reason[BUSTER_SEMA_ANSWER_BYTES];
     bool ok = !sema_batch_unit(1, unit, 16);
+    uint64_t hash = UINT64_C(0xcbf29ce484222325);
     for (uint32_t n = 1; ok && n <= GEN_BATCH_CASES; n += 1)
     {
         ok = sema_batch_unit(n, unit, sizeof(unit)) &&
              strstr(unit, "_Static_assert") != NULL &&
              strstr(unit, "batch_cli_sig()") != NULL;
+        if (ok)
+        {
+            hash = gen_replay_digest(hash, unit);
+        }
     }
+    ok = ok && hash == UINT64_C(0xe1c49415d9f88ba5);
     const int wn = snprintf(work, sizeof(work), "%s/batch_self", dir);
     ok = ok && wn > 0 && (size_t)wn < sizeof(work);
     const SemaDriver clean_driver = {
@@ -2676,7 +3086,123 @@ static bool sema_test_batch(const char* self_path, const char* clang, const char
     {
         sema_remove_dir(work, 4);
     }
-    return sema_expect(ok, "batch-v1 object invariance, planted state leaks and bounded unit");
+    return sema_expect(ok, "batch-v1 units at 7e222ee5a, object invariance, planted state leaks and bounded unit");
+}
+
+static bool sema_test_num(const char* clang, const char* dir)
+{
+    static const uint32_t checks[] = { 1, 10, 43, 53, 98, 108, 112, 212, 224, 337, 449, 673, 896 };
+    static const struct
+    {
+        uint32_t number;
+        const char* find;
+        const char* replace;
+    } planted[] = {
+        { 43, "-2147483647 - 1", "-2147483647" },
+        { 10, "0x1.000001p0f", "0x1.000002p0f" },
+        { 53, "1.00000000000000011102230246251565404236316680908203125;", "1.0000000000000002220446049250313080847263336181640625;" },
+        { 212, "volatile long nb = 2147483647L; T nv = nb + 1L;", "volatile long nb = 2147483647L; T nv = nb;" },
+    };
+    char unit[BUSTER_SEMA_UNIT_BYTES];
+    char mutated[BUSTER_SEMA_UNIT_BYTES];
+    char want[32];
+    bool ok = !sema_num_unit(1, unit, 16);
+    for (uint32_t n = 1; ok && n <= GEN_NUM_CASES; n += 1)
+    {
+        ok = sema_num_unit(n, unit, sizeof(unit)) &&
+             strstr(unit, "_Static_assert") != NULL &&
+             strstr(unit, "memcpy(nb_arr, &nr,") != NULL;
+    }
+    for (uint32_t i = 0; ok && i < BUSTER_SEMA_COUNT(checks); i += 1)
+    {
+        uint8_t draws[GEN_NUM_DRAWS] = { 0 };
+        (void)gen_num_prefix(draws, checks[i]);
+        snprintf(want, sizeof(want), "%u", gen_num_expected(draws[GEN_NUM_TYPE], draws[GEN_NUM_POINT], 1));
+        ok = sema_num_unit(checks[i], unit, sizeof(unit)) && sema_answers(clang, clang, dir, unit, true, NULL, want);
+    }
+    const SemaDriver ref_driver = {
+        .path = clang,
+        .linker = clang,
+    };
+    for (uint32_t i = 0; ok && i < BUSTER_SEMA_COUNT(planted); i += 1)
+    {
+        uint8_t draws[GEN_NUM_DRAWS] = { 0 };
+        (void)gen_num_prefix(draws, planted[i].number);
+        snprintf(want, sizeof(want), "%u", gen_num_expected(draws[GEN_NUM_TYPE], draws[GEN_NUM_POINT], 1));
+        SemaText got = { { 0 } };
+        ok = sema_num_unit(planted[i].number, unit, sizeof(unit)) &&
+             sema_replace_once(mutated, sizeof(mutated), unit, planted[i].find, planted[i].replace);
+        if (ok)
+        {
+            sema_compile(&ref_driver, dir, 0, mutated, true, NULL, NULL, &got);
+            ok = sema_outcome(want, got.bytes) == BUSTER_SEMA_WRONG_VALUE;
+        }
+    }
+    return sema_expect(ok, "num-v1 boundary hashes, planted off-by-ones and bounded unit");
+}
+
+static bool sema_test_limits(const char* self_path, const char* clang, const char* dir)
+{
+    static const struct
+    {
+        const char* name;
+        uint32_t hit_case;
+        uint32_t clean_case;
+        const char* want_msg;
+    } planted[] = {
+        { "limit-obo-tight", 36, 4, "refused below/at limit array-dims-row" },
+        { "limit-obo-loose", 65, 33, "accepted above limit fn-params" },
+        { "limit-obo-cli", 92, 60, "accepted above limit cli-inc-dirs" },
+        { "limit-obo-diag", 76, 44, "missing 'preprocessor #if nesting depth exceeded'" },
+        { "limit-obo-wrap", 42, 10, "got " },
+    };
+    char unit[BUSTER_SEMA_UNIT_BYTES];
+    char work[BUSTER_SEMA_PATH_BYTES];
+    char reason[BUSTER_SEMA_ANSWER_BYTES];
+    bool ok = !sema_limit_unit(1, unit, 16);
+    for (uint32_t n = 1; ok && n <= GEN_LIMIT_CASES; n += 1)
+    {
+        ok = sema_limit_unit(n, unit, sizeof(unit)) && strstr(unit, "lim_run(void)") != NULL;
+    }
+    const int wn = snprintf(work, sizeof(work), "%s/limits_self", dir);
+    ok = ok && wn > 0 && (size_t)wn < sizeof(work);
+    const SemaDriver sound_driver = {
+        .path = self_path,
+        .arguments = { "--fault-limit", "limit-sound", clang },
+        .argument_count = 3,
+        .linker = clang,
+    };
+    for (uint32_t n = 1; ok && n <= GEN_LIMIT_COUNT * GEN_LIMIT_POSITIONS; n += 1)
+    {
+        ok = sema_limit_case_check(&sound_driver, work, n, reason, sizeof(reason));
+        if (!ok)
+        {
+            fprintf(stderr, "sema self-test: limit-v1 sound case %u failed: %s\n", n, reason);
+        }
+    }
+    for (uint32_t i = 0; ok && i < BUSTER_SEMA_COUNT(planted); i += 1)
+    {
+        const SemaDriver faulty = {
+            .path = self_path,
+            .arguments = { "--fault-limit", planted[i].name, clang },
+            .argument_count = 3,
+            .linker = clang,
+        };
+        const bool caught = !sema_limit_case_check(&faulty, work, planted[i].hit_case, reason, sizeof(reason)) &&
+                            strstr(reason, planted[i].want_msg) != NULL;
+        const bool clean = sema_limit_case_check(&faulty, work, planted[i].clean_case, reason, sizeof(reason));
+        ok = caught && clean;
+        if (!ok)
+        {
+            fprintf(stderr, "sema self-test: limit-v1 planted %s failed (caught=%d clean=%d reason=%s)\n",
+                    planted[i].name, caught ? 1 : 0, clean ? 1 : 0, reason);
+        }
+    }
+    if (wn > 0 && (size_t)wn < sizeof(work))
+    {
+        sema_remove_dir(work, 4);
+    }
+    return sema_expect(ok, "limit-v1 registered limits, planted off-by-ones and bounded unit");
 }
 
 static bool sema_test_judge(void)
@@ -2831,6 +3357,8 @@ static int sema_self_test(const char* self_path, const char* clang)
     ok = ok && sema_test_scopes(clang, dir);
     ok = ok && sema_test_pp(clang, dir);
     ok = ok && sema_test_batch(self_path, clang, dir);
+    ok = ok && sema_test_num(clang, dir);
+    ok = ok && sema_test_limits(self_path, clang, dir);
     ok = sema_test_judge() && ok;
     ok = sema_test_files() && ok;
     ok = sema_test_wait() && ok;
@@ -2881,6 +3409,10 @@ int main(int argc, char** argv)
     {
         result = sema_faulty_batch_cc(argc, argv);
     }
+    else if (argc >= 4 && strcmp(argv[1], "--fault-limit") == 0)
+    {
+        result = sema_faulty_limit_cc(argc, argv);
+    }
     else
     {
         cpu_set_t cpus;
@@ -2927,6 +3459,11 @@ int main(int argc, char** argv)
             driver.linker = argv[3];
             result = sema_batch_check(&driver, argv[4], (uint32_t)jobs);
         }
+        else if (count == 5 && strcmp(argv[1], "--limits") == 0)
+        {
+            driver.linker = argv[3];
+            result = sema_limits_check(&driver, argv[4], (uint32_t)jobs);
+        }
         else if (count >= 4 && count <= 6 && strcmp(argv[1], "--unit") == 0)
         {
             result = sema_print_unit(count - 2, argv + 2);
@@ -2937,7 +3474,7 @@ int main(int argc, char** argv)
         }
         else
         {
-            fprintf(stderr, "usage: wf_sema --check DRIVER EXPECTED PICKS KNOWN CLANG | --list DRIVER EXPECTED PICKS KNOWN|- CLANG | --refresh CLANG GCC EXPECTED PICKS | --batch DRIVER CLANG A..B | --unit MATRIX ROW PLACE [OTHER_ROW] | --unit abi-v1|scope-v1|pp-v1|batch-v1 NUMBER | --self-test CLANG  [--jobs N] [-- DRIVER_ARGUMENT...]\n");
+            fprintf(stderr, "usage: wf_sema --check DRIVER EXPECTED PICKS KNOWN CLANG | --list DRIVER EXPECTED PICKS KNOWN|- CLANG | --refresh CLANG GCC EXPECTED PICKS | --batch DRIVER CLANG A..B | --limits DRIVER CLANG A..B | --unit MATRIX ROW PLACE [OTHER_ROW] | --unit abi-v1|scope-v1|pp-v1|batch-v1|num-v1|limit-v1 NUMBER | --self-test CLANG  [--jobs N] [-- DRIVER_ARGUMENT...]\n");
         }
     }
     return result;

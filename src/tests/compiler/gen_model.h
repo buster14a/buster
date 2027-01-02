@@ -4,10 +4,13 @@
 // function boundary. scope-v1 sends a record of the bindings read inside and after a statement.
 // pp-v1 exercises C17 macro rescanning, token pasting and stringification across the same forms.
 // batch-v1 checks object-byte and value isolation after another unit with different macros,
-// headers or flags in the same mode.
+// headers or flags in the same mode. num-v1 exercises integer endpoints/neighbors and IEEE-754
+// floating-point midpoints across all 14 scalar types in constant and runtime evaluation.
+// limit-v1 exercises each registered compiler limit just below, at and above its bound.
 #pragma once
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1592,6 +1595,1368 @@ static inline bool gen_batch_inject_leak(const char* name, const char* pre_text,
         }
     }
     return leaked;
+}
+
+// num-v1. All 14 shared scalar types crossed with 8 boundary points per type (zero, one, endpoints
+// and neighbors for the 11 integer types; hex, decimal, subnormal and integer-conversion IEEE-754
+// midpoints and neighbors for float, double and long double), compile-time constant vs runtime
+// evaluation, direct vs pointer read and argument vs return call positions.
+typedef struct GenNumPoint GenNumPoint;
+struct GenNumPoint
+{
+    const char* const_expr;
+    const char* rt_setup;
+    const char* rt_expr;
+    uint64_t lo;
+    uint64_t hi;
+};
+
+enum
+{
+    GEN_NUM_POINTS = 8,
+    GEN_NUM_EVALS = 2,
+    GEN_NUM_TYPE = 0,
+    GEN_NUM_POINT = 1,
+    GEN_NUM_EVAL = 2,
+    GEN_NUM_FORM = 3,
+    GEN_NUM_PLACE = 4,
+    GEN_NUM_SCALE = 5,
+    GEN_NUM_DRAWS = 6,
+    GEN_NUM_CASES = GEN_ABI_TYPES * GEN_NUM_POINTS * GEN_NUM_EVALS * GEN_ABI_FORMS * GEN_ABI_PLACES,
+};
+
+static const uint8_t gen_num_limits[GEN_NUM_DRAWS] = {
+    [GEN_NUM_TYPE] = GEN_ABI_TYPES,
+    [GEN_NUM_POINT] = GEN_NUM_POINTS,
+    [GEN_NUM_EVAL] = GEN_NUM_EVALS,
+    [GEN_NUM_FORM] = GEN_ABI_FORMS,
+    [GEN_NUM_PLACE] = GEN_ABI_PLACES,
+    [GEN_NUM_SCALE] = 7,
+};
+_Static_assert(GEN_NUM_CASES == 896, "Changing the case numbering needs a new mode");
+
+static const uint8_t gen_num_nbytes[GEN_ABI_TYPES] = {
+    [GEN_ABI_INT] = 4,
+    [GEN_ABI_LONG] = 8,
+    [GEN_ABI_UNSIGNED] = 4,
+    [GEN_ABI_ULONG] = 8,
+    [GEN_ABI_CHAR] = 1,
+    [GEN_ABI_UCHAR] = 1,
+    [GEN_ABI_SHORT] = 2,
+    [GEN_ABI_USHORT] = 2,
+    [GEN_ABI_BOOL] = 1,
+    [GEN_ABI_FLOAT] = 4,
+    [GEN_ABI_DOUBLE] = 8,
+    [GEN_ABI_INT128] = 16,
+    [GEN_ABI_UINT128] = 16,
+    [GEN_ABI_LDOUBLE] = 10,
+};
+
+static const GenNumPoint gen_num_points[GEN_ABI_TYPES][GEN_NUM_POINTS] = {
+    [GEN_ABI_INT] = {
+        { "0", "volatile int nz = 0;", "nz", UINT64_C(0x00000000), 0 },
+        { "1", "volatile int nz = 0;", "1 + nz", UINT64_C(0x00000001), 0 },
+        { "-1", "volatile int nz = 0;", "-1 + nz", UINT64_C(0xffffffff), 0 },
+        { "-2147483647 - 1", "volatile int nb = -2147483647;", "nb - 1", UINT64_C(0x80000000), 0 },
+        { "-2147483647", "volatile int nb = -2147483646;", "nb - 1", UINT64_C(0x80000001), 0 },
+        { "2147483646", "volatile int nb = 2147483645;", "nb + 1", UINT64_C(0x7ffffffe), 0 },
+        { "2147483647", "volatile int nb = 2147483646;", "nb + 1", UINT64_C(0x7fffffff), 0 },
+        { "-32769", "volatile int nb = -32768;", "nb - 1", UINT64_C(0xffff7fff), 0 },
+    },
+    [GEN_ABI_LONG] = {
+        { "0L", "volatile long nz = 0L;", "nz", UINT64_C(0x0000000000000000), 0 },
+        { "1L", "volatile long nz = 0L;", "1L + nz", UINT64_C(0x0000000000000001), 0 },
+        { "-1L", "volatile long nz = 0L;", "-1L + nz", UINT64_C(0xffffffffffffffff), 0 },
+        { "-9223372036854775807L - 1L", "volatile long nb = -9223372036854775807L;", "nb - 1L", UINT64_C(0x8000000000000000), 0 },
+        { "-9223372036854775807L", "volatile long nb = -9223372036854775806L;", "nb - 1L", UINT64_C(0x8000000000000001), 0 },
+        { "9223372036854775806L", "volatile long nb = 9223372036854775805L;", "nb + 1L", UINT64_C(0x7ffffffffffffffe), 0 },
+        { "9223372036854775807L", "volatile long nb = 9223372036854775806L;", "nb + 1L", UINT64_C(0x7fffffffffffffff), 0 },
+        { "2147483648L", "volatile long nb = 2147483647L;", "nb + 1L", UINT64_C(0x0000000080000000), 0 },
+    },
+    [GEN_ABI_UNSIGNED] = {
+        { "0U", "volatile unsigned nz = 0U;", "nz", UINT64_C(0x00000000), 0 },
+        { "1U", "volatile unsigned nz = 0U;", "1U + nz", UINT64_C(0x00000001), 0 },
+        { "65536U", "volatile unsigned nb = 65535U;", "nb + 1U", UINT64_C(0x00010000), 0 },
+        { "2147483647U", "volatile unsigned nb = 2147483648U;", "nb - 1U", UINT64_C(0x7fffffff), 0 },
+        { "2147483648U", "volatile unsigned nb = 2147483647U;", "nb + 1U", UINT64_C(0x80000000), 0 },
+        { "2147483649U", "volatile unsigned nb = 2147483648U;", "nb + 1U", UINT64_C(0x80000001), 0 },
+        { "4294967294U", "volatile unsigned nb = 0U;", "nb - 2U", UINT64_C(0xfffffffe), 0 },
+        { "4294967295U", "volatile unsigned nb = 0U;", "nb - 1U", UINT64_C(0xffffffff), 0 },
+    },
+    [GEN_ABI_ULONG] = {
+        { "0UL", "volatile unsigned long nz = 0UL;", "nz", UINT64_C(0x0000000000000000), 0 },
+        { "1UL", "volatile unsigned long nz = 0UL;", "1UL + nz", UINT64_C(0x0000000000000001), 0 },
+        { "4294967296UL", "volatile unsigned long nb = 4294967295UL;", "nb + 1UL", UINT64_C(0x0000000100000000), 0 },
+        { "9223372036854775807UL", "volatile unsigned long nb = 9223372036854775808UL;", "nb - 1UL", UINT64_C(0x7fffffffffffffff), 0 },
+        { "9223372036854775808UL", "volatile unsigned long nb = 9223372036854775807UL;", "nb + 1UL", UINT64_C(0x8000000000000000), 0 },
+        { "9223372036854775809UL", "volatile unsigned long nb = 9223372036854775808UL;", "nb + 1UL", UINT64_C(0x8000000000000001), 0 },
+        { "18446744073709551614UL", "volatile unsigned long nb = 0UL;", "nb - 2UL", UINT64_C(0xfffffffffffffffe), 0 },
+        { "18446744073709551615UL", "volatile unsigned long nb = 0UL;", "nb - 1UL", UINT64_C(0xffffffffffffffff), 0 },
+    },
+    [GEN_ABI_CHAR] = {
+        { "(signed char)0", "volatile int nz = 0;", "(signed char)nz", UINT64_C(0x00), 0 },
+        { "(signed char)1", "volatile int nz = 0;", "(signed char)(1 + nz)", UINT64_C(0x01), 0 },
+        { "(signed char)-1", "volatile int nz = 0;", "(signed char)(-1 + nz)", UINT64_C(0xff), 0 },
+        { "(signed char)-128", "volatile int nb = -127;", "(signed char)(nb - 1)", UINT64_C(0x80), 0 },
+        { "(signed char)-127", "volatile int nb = -126;", "(signed char)(nb - 1)", UINT64_C(0x81), 0 },
+        { "(signed char)126", "volatile int nb = 125;", "(signed char)(nb + 1)", UINT64_C(0x7e), 0 },
+        { "(signed char)127", "volatile int nb = 126;", "(signed char)(nb + 1)", UINT64_C(0x7f), 0 },
+        { "(signed char)-2", "volatile int nb = -1;", "(signed char)(nb - 1)", UINT64_C(0xfe), 0 },
+    },
+    [GEN_ABI_UCHAR] = {
+        { "(unsigned char)0", "volatile unsigned nz = 0U;", "(unsigned char)nz", UINT64_C(0x00), 0 },
+        { "(unsigned char)1", "volatile unsigned nz = 0U;", "(unsigned char)(1U + nz)", UINT64_C(0x01), 0 },
+        { "(unsigned char)2", "volatile unsigned nb = 1U;", "(unsigned char)(nb + 1U)", UINT64_C(0x02), 0 },
+        { "(unsigned char)127", "volatile unsigned nb = 128U;", "(unsigned char)(nb - 1U)", UINT64_C(0x7f), 0 },
+        { "(unsigned char)128", "volatile unsigned nb = 127U;", "(unsigned char)(nb + 1U)", UINT64_C(0x80), 0 },
+        { "(unsigned char)129", "volatile unsigned nb = 128U;", "(unsigned char)(nb + 1U)", UINT64_C(0x81), 0 },
+        { "(unsigned char)254", "volatile unsigned nb = 256U;", "(unsigned char)(nb - 2U)", UINT64_C(0xfe), 0 },
+        { "(unsigned char)255", "volatile unsigned nb = 0U;", "(unsigned char)(nb - 1U)", UINT64_C(0xff), 0 },
+    },
+    [GEN_ABI_SHORT] = {
+        { "(short)0", "volatile int nz = 0;", "(short)nz", UINT64_C(0x0000), 0 },
+        { "(short)1", "volatile int nz = 0;", "(short)(1 + nz)", UINT64_C(0x0001), 0 },
+        { "(short)-1", "volatile int nz = 0;", "(short)(-1 + nz)", UINT64_C(0xffff), 0 },
+        { "(short)-32768", "volatile int nb = -32767;", "(short)(nb - 1)", UINT64_C(0x8000), 0 },
+        { "(short)-32767", "volatile int nb = -32766;", "(short)(nb - 1)", UINT64_C(0x8001), 0 },
+        { "(short)32766", "volatile int nb = 32765;", "(short)(nb + 1)", UINT64_C(0x7ffe), 0 },
+        { "(short)32767", "volatile int nb = 32766;", "(short)(nb + 1)", UINT64_C(0x7fff), 0 },
+        { "(short)-129", "volatile int nb = -128;", "(short)(nb - 1)", UINT64_C(0xff7f), 0 },
+    },
+    [GEN_ABI_USHORT] = {
+        { "(unsigned short)0", "volatile unsigned nz = 0U;", "(unsigned short)nz", UINT64_C(0x0000), 0 },
+        { "(unsigned short)1", "volatile unsigned nz = 0U;", "(unsigned short)(1U + nz)", UINT64_C(0x0001), 0 },
+        { "(unsigned short)256", "volatile unsigned nb = 255U;", "(unsigned short)(nb + 1U)", UINT64_C(0x0100), 0 },
+        { "(unsigned short)32767", "volatile unsigned nb = 32768U;", "(unsigned short)(nb - 1U)", UINT64_C(0x7fff), 0 },
+        { "(unsigned short)32768", "volatile unsigned nb = 32767U;", "(unsigned short)(nb + 1U)", UINT64_C(0x8000), 0 },
+        { "(unsigned short)32769", "volatile unsigned nb = 32768U;", "(unsigned short)(nb + 1U)", UINT64_C(0x8001), 0 },
+        { "(unsigned short)65534", "volatile unsigned nb = 65536U;", "(unsigned short)(nb - 2U)", UINT64_C(0xfffe), 0 },
+        { "(unsigned short)65535", "volatile unsigned nb = 0U;", "(unsigned short)(nb - 1U)", UINT64_C(0xffff), 0 },
+    },
+    [GEN_ABI_BOOL] = {
+        { "(_Bool)0", "volatile int nb = 0;", "(_Bool)nb", UINT64_C(0x00), 0 },
+        { "(_Bool)1", "volatile int nb = 1;", "(_Bool)nb", UINT64_C(0x01), 0 },
+        { "(_Bool)2", "volatile int nb = 2;", "(_Bool)nb", UINT64_C(0x01), 0 },
+        { "(_Bool)-1", "volatile int nb = -1;", "(_Bool)nb", UINT64_C(0x01), 0 },
+        { "(_Bool)256", "volatile int nb = 256;", "(_Bool)nb", UINT64_C(0x01), 0 },
+        { "(_Bool)4294967296UL", "volatile unsigned long nb = 4294967296UL;", "(_Bool)nb", UINT64_C(0x01), 0 },
+        { "(_Bool)0.5", "volatile double nb = 0.5;", "(_Bool)nb", UINT64_C(0x01), 0 },
+        { "(_Bool)-0.0", "volatile double nb = -0.0;", "(_Bool)nb", UINT64_C(0x00), 0 },
+    },
+    [GEN_ABI_FLOAT] = {
+        { "0x1.000001p0f", "volatile float na = 1.0f; volatile float nh = 0x1p-24f;", "na + nh", UINT64_C(0x3f800000), 0 },
+        { "0x1.000003p0f", "volatile float na = 0x1.000002p0f; volatile float nh = 0x1p-24f;", "na + nh", UINT64_C(0x3f800002), 0 },
+        { "0x1.000001000001p0f", "volatile double nx = 0x1.000001000001p0;", "(float)nx", UINT64_C(0x3f800001), 0 },
+        { "1.000000059604644775390625f", "volatile float na = -1.0f; volatile float nh = 0x1p-24f;", "-(na - nh)", UINT64_C(0x3f800000), 0 },
+        { "1.000000178813934326171875f", "volatile float na = -0x1.000002p0f; volatile float nh = 0x1p-24f;", "-(na - nh)", UINT64_C(0x3f800002), 0 },
+        { "1.00000005960464477539062500001f", "volatile float na = 0.5f; volatile float nb = 0x1.000003p-1f;", "na + nb", UINT64_C(0x3f800001), 0 },
+        { "0x1.000001p-150f", "volatile double nx = 0x1.000001p-150;", "(float)nx", UINT64_C(0x00000001), 0 },
+        { "(float)((1U << 24) + 3U)", "volatile unsigned nu = (1U << 24) + 3U;", "(float)nu", UINT64_C(0x4b800002), 0 },
+    },
+    [GEN_ABI_DOUBLE] = {
+        { "0x1.00000000000008p0", "volatile double na = 1.0; volatile double nh = 0x1p-53;", "na + nh", UINT64_C(0x3ff0000000000000), 0 },
+        { "0x1.00000000000018p0", "volatile double na = 0x1.0000000000001p0; volatile double nh = 0x1p-53;", "na + nh", UINT64_C(0x3ff0000000000002), 0 },
+        { "0x1.0000000000000802p0", "volatile long double nx = 0x1.0000000000000802p0L;", "(double)nx", UINT64_C(0x3ff0000000000001), 0 },
+        { "1.00000000000000011102230246251565404236316680908203125", "volatile double na = -1.0; volatile double nh = 0x1p-53;", "-(na - nh)", UINT64_C(0x3ff0000000000000), 0 },
+        { "1.00000000000000033306690738754696212708950042724609375", "volatile double na = -0x1.0000000000001p0; volatile double nh = 0x1p-53;", "-(na - nh)", UINT64_C(0x3ff0000000000002), 0 },
+        { "1.000000000000000111022302462515654042363166809082031250001", "volatile double na = 0.5; volatile double nb = 0x1.00000000000018p-1;", "na + nb", UINT64_C(0x3ff0000000000001), 0 },
+        { "0x1.000001p-1075", "volatile long double nx = 0x1.000001p-1075L;", "(double)nx", UINT64_C(0x0000000000000001), 0 },
+        { "(double)((1UL << 53) + 3UL)", "volatile unsigned long nu = (1UL << 53) + 3UL;", "(double)nu", UINT64_C(0x4340000000000002), 0 },
+    },
+    [GEN_ABI_INT128] = {
+        { "(T)0", "volatile T nz = 0;", "nz", UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000) },
+        { "(T)1", "volatile T nz = 0;", "(T)1 + nz", UINT64_C(0x0000000000000001), UINT64_C(0x0000000000000000) },
+        { "(T)-1", "volatile T nz = 0;", "(T)-1 + nz", UINT64_C(0xffffffffffffffff), UINT64_C(0xffffffffffffffff) },
+        { "(-(((T)1 << 126) - 1) * 2 - 2)", "volatile T nb = (-(((T)1 << 126) - 1) * 2 - 1);", "nb - 1", UINT64_C(0x0000000000000000), UINT64_C(0x8000000000000000) },
+        { "(-(((T)1 << 126) - 1) * 2 - 1)", "volatile T nb = (-(((T)1 << 126) - 1) * 2);", "nb - 1", UINT64_C(0x0000000000000001), UINT64_C(0x8000000000000000) },
+        { "((((T)1 << 126) - 1) * 2)", "volatile T nb = ((((T)1 << 126) - 1) * 2 - 1);", "nb + 1", UINT64_C(0xfffffffffffffffe), UINT64_C(0x7fffffffffffffff) },
+        { "((((T)1 << 126) - 1) * 2 + 1)", "volatile T nb = ((((T)1 << 126) - 1) * 2);", "nb + 1", UINT64_C(0xffffffffffffffff), UINT64_C(0x7fffffffffffffff) },
+        { "((T)1 << 63)", "volatile T nb = (((T)1 << 63) - 1);", "nb + 1", UINT64_C(0x8000000000000000), UINT64_C(0x0000000000000000) },
+    },
+    [GEN_ABI_UINT128] = {
+        { "(T)0", "volatile T nz = 0;", "nz", UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000) },
+        { "(T)1", "volatile T nz = 0;", "(T)1 + nz", UINT64_C(0x0000000000000001), UINT64_C(0x0000000000000000) },
+        { "((T)1 << 64)", "volatile T nb = (((T)1 << 64) - 1);", "nb + 1", UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000001) },
+        { "(((T)1 << 127) - 1)", "volatile T nb = ((T)1 << 127);", "nb - 1", UINT64_C(0xffffffffffffffff), UINT64_C(0x7fffffffffffffff) },
+        { "((T)1 << 127)", "volatile T nb = (((T)1 << 127) - 1);", "nb + 1", UINT64_C(0x0000000000000000), UINT64_C(0x8000000000000000) },
+        { "(((T)1 << 127) + 1)", "volatile T nb = ((T)1 << 127);", "nb + 1", UINT64_C(0x0000000000000001), UINT64_C(0x8000000000000000) },
+        { "(~(T)0 - 1)", "volatile T nb = 0;", "nb - 2", UINT64_C(0xfffffffffffffffe), UINT64_C(0xffffffffffffffff) },
+        { "(~(T)0)", "volatile T nb = 0;", "nb - 1", UINT64_C(0xffffffffffffffff), UINT64_C(0xffffffffffffffff) },
+    },
+    [GEN_ABI_LDOUBLE] = {
+        { "0x1.0000000000000001p0L", "volatile long double na = 1.0L; volatile long double nh = 0x1p-64L;", "na + nh", UINT64_C(0x8000000000000000), UINT64_C(0x3fff) },
+        { "0x1.0000000000000003p0L", "volatile long double na = 0x1.0000000000000002p0L; volatile long double nh = 0x1p-64L;", "na + nh", UINT64_C(0x8000000000000002), UINT64_C(0x3fff) },
+        { "0x1.0000000000000001000001p0L", "volatile long double na = 1.0L; volatile long double nh = 0x1.0000000000000002p-64L;", "na + nh", UINT64_C(0x8000000000000001), UINT64_C(0x3fff) },
+        { "1.0000000000000000000542101086242752217003726400434970855712890625L", "volatile long double na = -1.0L; volatile long double nh = 0x1p-64L;", "-(na - nh)", UINT64_C(0x8000000000000000), UINT64_C(0x3fff) },
+        { "1.0000000000000000001626303258728256651011179201304912567138671875L", "volatile long double na = -0x1.0000000000000002p0L; volatile long double nh = 0x1p-64L;", "-(na - nh)", UINT64_C(0x8000000000000002), UINT64_C(0x3fff) },
+        { "1.0000000000000000000542101086242752217003726400434970855712890625001L", "volatile long double na = 0.5L; volatile long double nb = 0x1.0000000000000003p-1L;", "na + nb", UINT64_C(0x8000000000000001), UINT64_C(0x3fff) },
+        { "0x1.000001p-16446L", "volatile long double na = 0x1.000001p-16382L; volatile long double nb = 0x1p-64L;", "na * nb", UINT64_C(0x0000000000000001), UINT64_C(0x0000) },
+        { "(long double)((__extension__(unsigned __int128)1 << 64) + 3)", "__extension__ volatile unsigned __int128 nu = (__extension__(unsigned __int128)1 << 64) + 3;", "(long double)nu", UINT64_C(0x8000000000000002), UINT64_C(0x403f) },
+    },
+};
+
+static inline uint32_t gen_num_prefix(uint8_t* draws, uint32_t number)
+{
+    uint32_t index = number == 0 ? GEN_NUM_CASES - 1 : (number - 1) % GEN_NUM_CASES;
+    for (uint32_t i = 0; i < GEN_NUM_SCALE; i += 1)
+    {
+        draws[i] = index % gen_num_limits[i];
+        index /= gen_num_limits[i];
+    }
+    return GEN_NUM_SCALE;
+}
+
+static inline uint32_t gen_num_expected(uint32_t type, uint32_t point, uint32_t step)
+{
+    const GenNumPoint* const pt = &gen_num_points[type % GEN_ABI_TYPES][point % GEN_NUM_POINTS];
+    const uint32_t nb = gen_num_nbytes[type % GEN_ABI_TYPES];
+    uint64_t hash = 1;
+    for (uint32_t k = 0; k < nb; k += 1)
+    {
+        const uint64_t word = k < 8 ? pt->lo : pt->hi;
+        const uint8_t byte = (uint8_t)((word >> (8 * (k & 7))) & 0xff);
+        hash = (hash * 131 + byte) % 1000000007;
+    }
+    return (uint32_t)((hash * 131 + step) % 1000000007);
+}
+
+typedef struct GenNumCase GenNumCase;
+struct GenNumCase
+{
+    char text[1024];
+    uint32_t expected;
+    uint8_t type;
+    uint8_t point;
+    uint8_t eval;
+    uint8_t slot;
+};
+
+static inline bool gen_num_case(GenNumCase* out, const uint8_t* draws)
+{
+    const uint32_t type = draws[GEN_NUM_TYPE];
+    const uint32_t point = draws[GEN_NUM_POINT];
+    const uint32_t eval = draws[GEN_NUM_EVAL];
+    const uint32_t form = draws[GEN_NUM_FORM];
+    const uint32_t step = 1 + draws[GEN_NUM_SCALE];
+    const GenNumPoint* const pt = &gen_num_points[type][point];
+    const char* const spelling = gen_abi_types[type].spelling;
+    const char* const ext = (type == GEN_ABI_INT128 || type == GEN_ABI_UINT128) ? "__extension__ " : "";
+    const uint32_t nb = gen_num_nbytes[type];
+    const char* const read = form == 0 ? "T nr = nv;" : "T *npv = &nv; T nr = *npv;";
+    out->type = (uint8_t)type;
+    out->point = (uint8_t)point;
+    out->eval = (uint8_t)eval;
+    out->slot = gen_abi_places[draws[GEN_NUM_PLACE]].slot;
+    out->expected = gen_num_expected(type, point, step);
+    int n = -1;
+    if (eval == 0)
+    {
+        n = snprintf(out->text, sizeof(out->text),
+                     "%stypedef %s T; static const T nc = %s; T nv = nc; %s "
+                     "unsigned char nb_arr[%u]; memcpy(nb_arr, &nr, %u); "
+                     "unsigned long h = 1; for (unsigned long k = 0; k < %u; k += 1) h = (h * 131 + nb_arr[k]) %% 1000000007; "
+                     "unsigned long trace = (h * 131 + %uUL) %% 1000000007; ",
+                     ext, spelling, pt->const_expr, read, nb, nb, nb, step);
+    }
+    else
+    {
+        n = snprintf(out->text, sizeof(out->text),
+                     "%stypedef %s T; %s T nv = %s; %s "
+                     "unsigned char nb_arr[%u]; memcpy(nb_arr, &nr, %u); "
+                     "unsigned long h = 1; for (unsigned long k = 0; k < %u; k += 1) h = (h * 131 + nb_arr[k]) %% 1000000007; "
+                     "unsigned long trace = (h * 131 + %uUL) %% 1000000007; ",
+                     ext, spelling, pt->rt_setup, pt->rt_expr, read, nb, nb, nb, step);
+    }
+    return n > 0 && (size_t)n < sizeof(out->text);
+}
+
+// limit-v1. Shared registry of 32 Wavefront compiler limits, each exercised just below, at and
+// above its bound across direct vs pointer reads and argument vs return call positions.
+typedef struct GenLimitEntry GenLimitEntry;
+struct GenLimitEntry
+{
+    const char* name;
+    const char* macro;
+    uint32_t below;
+    uint32_t at;
+    uint32_t above;
+    const char* diag;
+    bool uses_cli;
+    bool uses_headers;
+};
+
+static const GenLimitEntry gen_limit_registry[] = {
+    { "fn-params", "BUSTER_WF_MAX_PARAMS", 127, 128, 129, "function parameter count exceeds BUSTER_WF_MAX_PARAMS", false, false },
+    { "call-args", "BUSTER_WF_MAX_PARAMS", 127, 128, 129, "call argument count exceeds BUSTER_WF_MAX_PARAMS", false, false },
+    { "pp-params", "BUSTER_WF_PP_MAX_PARAMS", 127, 128, 129, "a macro has more than 128 parameters", false, false },
+    { "array-dims-row", "BUSTER_WF_MAX_DIMS", 15, 16, 17, "a declarator with more than sixteen array dimensions in a row is not supported", false, false },
+    { "array-dims-total", "BUSTER_WF_DECL_DIMS", 63, 64, 65, "a declarator with more than 64 array dimensions is not supported", false, false },
+    { "qualified-stars", "BUSTER_WF_QUALIFIED_STARS", 15, 16, 17, "a qualifier behind more than sixteen pointers in a row is not supported", false, false },
+    { "decl-parens", "BUSTER_WF_DECL_LEVELS - 1", 62, 63, 64, "a declarator with more than 63 parentheses inside one another is not supported", false, false },
+    { "struct-nest", "BUSTER_WF_STRUCT_NEST_MAX", 63, 64, 65, "struct nesting depth exceeded", false, false },
+    { "paren-depth", "BUSTER_WF_PLACE_DEPTHS - 1", 254, 255, 256, "parentheses nested 256 or more levels deep", false, false },
+    { "brace-depth", "BUSTER_WF_PLACE_DEPTHS - 2", 252, 253, 254, "braces nested 255 or more levels deep", false, false },
+    { "expr-stack", "BUSTER_WF_EXPR_OSP_LIMIT + 1", 62, 63, 64, "expression stack capacity exceeded", false, false },
+    { "pp-if-depth", "pp_if_stack", 63, 64, 65, "preprocessor #if nesting depth exceeded", false, false },
+    { "include-depth", "BUSTER_WF_MAX_INC_DEPTH - 1", 62, 63, 64, "include nesting depth exceeded", false, true },
+    { "pragma-pack-stack", "pragma_pack_stk", 15, 16, 17, "pragma pack stack overflow", false, false },
+    { "pragma-vis-stack", "pragma_visibility_stk", 15, 16, 17, "#pragma GCC visibility push stack overflow", false, false },
+    { "push-macro-stack", "BUSTER_WF_MAX_PUSH_MACROS", 127, 128, 129, "pragma push_macro stack overflow", false, false },
+    { "pragma-weak", "BUSTER_WF_MAX_PRAGMA_WEAK", 63, 64, 65, "more than 64 names made weak by #pragma weak", false, false },
+    { "init-fns", "BUSTER_WF_MAX_INIT_FNS", 63, 64, 65, "more than 64 constructor and destructor functions in one unit", false, false },
+    { "extra-sections", "BUSTER_WF_MAX_EXTRA_SECS", 31, 32, 33, "more than 32 sections added by attributes in one unit", false, false },
+    { "section-objs", "BUSTER_WF_MAX_SEC_OBJS", 255, 256, 257, "more than 256 objects placed by the section attribute in one unit", false, false },
+    { "align-bytes", "wf_req_align_check_cold", 2048, 4096, 8192, "requested alignment above 4096 is not supported", false, false },
+    { "vector-bytes", "BUSTER_WF_MAX_VECTOR", 2048, 4096, 8192, "a vector of more than 4096 bytes is not supported", false, false },
+    { "offsetof-dyn", "wf_offsetof_dyn_subscripts", 7, 8, 9, "an offsetof with more than eight subscripts that are not constant is not supported", false, false },
+    { "desig-ranges", "BUSTER_WF_INIT_RANGES", 2, 3, 4, "more than three ranges in one designator are not supported", false, false },
+    { "cleanups", "BUSTER_WF_MAX_CLEANUPS", 511, 512, 513, "more than 512 cleanup variables and arrays of variable length in scope at once", false, false },
+    { "sym-aliases", "BUSTER_WF_MAX_SYM_ALIASES", 255, 256, 257, "symbol alias table capacity exceeded", false, false },
+    { "fn-aligns", "BUSTER_WF_MAX_FN_ALIGNS", 1023, 1024, 1025, "more than 1024 functions with the aligned attribute in one unit", false, false },
+    { "cli-inc-dirs", "BUSTER_WF_MAX_INC_DIRS", 63, 64, 65, "too many include directories (64 at most)", true, false },
+    { "cli-undefs", "BUSTER_WF_CLI_MAX_UNDEFS", 63, 64, 65, "too many -U names (64 at most)", true, false },
+    { "cli-includes", "BUSTER_WF_CLI_MAX_INCLUDES", 15, 16, 17, "too many -include files (16 at most)", true, true },
+    { "cli-dep-targets", "BUSTER_WF_CLI_MAX_TARGETS", 15, 16, 17, "too many depfile targets (16 at most)", true, false },
+    { "cli-defines", "BUSTER_WF_MAX_CLI_DEFS", 253, 254, 255, "too many -D definitions (254 at most)", true, false },
+};
+
+enum
+{
+    GEN_LIMIT_ENTRY = 0,
+    GEN_LIMIT_POS = 1,
+    GEN_LIMIT_FORM = 2,
+    GEN_LIMIT_PLACE = 3,
+    GEN_LIMIT_SCALE = 4,
+    GEN_LIMIT_DRAWS = 5,
+    GEN_LIMIT_COUNT = BUSTER_ARRAY_LENGTH(gen_limit_registry),
+    GEN_LIMIT_POSITIONS = 3,
+    GEN_LIMIT_CASES = GEN_LIMIT_COUNT * GEN_LIMIT_POSITIONS * GEN_ABI_FORMS * GEN_ABI_PLACES,
+};
+
+static const uint8_t gen_limit_limits[GEN_LIMIT_DRAWS] = {
+    [GEN_LIMIT_ENTRY] = GEN_LIMIT_COUNT,
+    [GEN_LIMIT_POS] = GEN_LIMIT_POSITIONS,
+    [GEN_LIMIT_FORM] = GEN_ABI_FORMS,
+    [GEN_LIMIT_PLACE] = GEN_ABI_PLACES,
+    [GEN_LIMIT_SCALE] = 7,
+};
+_Static_assert(GEN_LIMIT_COUNT == 32 && GEN_LIMIT_CASES == 384, "Changing the case numbering needs a new mode");
+
+static inline uint32_t gen_limit_prefix(uint8_t* draws, uint32_t number)
+{
+    uint32_t index = number == 0 ? GEN_LIMIT_CASES - 1 : (number - 1) % GEN_LIMIT_CASES;
+    for (uint32_t i = 0; i < GEN_LIMIT_SCALE; i += 1)
+    {
+        draws[i] = index % gen_limit_limits[i];
+        index /= gen_limit_limits[i];
+    }
+    return GEN_LIMIT_SCALE;
+}
+
+static inline uint32_t gen_limit_count_for(uint32_t entry, uint32_t pos)
+{
+    const GenLimitEntry* const e = &gen_limit_registry[entry % GEN_LIMIT_COUNT];
+    return pos == 0 ? e->below : pos == 1 ? e->at : e->above;
+}
+
+static inline uint32_t gen_limit_expected(uint32_t entry, uint32_t pos, uint32_t step)
+{
+    const uint32_t n = gen_limit_count_for(entry, pos);
+    uint32_t base = 0;
+    if (entry == 0)
+    {
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            base += (i % 7) + 1;
+        }
+    }
+    else if (entry == 1)
+    {
+        base = n - 1;
+        for (uint32_t i = 0; i + 1 < n; i += 1)
+        {
+            base += (i % 7) + 1;
+        }
+    }
+    else if (entry == 2)
+    {
+        base = 1 + ((n - 1) % 5) + 1 + n;
+    }
+    else if (entry == 3)
+    {
+        base = 7 + n;
+    }
+    else if (entry == 4 || entry == 5)
+    {
+        base = 8 + n;
+    }
+    else if (entry == 6)
+    {
+        base = 11 + n;
+    }
+    else if (entry == 7)
+    {
+        base = 13 + n;
+    }
+    else if (entry == 8)
+    {
+        base = 17 + n;
+    }
+    else if (entry == 9)
+    {
+        base = 19 + n;
+    }
+    else if (entry == 10)
+    {
+        base = 23 + n;
+    }
+    else if (entry == 11)
+    {
+        base = 29 + n;
+    }
+    else if (entry == 12)
+    {
+        base = 59 + n;
+    }
+    else if (entry == 13)
+    {
+        base = 5 + n;
+    }
+    else if (entry == 14)
+    {
+        base = 31 + n;
+    }
+    else if (entry == 15)
+    {
+        base = 37 + n;
+    }
+    else if (entry == 16)
+    {
+        base = 2 + n;
+    }
+    else if (entry == 17)
+    {
+        base = n;
+    }
+    else if (entry == 18)
+    {
+        base = 1 + n;
+    }
+    else if (entry == 19)
+    {
+        base = 3 + n;
+    }
+    else if (entry == 20)
+    {
+        base = 141 + n;
+    }
+    else if (entry == 21)
+    {
+        base = n;
+    }
+    else if (entry == 22)
+    {
+        base = ((uint32_t)1 << n) - 1;
+    }
+    else if (entry == 23)
+    {
+        base = 43 + n;
+    }
+    else if (entry == 24)
+    {
+        base = n;
+    }
+    else if (entry == 25)
+    {
+        base = 106 + n;
+    }
+    else if (entry == 26)
+    {
+        base = 3 + n;
+    }
+    else if (entry == 27)
+    {
+        base = 61 + n;
+    }
+    else if (entry == 28)
+    {
+        base = 62 + n;
+    }
+    else if (entry == 29)
+    {
+        base = 64 + n;
+    }
+    else if (entry == 30)
+    {
+        base = 64 + n;
+    }
+    else
+    {
+        base = 67 + n;
+    }
+    return base * 10 + step;
+}
+
+typedef struct GenLimitBuf GenLimitBuf;
+struct GenLimitBuf
+{
+    char* data;
+    size_t len;
+    size_t cap;
+    bool ok;
+};
+
+static inline void __attribute__((format(printf, 2, 3))) gen_limit_put(GenLimitBuf* b, const char* fmt, ...)
+{
+    if (b->ok)
+    {
+        va_list args;
+        va_start(args, fmt);
+        const int n = vsnprintf(b->data + b->len, b->cap - b->len, fmt, args);
+        va_end(args);
+        if (n < 0 || (size_t)n >= b->cap - b->len)
+        {
+            b->ok = false;
+        }
+        else
+        {
+            b->len += (size_t)n;
+        }
+    }
+}
+
+static inline void gen_limit_repeat_str(GenLimitBuf* b, const char* s, uint32_t count)
+{
+    for (uint32_t i = 0; b->ok && i < count; i += 1)
+    {
+        gen_limit_put(b, "%s", s);
+    }
+}
+
+// Expands MNAME COUNT times using a binary/octal macro ladder so high-count limits stay compact.
+static inline void gen_limit_repeat_macro(GenLimitBuf* b, const char* mname, uint32_t count)
+{
+    static const uint32_t sizes[6] = { 64, 16, 8, 4, 2, 1 };
+    static const char* const names[6] = { "LIM_R64", "LIM_R16", "LIM_R8", "LIM_R4", "LIM_R2", NULL };
+    gen_limit_put(b,
+                  "#define LIM_R2(p) %s(p##a) %s(p##b)\n"
+                  "#define LIM_R4(p) LIM_R2(p##a) LIM_R2(p##b)\n"
+                  "#define LIM_R8(p) LIM_R4(p##a) LIM_R4(p##b)\n"
+                  "#define LIM_R16(p) LIM_R8(p##a) LIM_R8(p##b)\n"
+                  "#define LIM_R64(p) LIM_R16(p##a) LIM_R16(p##b) LIM_R16(p##c) LIM_R16(p##d)\n",
+                  mname, mname);
+    uint32_t rem = count;
+    uint32_t idx = 0;
+    for (uint32_t s = 0; b->ok && s < 6; s += 1)
+    {
+        const char* const call = names[s] != NULL ? names[s] : mname;
+        while (b->ok && rem >= sizes[s])
+        {
+            gen_limit_put(b, "%s(k%u_)\n", call, idx);
+            idx += 1;
+            rem -= sizes[s];
+        }
+    }
+    gen_limit_put(b, "#undef LIM_R64\n#undef LIM_R16\n#undef LIM_R8\n#undef LIM_R4\n#undef LIM_R2\n");
+}
+
+typedef struct GenLimitCase GenLimitCase;
+struct GenLimitCase
+{
+    char prologue[12288];
+    char body[512];
+    uint32_t expected;
+    uint32_t count;
+    uint8_t entry;
+    uint8_t pos;
+    uint8_t slot;
+};
+
+static inline bool gen_limit_case(GenLimitCase* out, const uint8_t* draws)
+{
+    const uint32_t entry = draws[GEN_LIMIT_ENTRY];
+    const uint32_t pos = draws[GEN_LIMIT_POS];
+    const uint32_t form = draws[GEN_LIMIT_FORM];
+    const uint32_t step = 1 + draws[GEN_LIMIT_SCALE];
+    const uint32_t n = gen_limit_count_for(entry, pos);
+    out->entry = (uint8_t)entry;
+    out->pos = (uint8_t)pos;
+    out->count = n;
+    out->slot = gen_abi_places[draws[GEN_LIMIT_PLACE]].slot;
+    out->expected = gen_limit_expected(entry, pos, step);
+    out->prologue[0] = '\0';
+    GenLimitBuf b = {
+        .data = out->prologue,
+        .len = 0,
+        .cap = sizeof(out->prologue),
+        .ok = true,
+    };
+    if (entry == 0)
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) int lim_fn(");
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            gen_limit_put(&b, "%sint p%u", i > 0 ? ", " : "", i);
+        }
+        gen_limit_put(&b, ") { return ");
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            gen_limit_put(&b, "%sp%u", i > 0 ? " + " : "", i);
+        }
+        gen_limit_put(&b, "; }\nstatic __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)lim_fn(");
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            gen_limit_put(&b, "%s%u", i > 0 ? ", " : "", (i % 7) + 1);
+        }
+        gen_limit_put(&b, "); }\n");
+    }
+    else if (entry == 1)
+    {
+        gen_limit_put(&b,
+                      "static __attribute__((noinline)) int lim_vfn(int c, ...) { __builtin_va_list ap; __builtin_va_start(ap, c); "
+                      "int s = c; for (int i = 0; i < c; i += 1) s += __builtin_va_arg(ap, int); __builtin_va_end(ap); return s; }\n"
+                      "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)lim_vfn(%u",
+                      n - 1);
+        for (uint32_t i = 0; i + 1 < n; i += 1)
+        {
+            gen_limit_put(&b, ", %u", (i % 7) + 1);
+        }
+        gen_limit_put(&b, "); }\n");
+    }
+    else if (entry == 2)
+    {
+        gen_limit_put(&b, "#define LIM_M(");
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            gen_limit_put(&b, "%sp%u", i > 0 ? ", " : "", i);
+        }
+        gen_limit_put(&b, ") ((p0) + (p%u) + %u)\n"
+                          "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)LIM_M(",
+                      n - 1, n);
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            gen_limit_put(&b, "%s%u", i > 0 ? ", " : "", (i % 5) + 1);
+        }
+        gen_limit_put(&b, "); }\n#undef LIM_M\n");
+    }
+    else if (entry == 3)
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { int lim_da");
+        gen_limit_repeat_str(&b, "[1]", n);
+        gen_limit_put(&b, "; lim_da");
+        gen_limit_repeat_str(&b, "[0]", n);
+        gen_limit_put(&b, " = %u; return (unsigned long)lim_da", 7 + n);
+        gen_limit_repeat_str(&b, "[0]", n);
+        gen_limit_put(&b, "; }\n");
+    }
+    else if (entry == 4)
+    {
+        char cur[512] = "lim_dt";
+        char nxt[512];
+        uint32_t rem = n;
+        while (b.ok && rem > 0)
+        {
+            const uint32_t k = rem > 16 ? 16 : rem;
+            size_t pos_n = (size_t)snprintf(nxt, sizeof(nxt), "(*%s)", cur);
+            for (uint32_t j = 0; j < k && pos_n + 4 < sizeof(nxt); j += 1)
+            {
+                memcpy(nxt + pos_n, "[1]", 4);
+                pos_n += 3;
+            }
+            if (pos_n + 1 >= sizeof(nxt))
+            {
+                b.ok = false;
+            }
+            else
+            {
+                memcpy(cur, nxt, pos_n + 1);
+            }
+            rem -= k;
+        }
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { int %s = 0; return (unsigned long)sizeof(lim_dt) + %uUL; }\n", cur, n);
+    }
+    else if (entry == 5)
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)sizeof(int");
+        gen_limit_repeat_str(&b, " *", n);
+        gen_limit_put(&b, " const) + %uUL; }\n", n);
+    }
+    else if (entry == 6)
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { int ");
+        gen_limit_repeat_str(&b, "(", n);
+        gen_limit_put(&b, "lim_dp");
+        gen_limit_repeat_str(&b, ")", n);
+        gen_limit_put(&b, " = %u; return (unsigned long)lim_dp; }\n", 11 + n);
+    }
+    else if (entry == 7)
+    {
+        gen_limit_put(&b, "struct lim_s0 { ");
+        gen_limit_repeat_str(&b, "struct { ", n - 1);
+        gen_limit_put(&b, "int v; ");
+        gen_limit_repeat_str(&b, "} m; ", n - 1);
+        gen_limit_put(&b, "};\nstatic __attribute__((noinline)) unsigned long lim_run(void) { struct lim_s0 s = { 0 }; s.");
+        gen_limit_repeat_str(&b, "m.", n - 1);
+        gen_limit_put(&b, "v = %u; return (unsigned long)s.", 13 + n);
+        gen_limit_repeat_str(&b, "m.", n - 1);
+        gen_limit_put(&b, "v; }\n");
+    }
+    else if (entry == 8)
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) int lim_pf(int a) { return ");
+        gen_limit_repeat_str(&b, "(", n);
+        gen_limit_put(&b, "a");
+        gen_limit_repeat_str(&b, ")", n);
+        gen_limit_put(&b, "; }\nstatic __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)lim_pf(%u); }\n", 17 + n);
+    }
+    else if (entry == 9)
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) int lim_bf(int a) { ");
+        gen_limit_repeat_str(&b, "{ ", n);
+        gen_limit_put(&b, "a += 1; ");
+        gen_limit_repeat_str(&b, "} ", n);
+        gen_limit_put(&b, "return a; }\nstatic __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)lim_bf(%u); }\n", 18 + n);
+    }
+    else if (entry == 10)
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) int lim_ef(int a) { return ");
+        gen_limit_repeat_str(&b, "a ? 1 : (", n);
+        gen_limit_put(&b, "%u", n);
+        gen_limit_repeat_str(&b, ")", n);
+        gen_limit_put(&b, "; }\nstatic __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)lim_ef(0) + 23UL; }\n");
+    }
+    else if (entry == 11)
+    {
+        gen_limit_repeat_str(&b, "#if 0\n#elif 1\n", n);
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return %uUL; }\n", 29 + n);
+        gen_limit_repeat_str(&b, "#endif\n", n);
+    }
+    else if (entry == 12)
+    {
+        gen_limit_put(&b, "#include \"h1.h\"\nstatic __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)LIM_INC_VAL + %uUL; }\n", n);
+    }
+    else if (entry == 13)
+    {
+        gen_limit_repeat_str(&b, "#pragma pack(push, 1)\n", n);
+        gen_limit_put(&b, "struct lim_pk { char a; int b; };\n");
+        gen_limit_repeat_str(&b, "#pragma pack(pop)\n", n);
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)sizeof(struct lim_pk) + %uUL; }\n", n);
+    }
+    else if (entry == 14)
+    {
+        gen_limit_repeat_str(&b, "#pragma GCC visibility push(default)\n", n);
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return %uUL; }\n", 31 + n);
+        gen_limit_repeat_str(&b, "#pragma GCC visibility pop\n", n);
+    }
+    else if (entry == 15)
+    {
+        gen_limit_put(&b, "#define LIM_PM 37\n");
+        gen_limit_repeat_str(&b, "#pragma push_macro(\"LIM_PM\")\n", n);
+        gen_limit_repeat_str(&b, "#pragma pop_macro(\"LIM_PM\")\n", n);
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)LIM_PM + %uUL; }\n#undef LIM_PM\n", n);
+    }
+    else if (entry == 16)
+    {
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            gen_limit_put(&b, "#pragma weak lim_w%u\nint lim_w%u(void) { return 1; }\n", i, i);
+        }
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)(lim_w0() + lim_w%u() + %u); }\n", n - 1, n);
+    }
+    else if (entry == 17)
+    {
+        gen_limit_put(&b, "static int lim_cval;\n#define LIM_CI(k) static __attribute__((constructor)) void lim_ci_##k(void) { lim_cval += 1; }\n");
+        gen_limit_repeat_macro(&b, "LIM_CI", n);
+        gen_limit_put(&b, "#undef LIM_CI\nstatic __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)lim_cval; }\n");
+    }
+    else if (entry == 18)
+    {
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            gen_limit_put(&b, "static int lim_es%u __attribute__((section(\"lim_s%u\"))) = %u;\n", i, i, i + 1);
+        }
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)(lim_es0 + lim_es%u); }\n", n - 1);
+    }
+    else if (entry == 19)
+    {
+        gen_limit_put(&b,
+                      "#define LIM_SO(k) static int lim_so_##k __attribute__((section(\"lim_one\"))) = 1;\n"
+                      "static int lim_so_first __attribute__((section(\"lim_one\"))) = 1;\n");
+        gen_limit_repeat_macro(&b, "LIM_SO", n - 2);
+        gen_limit_put(&b,
+                      "static int lim_so_last __attribute__((section(\"lim_one\"))) = 2;\n#undef LIM_SO\n"
+                      "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)(lim_so_first + lim_so_last + %u); }\n",
+                      n);
+    }
+    else if (entry == 20)
+    {
+        gen_limit_put(&b,
+                      "static __attribute__((noinline)) unsigned long lim_run(void) { static _Alignas(%u) char buf[8] = { 41 }; "
+                      "return (unsigned long)buf[0] + (((unsigned long)&buf & %uUL) == 0 ? 100UL : 0UL) + %uUL; }\n",
+                      n, n - 1, n);
+    }
+    else if (entry == 21)
+    {
+        gen_limit_put(&b, "typedef int lim_v __attribute__((vector_size(%u)));\n"
+                          "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)sizeof(lim_v); }\n",
+                      n);
+    }
+    else if (entry == 22)
+    {
+        gen_limit_put(&b, "struct lim_od { char a");
+        gen_limit_repeat_str(&b, "[2]", n);
+        gen_limit_put(&b, "; };\nstatic __attribute__((noinline)) unsigned long lim_run(void) { volatile int i = 1; return (unsigned long)__builtin_offsetof(struct lim_od, a");
+        gen_limit_repeat_str(&b, "[i]", n);
+        gen_limit_put(&b, "); }\n");
+    }
+    else if (entry == 23)
+    {
+        gen_limit_put(&b, "static int lim_dr");
+        gen_limit_repeat_str(&b, "[3]", n);
+        gen_limit_put(&b, " = { ");
+        gen_limit_repeat_str(&b, "[0 ... 1]", n);
+        gen_limit_put(&b, " = 43 };\nstatic __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)lim_dr");
+        gen_limit_repeat_str(&b, "[1]", n);
+        gen_limit_put(&b, " + %uUL; }\n", n);
+    }
+    else if (entry == 24)
+    {
+        gen_limit_put(&b,
+                      "static int lim_cu_sum;\nstatic void lim_cu(int *p) { lim_cu_sum += *p; }\n"
+                      "#define LIM_CU(k) int lim_c_##k __attribute__((cleanup(lim_cu))) = 1;\n"
+                      "static __attribute__((noinline)) unsigned long lim_run(void) { lim_cu_sum = 0; {\n");
+        gen_limit_repeat_macro(&b, "LIM_CU", n);
+        gen_limit_put(&b, "} return (unsigned long)lim_cu_sum; }\n#undef LIM_CU\n");
+    }
+    else if (entry == 25)
+    {
+        gen_limit_put(&b,
+                      "static int lim_target(void) { return 53; }\n"
+                      "#define LIM_SA(k) static int lim_al_##k(void) __attribute__((alias(\"lim_target\")));\n"
+                      "static int lim_al_first(void) __attribute__((alias(\"lim_target\")));\n");
+        gen_limit_repeat_macro(&b, "LIM_SA", n - 2);
+        gen_limit_put(&b,
+                      "static int lim_al_last(void) __attribute__((alias(\"lim_target\")));\n#undef LIM_SA\n"
+                      "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)(lim_al_first() + lim_al_last() + %u); }\n",
+                      n);
+    }
+    else if (entry == 26)
+    {
+        gen_limit_put(&b,
+                      "#define LIM_FA(k) static __attribute__((aligned(16))) int lim_fa_##k(void) { return 1; }\n"
+                      "static __attribute__((aligned(16))) int lim_fa_first(void) { return 1; }\n");
+        gen_limit_repeat_macro(&b, "LIM_FA", n - 2);
+        gen_limit_put(&b,
+                      "static __attribute__((aligned(16))) int lim_fa_last(void) { return 2; }\n#undef LIM_FA\n"
+                      "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)(lim_fa_first() + lim_fa_last() + %u); }\n",
+                      n);
+    }
+    else if (entry == 27)
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return %uUL; }\n", 61 + n);
+    }
+    else if (entry == 28)
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return %uUL; }\n", 62 + n);
+    }
+    else if (entry == 29)
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)LIM_CLI_INC_OK + %uUL; }\n", 63 + n);
+    }
+    else if (entry == 30)
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return %uUL; }\n", 64 + n);
+    }
+    else
+    {
+        gen_limit_put(&b, "static __attribute__((noinline)) unsigned long lim_run(void) { return (unsigned long)(65 + LIM_D0 + LIM_D%u + %u); }\n", n - 1, n);
+    }
+    int bn = -1;
+    if (form == 0)
+    {
+        bn = snprintf(out->body, sizeof(out->body),
+                      "unsigned long lim_v = lim_run(); unsigned long trace = lim_v * 10UL + %uUL; ", step);
+    }
+    else
+    {
+        bn = snprintf(out->body, sizeof(out->body),
+                      "unsigned long lim_v = lim_run(); unsigned long *lim_p = &lim_v; unsigned long trace = (*lim_p) * 10UL + %uUL; ", step);
+    }
+    return b.ok && bn > 0 && (size_t)bn < sizeof(out->body);
+}
+
+static inline bool gen_limit_write_files(const char* src_dir, uint32_t entry, uint32_t pos)
+{
+    bool ok = gen_batch_mkdir(src_dir);
+    const uint32_t n = gen_limit_count_for(entry, pos);
+    char path[4096];
+    char text[128];
+    if (ok && entry == 12)
+    {
+        for (uint32_t k = 1; ok && k <= n; k += 1)
+        {
+            const int pn = snprintf(path, sizeof(path), "%s/h%u.h", src_dir, k);
+            const int tn = k < n ? snprintf(text, sizeof(text), "#include \"h%u.h\"\n", k + 1)
+                                 : snprintf(text, sizeof(text), "enum { LIM_INC_VAL = 59 };\n");
+            ok = pn > 0 && (size_t)pn < sizeof(path) && tn > 0 && (size_t)tn < sizeof(text) && gen_batch_write_file(path, text);
+        }
+    }
+    else if (ok && entry == 29)
+    {
+        const int pn = snprintf(path, sizeof(path), "%s/lim_cli_inc.h", src_dir);
+        ok = pn > 0 && (size_t)pn < sizeof(path) && gen_batch_write_file(path, "#ifndef LIM_CLI_INC_OK\n#define LIM_CLI_INC_OK 1\n#endif\n");
+    }
+    return ok;
+}
+
+static inline uint32_t gen_limit_flags_argv(uint32_t entry, uint32_t pos, const char* src_dir, char buf[260][64], char* out[320])
+{
+    const uint32_t n = gen_limit_count_for(entry, pos);
+    uint32_t ac = 0;
+    if (entry == 12)
+    {
+        out[ac++] = "-I";
+        out[ac++] = (char*)src_dir;
+    }
+    else if (entry == 27)
+    {
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            out[ac++] = "-I";
+            out[ac++] = (char*)src_dir;
+        }
+    }
+    else if (entry == 28)
+    {
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            snprintf(buf[i], sizeof(buf[i]), "-ULIM_U%u", i);
+            out[ac++] = buf[i];
+        }
+    }
+    else if (entry == 29)
+    {
+        snprintf(buf[0], sizeof(buf[0]), "%s/lim_cli_inc.h", src_dir);
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            out[ac++] = "-include";
+            out[ac++] = buf[0];
+        }
+    }
+    else if (entry == 30)
+    {
+        out[ac++] = "-MD";
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            snprintf(buf[i], sizeof(buf[i]), "lim_t%u.o", i);
+            out[ac++] = "-MT";
+            out[ac++] = buf[i];
+        }
+    }
+    else if (entry == 31)
+    {
+        for (uint32_t i = 0; i < n; i += 1)
+        {
+            snprintf(buf[i], sizeof(buf[i]), "-DLIM_D%u=1", i);
+            out[ac++] = buf[i];
+        }
+    }
+    return ac;
+}
+
+static inline uint32_t gen_limit_count_substr(const char* text, const char* needle)
+{
+    uint32_t count = 0;
+    const size_t nlen = strlen(needle);
+    for (const char* p = nlen > 0 ? strstr(text, needle) : NULL; p != NULL; p = strstr(p + nlen, needle))
+    {
+        count += 1;
+    }
+    return count;
+}
+
+static inline uint32_t gen_limit_count_macro_repeats(const char* text, const char* mname)
+{
+    uint32_t count = 0;
+    char direct[32];
+    snprintf(direct, sizeof(direct), "\n%s(k", mname);
+    count += 64 * gen_limit_count_substr(text, "\nLIM_R64(k");
+    count += 16 * gen_limit_count_substr(text, "\nLIM_R16(k");
+    count += 8 * gen_limit_count_substr(text, "\nLIM_R8(k");
+    count += 4 * gen_limit_count_substr(text, "\nLIM_R4(k");
+    count += 2 * gen_limit_count_substr(text, "\nLIM_R2(k");
+    count += gen_limit_count_substr(text, direct);
+    return count;
+}
+
+static inline uint32_t gen_limit_measure_include_depth(const char* src_path, const char* inc_dir)
+{
+    uint32_t depth = 0;
+    char cur_dir[4096] = ".";
+    if (inc_dir != NULL && inc_dir[0] != '\0')
+    {
+        snprintf(cur_dir, sizeof(cur_dir), "%s", inc_dir);
+    }
+    else if (src_path != NULL)
+    {
+        const char* const slash = strrchr(src_path, '/');
+        if (slash != NULL && (size_t)(slash - src_path) < sizeof(cur_dir))
+        {
+            memcpy(cur_dir, src_path, (size_t)(slash - src_path));
+            cur_dir[slash - src_path] = '\0';
+        }
+    }
+    char next_name[64] = "h1.h";
+    bool more = true;
+    while (more && depth < 256)
+    {
+        char hpath[4096];
+        const int n = snprintf(hpath, sizeof(hpath), "%s/%s", cur_dir, next_name);
+        size_t len = 0;
+        unsigned char* const data = n > 0 && (size_t)n < sizeof(hpath) ? gen_batch_read_bytes(hpath, &len) : NULL;
+        if (data == NULL)
+        {
+            more = false;
+        }
+        else
+        {
+            depth += 1;
+            const char* const inc = strstr((const char*)data, "#include \"");
+            const char* const q1 = inc != NULL ? inc + 10 : NULL;
+            const char* const q2 = q1 != NULL ? strchr(q1, '"') : NULL;
+            if (q2 != NULL && (size_t)(q2 - q1) < sizeof(next_name))
+            {
+                memcpy(next_name, q1, (size_t)(q2 - q1));
+                next_name[q2 - q1] = '\0';
+            }
+            else
+            {
+                more = false;
+            }
+            free(data);
+        }
+    }
+    return depth;
+}
+
+// Structural limit checker for self-test stand-in compilers. Counts real CLI flags, real header
+// chains on disk, and real C constructs in SRC_PATH (never magic comments). Returns true iff the
+// stand-in refuses compilation (writing the diagnostic to OUT_DIAG). Sets *OUT_WRAP_BRACE when
+// limit-obo-wrap triggers a planted wrap at the exact brace-depth bound (253).
+static inline bool gen_limit_standin_check(const char* fault_name, int argc, char* const* argv, const char* src_path, char* out_diag, size_t diag_cap, bool* out_wrap_brace)
+{
+    uint32_t cli_i = 0;
+    uint32_t cli_u = 0;
+    uint32_t cli_inc = 0;
+    uint32_t cli_mt = 0;
+    uint32_t cli_d = 0;
+    const char* inc_dir = NULL;
+    for (int i = 0; i < argc; i += 1)
+    {
+        const char* const a = argv[i];
+        if (strcmp(a, "-I") == 0 && i + 1 < argc)
+        {
+            cli_i += 1;
+            if (inc_dir == NULL)
+            {
+                inc_dir = argv[i + 1];
+            }
+            i += 1;
+        }
+        else if (strncmp(a, "-I", 2) == 0 && a[2] != '\0')
+        {
+            cli_i += 1;
+            if (inc_dir == NULL)
+            {
+                inc_dir = a + 2;
+            }
+        }
+        else if (strcmp(a, "-U") == 0 && i + 1 < argc)
+        {
+            cli_u += 1;
+            i += 1;
+        }
+        else if (strncmp(a, "-U", 2) == 0 && a[2] != '\0')
+        {
+            cli_u += 1;
+        }
+        else if (strcmp(a, "-include") == 0 && i + 1 < argc)
+        {
+            cli_inc += 1;
+            i += 1;
+        }
+        else if (strcmp(a, "-MT") == 0 && i + 1 < argc)
+        {
+            cli_mt += 1;
+            i += 1;
+        }
+        else if (strcmp(a, "-D") == 0 && i + 1 < argc)
+        {
+            if (strncmp(argv[i + 1], "HOW=", 4) != 0)
+            {
+                cli_d += 1;
+            }
+            i += 1;
+        }
+        else if (strncmp(a, "-D", 2) == 0 && a[2] != '\0' && strncmp(a, "-DHOW=", 6) != 0)
+        {
+            cli_d += 1;
+        }
+    }
+    uint32_t hit_entry = GEN_LIMIT_COUNT;
+    uint32_t hit_count = 0;
+    if (cli_i > 1)
+    {
+        hit_entry = 27;
+        hit_count = cli_i;
+    }
+    else if (cli_u > 0)
+    {
+        hit_entry = 28;
+        hit_count = cli_u;
+    }
+    else if (cli_inc > 0)
+    {
+        hit_entry = 29;
+        hit_count = cli_inc;
+    }
+    else if (cli_mt > 0)
+    {
+        hit_entry = 30;
+        hit_count = cli_mt;
+    }
+    else if (cli_d > 0)
+    {
+        hit_entry = 31;
+        hit_count = cli_d;
+    }
+    size_t src_len = 0;
+    unsigned char* const raw = hit_entry == GEN_LIMIT_COUNT && src_path != NULL ? gen_batch_read_bytes(src_path, &src_len) : NULL;
+    const char* const text = (const char*)raw;
+    if (text != NULL)
+    {
+        const char* p = NULL;
+        if ((p = strstr(text, "int lim_fn(")) != NULL)
+        {
+            hit_entry = 0;
+            const char* const end = strchr(p, ')');
+            for (const char* q = p; end != NULL && q < end; q += 1)
+            {
+                hit_count += *q == ',' ? 1 : 0;
+            }
+            hit_count += end != NULL ? 1 : 0;
+        }
+        else if ((p = strstr(text, "lim_vfn(")) != NULL && (p = strstr(p + 8, "lim_vfn(")) != NULL)
+        {
+            hit_entry = 1;
+            const char* const end = strchr(p, ')');
+            for (const char* q = p; end != NULL && q < end; q += 1)
+            {
+                hit_count += *q == ',' ? 1 : 0;
+            }
+            hit_count += end != NULL ? 1 : 0;
+        }
+        else if ((p = strstr(text, "#define LIM_M(")) != NULL)
+        {
+            hit_entry = 2;
+            const char* const end = strchr(p, ')');
+            for (const char* q = p; end != NULL && q < end; q += 1)
+            {
+                hit_count += *q == ',' ? 1 : 0;
+            }
+            hit_count += end != NULL ? 1 : 0;
+        }
+        else if ((p = strstr(text, "int lim_da[1]")) != NULL)
+        {
+            hit_entry = 3;
+            const char* const end = strchr(p, ';');
+            for (const char* q = p; end != NULL && q + 3 <= end; q += 1)
+            {
+                if (memcmp(q, "[1]", 3) == 0)
+                {
+                    hit_count += 1;
+                }
+            }
+        }
+        else if (strstr(text, "lim_dt") != NULL)
+        {
+            hit_entry = 4;
+            hit_count = gen_limit_count_substr(text, "[1]");
+        }
+        else if ((p = strstr(text, "sizeof(int *")) != NULL)
+        {
+            hit_entry = 5;
+            const char* const end = strstr(p, "const)");
+            for (const char* q = p; end != NULL && q < end; q += 1)
+            {
+                hit_count += *q == '*' ? 1 : 0;
+            }
+        }
+        else if ((p = strstr(text, "lim_dp")) != NULL)
+        {
+            hit_entry = 6;
+            const char* q = p;
+            while (q > text && q[-1] == '(')
+            {
+                hit_count += 1;
+                q -= 1;
+            }
+        }
+        else if (strstr(text, "struct lim_s0") != NULL)
+        {
+            hit_entry = 7;
+            hit_count = 1 + gen_limit_count_substr(text, "struct { ");
+        }
+        else if ((p = strstr(text, "lim_pf(int a) { return ")) != NULL)
+        {
+            hit_entry = 8;
+            const char* q = p + 23;
+            while (*q == '(')
+            {
+                hit_count += 1;
+                q += 1;
+            }
+        }
+        else if ((p = strstr(text, "lim_bf(int a) { ")) != NULL)
+        {
+            hit_entry = 9;
+            const char* const end = strstr(p, "a += 1;");
+            for (const char* q = p + 16; end != NULL && q < end; q += 1)
+            {
+                hit_count += *q == '{' ? 1 : 0;
+            }
+        }
+        else if (strstr(text, "lim_ef(int a)") != NULL)
+        {
+            hit_entry = 10;
+            hit_count = gen_limit_count_substr(text, "a ? 1 : (");
+        }
+        else if (strstr(text, "#if 0\n#elif 1\n") != NULL)
+        {
+            hit_entry = 11;
+            hit_count = gen_limit_count_substr(text, "#elif 1\n");
+        }
+        else if (strstr(text, "#include \"h1.h\"") != NULL)
+        {
+            hit_entry = 12;
+            hit_count = gen_limit_measure_include_depth(src_path, inc_dir);
+        }
+        else if (strstr(text, "#pragma pack(push, 1)") != NULL)
+        {
+            hit_entry = 13;
+            hit_count = gen_limit_count_substr(text, "#pragma pack(push, 1)");
+        }
+        else if (strstr(text, "#pragma GCC visibility push(default)") != NULL)
+        {
+            hit_entry = 14;
+            hit_count = gen_limit_count_substr(text, "#pragma GCC visibility push(default)");
+        }
+        else if (strstr(text, "#pragma push_macro(\"LIM_PM\")") != NULL)
+        {
+            hit_entry = 15;
+            hit_count = gen_limit_count_substr(text, "#pragma push_macro(\"LIM_PM\")");
+        }
+        else if (strstr(text, "#pragma weak lim_w") != NULL)
+        {
+            hit_entry = 16;
+            hit_count = gen_limit_count_substr(text, "#pragma weak lim_w");
+        }
+        else if (strstr(text, "#define LIM_CI(") != NULL)
+        {
+            hit_entry = 17;
+            hit_count = gen_limit_count_macro_repeats(text, "LIM_CI");
+        }
+        else if (strstr(text, "static int lim_es") != NULL)
+        {
+            hit_entry = 18;
+            hit_count = gen_limit_count_substr(text, "static int lim_es");
+        }
+        else if (strstr(text, "#define LIM_SO(") != NULL)
+        {
+            hit_entry = 19;
+            hit_count = 2 + gen_limit_count_macro_repeats(text, "LIM_SO");
+        }
+        else if ((p = strstr(text, "static _Alignas(")) != NULL)
+        {
+            hit_entry = 20;
+            hit_count = (uint32_t)strtoul(p + sizeof("static _Alignas(") - 1, NULL, 10);
+        }
+        else if ((p = strstr(text, "lim_v __attribute__((vector_size(")) != NULL)
+        {
+            hit_entry = 21;
+            hit_count = (uint32_t)strtoul(p + sizeof("lim_v __attribute__((vector_size(") - 1, NULL, 10);
+        }
+        else if (strstr(text, "struct lim_od") != NULL)
+        {
+            hit_entry = 22;
+            hit_count = gen_limit_count_substr(text, "[i]");
+        }
+        else if (strstr(text, "lim_dr[3]") != NULL)
+        {
+            hit_entry = 23;
+            hit_count = gen_limit_count_substr(text, "[0 ... 1]");
+        }
+        else if (strstr(text, "#define LIM_CU(") != NULL)
+        {
+            hit_entry = 24;
+            hit_count = gen_limit_count_macro_repeats(text, "LIM_CU");
+        }
+        else if (strstr(text, "#define LIM_SA(") != NULL)
+        {
+            hit_entry = 25;
+            hit_count = 2 + gen_limit_count_macro_repeats(text, "LIM_SA");
+        }
+        else if (strstr(text, "#define LIM_FA(") != NULL)
+        {
+            hit_entry = 26;
+            hit_count = 2 + gen_limit_count_macro_repeats(text, "LIM_FA");
+        }
+    }
+    free(raw);
+    bool refused = false;
+    if (out_wrap_brace != NULL)
+    {
+        *out_wrap_brace = false;
+    }
+    if (out_diag != NULL && diag_cap > 0)
+    {
+        out_diag[0] = '\0';
+    }
+    if (hit_entry < GEN_LIMIT_COUNT)
+    {
+        const GenLimitEntry* const e = &gen_limit_registry[hit_entry];
+        uint32_t max_ok = e->at;
+        const char* diag = e->diag;
+        if (strcmp(fault_name, "limit-obo-tight") == 0 && hit_entry == 3)
+        {
+            max_ok = e->at - 1;
+        }
+        else if (strcmp(fault_name, "limit-obo-loose") == 0 && hit_entry == 0)
+        {
+            max_ok = e->at + 1;
+        }
+        else if (strcmp(fault_name, "limit-obo-cli") == 0 && hit_entry == 27)
+        {
+            max_ok = e->at + 1;
+        }
+        else if (strcmp(fault_name, "limit-obo-diag") == 0 && hit_entry == 11)
+        {
+            diag = "#endif without #if";
+        }
+        else if (strcmp(fault_name, "limit-obo-wrap") == 0 && hit_entry == 9 && hit_count == e->at && out_wrap_brace != NULL)
+        {
+            *out_wrap_brace = true;
+        }
+        if (hit_count > max_ok)
+        {
+            refused = true;
+            if (out_diag != NULL && diag_cap > 0)
+            {
+                snprintf(out_diag, diag_cap, "error: %s", diag);
+            }
+        }
+    }
+    return refused;
 }
 
 // FNV-1a, including the terminating zero. The token and the text together pin both directions:

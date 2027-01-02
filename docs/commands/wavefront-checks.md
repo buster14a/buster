@@ -196,8 +196,10 @@ The interpreters' `long double`, which is x87's at run time with x87's NaNs, is 
 `wf_gen`, `wf_calls` and `wf_sema` share
 [`abi-v1`](search.md#shared-scalar-arguments-and-results-5715-first-part-of-g2),
 [`scope-v1`](search.md#statements-and-scopes-5715-g2),
-[`pp-v1`](search.md#preprocessing-5715-g2) and
-[`batch-v1`](search.md#batches-and-state-isolation-5715-g2).
+[`pp-v1`](search.md#preprocessing-5715-g2),
+[`batch-v1`](search.md#batches-and-state-isolation-5715-g2),
+[`num-v1`](search.md#numbers-5715-g2) and
+[`limit-v1`](search.md#limits-5715-g2).
 
 `src/tests/compiler/gen.c` draws small C programs in the lowerer's own problem areas and compares `buster-cc`, or any other
 compiler, with clang and gcc at `-O0`.
@@ -254,9 +256,9 @@ callee for each in two units with `buster-cc`, `buster-opt`, clang and gcc, and 
 ```sh
 clang -O2 -Wall -Wextra -Werror src/tests/compiler/calls.c -o build/wf_calls
 build/wf_calls run --config base --cases 1..1500 --known src/samples/compiler/calls/known.tsv  # build/buster-cc and build/buster-opt unless --cc and --opt name others
-build/wf_calls run --config v3 --cases 601..3000                                          # new cases: every failure is shrunk
-build/wf_calls run --config aarch64 --cases 1..500                                        # clang and gcc for AArch64
-build/wf_calls replay base:0400000003000100430001000h                                     # one case, and what each pairing makes of it
+build/wf_calls run --config v3 --cases 601..3000  # new cases: every failure is shrunk
+build/wf_calls run --config aarch64 --cases 1..500  # clang and gcc for AArch64
+build/wf_calls replay base:0400000003000100430001000h  # one case, and what each pairing makes of it
 build/wf_calls self-test
 ```
 
