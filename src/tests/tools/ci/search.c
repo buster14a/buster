@@ -1711,6 +1711,604 @@ static int run_e2e_tests(int argc, char** argv)
                                 "unconfirmed lost-response POST records unresolved without blind retry");
         free(un_txt);
 
+        // Test 6: Real paired equal-budget alternating compare-run (v0 vs v1), strict workload binding,
+        // checked multi-job snapshot aggregation, blinded checkpoint, and four-way compare report.
+        if (ok && real_wf_gen != NULL && access(real_wf_gen, X_OK) == 0)
+        {
+            char* const abs_gen = realpath(real_wf_gen, NULL);
+            const char* const gen_path = abs_gen != NULL ? abs_gen : real_wf_gen;
+            char cmp_root[PATH_MAX];
+            char cmp_stub[PATH_MAX];
+            char cmp_modes_pp[PATH_MAX];
+            char cmp_modes_ch[PATH_MAX];
+            char stub_tool[PATH_MAX];
+            char stub_fuzz[PATH_MAX];
+            char stub_csmith[PATH_MAX];
+            char stub_csmith_inc[PATH_MAX];
+            char stub_tflist[PATH_MAX];
+            char cmp_s1[PATH_MAX];
+            char cmp_s2[PATH_MAX];
+            char cmp_bad[PATH_MAX];
+            char cmp_miss_calls[PATH_MAX];
+            char cmp_plan1[PATH_MAX];
+            char cmp_plan2[PATH_MAX];
+            char cmp_agg1_root[PATH_MAX];
+            char cmp_agg2_root[PATH_MAX];
+            char cmp_j10[PATH_MAX];
+            char cmp_j11[PATH_MAX];
+            char cmp_j20[PATH_MAX];
+            char cmp_j21[PATH_MAX];
+            char cmp_row1[PATH_MAX];
+            char cmp_row2[PATH_MAX];
+            char cmp_man[PATH_MAX];
+            char cmp_snaps[PATH_MAX];
+            char cmp_defs[PATH_MAX];
+            char cmp_ck[PATH_MAX];
+            char cmp_tsv[PATH_MAX];
+            char cmp_md[PATH_MAX];
+            snprintf(cmp_root, sizeof(cmp_root), "%s/cmp-e2e", root);
+            snprintf(cmp_stub, sizeof(cmp_stub), "%s/stub_cc.sh", cmp_root);
+            snprintf(cmp_modes_pp, sizeof(cmp_modes_pp), "%s/modes-pp.tsv", cmp_root);
+            snprintf(cmp_modes_ch, sizeof(cmp_modes_ch), "%s/modes-ch.tsv", cmp_root);
+            snprintf(stub_tool, sizeof(stub_tool), "%s/stub_ok_tool.sh", cmp_root);
+            snprintf(stub_fuzz, sizeof(stub_fuzz), "%s/stub_ok_fuzz.sh", cmp_root);
+            snprintf(stub_csmith, sizeof(stub_csmith), "%s/stub_csmith.sh", cmp_root);
+            snprintf(stub_csmith_inc, sizeof(stub_csmith_inc), "%s/csmith-inc", cmp_root);
+            snprintf(stub_tflist, sizeof(stub_tflist), "%s/tf-list.tsv", cmp_root);
+            snprintf(cmp_s1, sizeof(cmp_s1), "%s/smoke-snap1", cmp_root);
+            snprintf(cmp_s2, sizeof(cmp_s2), "%s/smoke-snap2", cmp_root);
+            snprintf(cmp_bad, sizeof(cmp_bad), "%s/bad", cmp_root);
+            snprintf(cmp_miss_calls, sizeof(cmp_miss_calls), "%s/miss-calls", cmp_root);
+            snprintf(cmp_plan1, sizeof(cmp_plan1), "%s/plan-snap1.tsv", cmp_root);
+            snprintf(cmp_plan2, sizeof(cmp_plan2), "%s/plan-snap2.tsv", cmp_root);
+            snprintf(cmp_agg1_root, sizeof(cmp_agg1_root), "%s/agg-snap1", cmp_root);
+            snprintf(cmp_agg2_root, sizeof(cmp_agg2_root), "%s/agg-snap2", cmp_root);
+            snprintf(cmp_j10, sizeof(cmp_j10), "%s/job-00", cmp_agg1_root);
+            snprintf(cmp_j11, sizeof(cmp_j11), "%s/job-01", cmp_agg1_root);
+            snprintf(cmp_j20, sizeof(cmp_j20), "%s/job-00", cmp_agg2_root);
+            snprintf(cmp_j21, sizeof(cmp_j21), "%s/job-01", cmp_agg2_root);
+            snprintf(cmp_row1, sizeof(cmp_row1), "%s/row1.tsv", cmp_root);
+            snprintf(cmp_row2, sizeof(cmp_row2), "%s/row2.tsv", cmp_root);
+            snprintf(cmp_man, sizeof(cmp_man), "%s/manifest.tsv", cmp_root);
+            snprintf(cmp_snaps, sizeof(cmp_snaps), "%s/snapshots.tsv", cmp_root);
+            snprintf(cmp_defs, sizeof(cmp_defs), "%s/defects.tsv", cmp_root);
+            snprintf(cmp_ck, sizeof(cmp_ck), "%s/checkpoint.tsv", cmp_root);
+            snprintf(cmp_tsv, sizeof(cmp_tsv), "%s/fourway.tsv", cmp_root);
+            snprintf(cmp_md, sizeof(cmp_md), "%s/fourway.md", cmp_root);
+            ok = ok && mkdir(cmp_root, 0755) == 0 && mkdir(stub_csmith_inc, 0755) == 0 &&
+                 mkdir(cmp_agg1_root, 0755) == 0 && mkdir(cmp_agg2_root, 0755) == 0;
+
+            char stub_body[2048];
+            snprintf(stub_body, sizeof(stub_body),
+                     "#!/bin/sh\n"
+                     "if [ \"$1\" = \"cc\" ]; then shift; fi\n"
+                     "fault=\"$1\"; shift\n"
+                     "exec %s fault \"$fault\" clang \"$@\"\n",
+                     gen_path);
+            char modes_pp_body[2048];
+            char modes_ch_body[2048];
+            snprintf(modes_pp_body, sizeof(modes_pp_body),
+                     "v3/base/plain\tO0\t%s\tcc\tpp-space\n"
+                     "v3/base/plain\tO1\t%s\tcc\tpp-space\n"
+                     "v3/base/plain\tO2\t%s\tcc\tpp-space\n"
+                     "v3/base/plain\tO3\t%s\tcc\tpp-space\n",
+                     cmp_stub, cmp_stub, cmp_stub, cmp_stub);
+            snprintf(modes_ch_body, sizeof(modes_ch_body),
+                     "v3/base/plain\tO0\t%s\tcc\tcharacter\n"
+                     "v3/base/plain\tO1\t%s\tcc\tcharacter\n"
+                     "v3/base/plain\tO2\t%s\tcc\tcharacter\n"
+                     "v3/base/plain\tO3\t%s\tcc\tcharacter\n",
+                     cmp_stub, cmp_stub, cmp_stub, cmp_stub);
+            static const char ok_tool_script[] =
+                "#!/bin/sh\n"
+                "ev=\"\"\n"
+                "while [ $# -gt 0 ]; do\n"
+                "  if [ \"$1\" = \"--events\" ]; then ev=\"$2\"; shift 2; else shift; fi\n"
+                "done\n"
+                "if [ -n \"$ev\" ]; then printf 'total\\t2\\t2\\n' > \"$ev\"; fi\n"
+                "exit 0\n";
+            static const char ok_fuzz_script[] =
+                "#!/bin/sh\n"
+                "printf 'stat::number_of_executed_units: 4\\n' >&2\n"
+                "exit 0\n";
+            ok = ok && write_str(cmp_stub, stub_body) && chmod(cmp_stub, 0755) == 0 &&
+                 write_str(stub_tool, ok_tool_script) && chmod(stub_tool, 0755) == 0 &&
+                 write_str(stub_fuzz, ok_fuzz_script) && chmod(stub_fuzz, 0755) == 0 &&
+                 write_str(stub_csmith, "#!/bin/sh\nexit 0\n") && chmod(stub_csmith, 0755) == 0 &&
+                 write_str(stub_tflist, "u/a\t/dev/null\n") &&
+                 write_str(cmp_modes_pp, modes_pp_body) && write_str(cmp_modes_ch, modes_ch_body);
+
+            // Retrieve real frozen v0 and v1 version hashes and create frozen tool build records for the fixture's test tools.
+            char vh0_file[PATH_MAX], vh1_file[PATH_MAX];
+            char tr0_file[PATH_MAX], tr1_file[PATH_MAX];
+            snprintf(vh0_file, sizeof(vh0_file), "%s/vh0.txt", cmp_root);
+            snprintf(vh1_file, sizeof(vh1_file), "%s/vh1.txt", cmp_root);
+            snprintf(tr0_file, sizeof(tr0_file), "%s/tools-v0.tsv", cmp_root);
+            snprintf(tr1_file, sizeof(tr1_file), "%s/tools-v1.tsv", cmp_root);
+            char* gv0[] = { (char*)search_bin, "version-hash", "--version", "v0", "--modes", cmp_modes_pp, NULL };
+            char* gv1[] = { (char*)search_bin, "version-hash", "--version", "v1", "--modes", cmp_modes_pp, NULL };
+            char* tr0_cmd[] = {
+                (char*)search_bin, "tool-record", "--version", "v0", "--search", (char*)search_bin,
+                "--wf-gen", stub_tool, "--wf-calls", stub_tool, "--wf-tokfuzz", stub_tool, "--wf-opt-diff", stub_tool,
+                "--out", tr0_file, NULL,
+            };
+            char* tr1_cmd[] = {
+                (char*)search_bin, "tool-record", "--version", "v1", "--search", (char*)search_bin,
+                "--wf-gen", stub_tool, "--wf-calls", stub_tool, "--wf-tokfuzz", stub_tool, "--wf-opt-diff", stub_tool,
+                "--out", tr1_file, NULL,
+            };
+            ok = ok && expect_check(run_cmd(gv0, vh0_file) == 0 && run_cmd(gv1, vh1_file) == 0 &&
+                                    run_cmd(tr0_cmd, NULL) == 0 && run_cmd(tr1_cmd, NULL) == 0,
+                                    "version-hash and tool-record v0 and v1 succeed for compare-run");
+            char* const t_vh0 = read_all(vh0_file, NULL);
+            char* const t_vh1 = read_all(vh1_file, NULL);
+            char* const t_tr0 = read_all(tr0_file, NULL);
+            char* const t_tr1 = read_all(tr1_file, NULL);
+            char h0[65] = { 0 };
+            char h1[65] = { 0 };
+            char th0[65] = { 0 };
+            char th1[65] = { 0 };
+            const char* const p0 = t_vh0 != NULL ? strstr(t_vh0, "version_hash\t") : NULL;
+            const char* const p1 = t_vh1 != NULL ? strstr(t_vh1, "version_hash\t") : NULL;
+            const char* const tp0 = t_tr0 != NULL ? strstr(t_tr0, "tools_hash\t") : NULL;
+            const char* const tp1 = t_tr1 != NULL ? strstr(t_tr1, "tools_hash\t") : NULL;
+            if (p0 != NULL && p1 != NULL && tp0 != NULL && tp1 != NULL)
+            {
+                snprintf(h0, sizeof(h0), "%.64s", p0 + 13);
+                snprintf(h1, sizeof(h1), "%.64s", p1 + 13);
+                snprintf(th0, sizeof(th0), "%.64s", tp0 + 11);
+                snprintf(th1, sizeof(th1), "%.64s", tp1 + 11);
+            }
+            ok = ok && expect_check(strlen(h0) == 64 && strlen(h1) == 64 && strcmp(h0, h1) != 0 &&
+                                    strlen(th0) == 64 && strlen(th1) == 64 && strcmp(th0, th1) != 0,
+                                    "real v0 and v1 version_hash and tools_hash are distinct 64-hex digests");
+            free(t_vh0);
+            free(t_vh1);
+            free(t_tr0);
+            free(t_tr1);
+
+            // 6a. Negative controls:
+            //  - Capped/filtered run WITHOUT --allow-smoke MUST fail.
+            //  - Unbound scoring compare-run WITHOUT --old-tools-record/--new-tools-record MUST fail.
+            //  - Substituted wf_tokfuzz or substituted search binary against frozen tools record MUST fail.
+            //  - Missing wf_calls on ONLY the new arm MUST fail (old_complete=1, new_complete=0, status=partial).
+            //  - Spoofed --version-hash on search run MUST fail.
+            char* cr_no_smoke[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad-cap", "--revision", "rev-pp", "--timestamp-utc", "1800021600",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file,
+                "--modes", cmp_modes_pp, "--host", "v3", "--tools", "gen", "--wf-gen", (char*)gen_path,
+                "--old-seed", "571501", "--new-seed", "571502", "--budget", "10", "--order", "old-first",
+                "--max-batches", "1", "--out-dir", cmp_bad, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cr_no_smoke, NULL) != 0, "compare-run rejects filtered/capped run without --allow-smoke");
+
+            char* cr_no_rec[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad-norec", "--revision", "rev-pp", "--timestamp-utc", "1800021600",
+                "--modes", cmp_modes_pp, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
+                "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
+                "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
+                "--old-seed", "571505", "--new-seed", "571506", "--budget", "4", "--order", "old-first", "--jobs", "1",
+                "--out-dir", cmp_bad, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cr_no_rec, NULL) != 0, "scoring compare-run without --old-tools-record/--new-tools-record is rejected");
+
+            char stub_tokfuzz_sub[PATH_MAX];
+            char search_sub[PATH_MAX];
+            snprintf(stub_tokfuzz_sub, sizeof(stub_tokfuzz_sub), "%s/stub_tokfuzz_sub.sh", cmp_root);
+            snprintf(search_sub, sizeof(search_sub), "%s/search_sub", cmp_root);
+            char sub_body[1024];
+            snprintf(sub_body, sizeof(sub_body), "%s# substituted G3 tokfuzz binary\n", ok_tool_script);
+            size_t sbin_len = 0;
+            char* const sbin_bytes = read_all(search_bin, &sbin_len);
+            bool wrote_sub = write_str(stub_tokfuzz_sub, sub_body) && chmod(stub_tokfuzz_sub, 0755) == 0 && sbin_bytes != NULL && sbin_len > 0;
+            if (wrote_sub)
+            {
+                FILE* const sf = fopen(search_sub, "wb");
+                const char extra = '\0';
+                wrote_sub = sf != NULL && fwrite(sbin_bytes, 1, sbin_len, sf) == sbin_len && fwrite(&extra, 1, 1, sf) == 1 && fclose(sf) == 0 && chmod(search_sub, 0755) == 0;
+            }
+            free(sbin_bytes);
+            ok = ok && expect_check(wrote_sub, "created substituted wf_tokfuzz and search binaries");
+            char* cr_sub_tf[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad-sub-tf", "--revision", "rev-pp", "--timestamp-utc", "1800021600",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file,
+                "--modes", cmp_modes_pp, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
+                "--old-wf-tokfuzz", stub_tool, "--new-wf-tokfuzz", stub_tokfuzz_sub, "--tokfuzz-list", stub_tflist,
+                "--wf-opt-diff", stub_tool, "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
+                "--old-seed", "571507", "--new-seed", "571508", "--budget", "4", "--order", "old-first", "--jobs", "1",
+                "--out-dir", cmp_bad, NULL,
+            };
+            char* cr_sub_s[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad-sub-s", "--revision", "rev-pp", "--timestamp-utc", "1800021600",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file,
+                "--old-search", (char*)search_bin, "--new-search", search_sub,
+                "--modes", cmp_modes_pp, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
+                "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
+                "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
+                "--old-seed", "571509", "--new-seed", "571510", "--budget", "4", "--order", "old-first", "--jobs", "1",
+                "--out-dir", cmp_bad, NULL,
+            };
+            char* run_sub_s[] = {
+                search_sub, "run", "--strict-scoring", "--version", "v1", "--tools-record", tr1_file,
+                "--slot", "0", "--attempt", "1", "--seed", "571518", "--budget", "4", "--jobs", "1",
+                "--host", "v3", "--modes", cmp_modes_pp, "--wf-gen", stub_tool, "--wf-calls", stub_tool,
+                "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
+                "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
+                "--out-dir", cmp_bad, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cr_sub_tf, NULL) != 0, "compare-run rejects substituted wf_tokfuzz binary against frozen tools record");
+            ok = ok && expect_check(run_cmd(cr_sub_s, NULL) != 0, "compare-run rejects substituted search binary against frozen tools record");
+            ok = ok && expect_check(run_cmd(run_sub_s, NULL) != 0, "direct search run rejects substituted /proc/self/exe against frozen tools record");
+
+            char* cr_miss_calls[] = {
+                (char*)search_bin, "compare-run", "--allow-smoke",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad-calls", "--revision", "rev-pp", "--timestamp-utc", "1800021600",
+                "--modes", cmp_modes_pp, "--host", "v3", "--tools", "gen,calls",
+                "--wf-gen", stub_tool, "--old-wf-calls", stub_tool, "--new-wf-calls", "/nonexistent-wf-calls",
+                "--old-seed", "571511", "--new-seed", "571512", "--budget", "6", "--order", "old-first",
+                "--max-batches", "1", "--out-dir", cmp_miss_calls, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cr_miss_calls, NULL) != 0, "compare-run fails when new arm wf_calls is unavailable");
+            char mc_tsv[PATH_MAX];
+            snprintf(mc_tsv, sizeof(mc_tsv), "%s/paired.tsv", cmp_miss_calls);
+            char* const mc_txt = read_all(mc_tsv, NULL);
+            ok = ok && expect_check(mc_txt != NULL &&
+                                    strstr(mc_txt, "old_complete\t1\n") != NULL &&
+                                    strstr(mc_txt, "new_complete\t0\n") != NULL &&
+                                    strstr(mc_txt, "status\tpartial\n") != NULL &&
+                                    strstr(mc_txt, "scoring_eligible\t0\n") != NULL,
+                                    "missing new-arm wf_calls records old_complete=1, new_complete=0, status=partial (never complete)");
+            free(mc_txt);
+
+            char spoof_dir[PATH_MAX];
+            snprintf(spoof_dir, sizeof(spoof_dir), "%s/spoof-run", cmp_root);
+            char* spoof_cmd[] = {
+                (char*)search_bin, "run", "--version", "v0", "--version-hash", h1,
+                "--slot", "0", "--attempt", "1", "--seed", "571519", "--budget", "4", "--jobs", "1",
+                "--host", "v3", "--modes", cmp_modes_pp, "--wf-gen", stub_tool, "--tools", "gen",
+                "--max-batches", "1", "--out-dir", spoof_dir, NULL,
+            };
+            ok = ok && expect_check(run_cmd(spoof_cmd, NULL) != 0, "search run rejects spoofed --version-hash");
+
+            // 6b. Smoke compare-run (--allow-smoke) on real wf_gen proves v1 catches G2 pp-space (only_new)
+            // while both v0 and v1 catch character (both), AND keeps paired.tsv visibly non-scoring (status=smoke).
+            char* cr1[] = {
+                (char*)search_bin, "compare-run", "--allow-smoke",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "smoke-pp", "--revision", "rev-pp", "--timestamp-utc", "1800021600",
+                "--old-version", "v0", "--new-version", "v1",
+                "--expected-old-hash", h0, "--expected-new-hash", h1,
+                "--modes", cmp_modes_pp, "--host", "v3", "--profiles", "v3/base/plain",
+                "--tools", "gen", "--wf-gen", (char*)gen_path,
+                "--old-seed", "571501", "--new-seed", "571502",
+                "--budget", "30", "--order", "old-first",
+                "--batch-cases", "12", "--max-batches", "3", "--jobs", "2",
+                "--out-dir", cmp_s1, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cr1, NULL) == 0, "compare-run --allow-smoke snap1 (old-first, pp-space) completes cleanly");
+            char p1_tsv[PATH_MAX], s1_old_c[PATH_MAX], s1_new_c[PATH_MAX];
+            snprintf(p1_tsv, sizeof(p1_tsv), "%s/paired.tsv", cmp_s1);
+            snprintf(s1_old_c, sizeof(s1_old_c), "%s/old/candidates.tsv", cmp_s1);
+            snprintf(s1_new_c, sizeof(s1_new_c), "%s/new/candidates.tsv", cmp_s1);
+            char* const p1_txt = read_all(p1_tsv, NULL);
+            char* const s1_oc = read_all(s1_old_c, NULL);
+            char* const s1_nc = read_all(s1_new_c, NULL);
+            const bool s1_v0_missed = s1_oc != NULL && strstr(s1_oc, "\twf_gen\t") == NULL;
+            const bool s1_v1_found = s1_nc != NULL && strstr(s1_nc, "\twf_gen\twrong\tpp-v1-") != NULL;
+            ok = ok && expect_check(p1_txt != NULL &&
+                                    strstr(p1_txt, "status\tsmoke\n") != NULL &&
+                                    strstr(p1_txt, "scoring_eligible\t0\n") != NULL &&
+                                    strstr(p1_txt, "order\told-first\n") != NULL &&
+                                    strstr(p1_txt, "budget_sec_each\t30\n") != NULL &&
+                                    s1_v0_missed && s1_v1_found,
+                                    "paired smoke snap1 catches G2 pp-space ONLY in v1 (only_new) and marks status=smoke, scoring_eligible=0");
+            free(p1_txt);
+            free(s1_oc);
+            free(s1_nc);
+
+            char* cr2[] = {
+                (char*)search_bin, "compare-run", "--allow-smoke",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "smoke-ch", "--revision", "rev-ch", "--timestamp-utc", "1800043200",
+                "--old-version", "v0", "--new-version", "v1",
+                "--expected-old-hash", h0, "--expected-new-hash", h1,
+                "--modes", cmp_modes_ch, "--host", "v3", "--profiles", "v3/base/plain",
+                "--tools", "gen", "--wf-gen", (char*)gen_path,
+                "--old-seed", "571503", "--new-seed", "571504",
+                "--budget", "30", "--order", "new-first",
+                "--batch-cases", "12", "--max-batches", "7", "--jobs", "2",
+                "--out-dir", cmp_s2, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cr2, NULL) == 0, "compare-run --allow-smoke snap2 (new-first, character) completes cleanly");
+            char p2_tsv[PATH_MAX], s2_old_c[PATH_MAX], s2_new_c[PATH_MAX];
+            snprintf(p2_tsv, sizeof(p2_tsv), "%s/paired.tsv", cmp_s2);
+            snprintf(s2_old_c, sizeof(s2_old_c), "%s/old/candidates.tsv", cmp_s2);
+            snprintf(s2_new_c, sizeof(s2_new_c), "%s/new/candidates.tsv", cmp_s2);
+            char* const p2_txt = read_all(p2_tsv, NULL);
+            char* const s2_oc = read_all(s2_old_c, NULL);
+            char* const s2_nc = read_all(s2_new_c, NULL);
+            const bool s2_v0_found = s2_oc != NULL && strstr(s2_oc, "\twf_gen\twrong\t") != NULL;
+            const bool s2_v1_found = s2_nc != NULL && strstr(s2_nc, "\twf_gen\twrong\t") != NULL;
+            ok = ok && expect_check(p2_txt != NULL &&
+                                    strstr(p2_txt, "status\tsmoke\n") != NULL &&
+                                    strstr(p2_txt, "scoring_eligible\t0\n") != NULL &&
+                                    strstr(p2_txt, "order\tnew-first\n") != NULL &&
+                                    s2_v0_found && s2_v1_found,
+                                    "paired smoke snap2 catches shared character fault in BOTH v0 and v1 (both) and marks status=smoke");
+            free(p2_txt);
+            free(s2_oc);
+            free(s2_nc);
+
+            // 6c. Full scoring-eligible 2-job snapshots with frozen tool records, advancing snapshot compiler
+            // (rev-ch uses a new compiler stub & modes file AND a moved checkout whose tokfuzz.c changed)
+            // -> compare-aggregate -> blinded compare-checkpoint -> blocked compare -> 4-CPU rejection -> four-way report.
+            char cmp_stub_v2[PATH_MAX];
+            char cmp_modes_moved[PATH_MAX];
+            char moving_root[PATH_MAX];
+            char moving_sub[PATH_MAX];
+            char moving_tf[PATH_MAX];
+            char cmp_plan_cpus4[PATH_MAX];
+            char cmp_man_cpus4[PATH_MAX];
+            snprintf(cmp_stub_v2, sizeof(cmp_stub_v2), "%s/stub_cc_v2.sh", cmp_root);
+            snprintf(cmp_modes_moved, sizeof(cmp_modes_moved), "%s/modes-moved.tsv", cmp_root);
+            snprintf(moving_root, sizeof(moving_root), "%s/moving-checkout", cmp_root);
+            snprintf(moving_sub, sizeof(moving_sub), "%s/src/tests/compiler", moving_root);
+            snprintf(moving_tf, sizeof(moving_tf), "%s/tokfuzz.c", moving_sub);
+            snprintf(cmp_plan_cpus4, sizeof(cmp_plan_cpus4), "%s/plan-cpus4.tsv", cmp_root);
+            snprintf(cmp_man_cpus4, sizeof(cmp_man_cpus4), "%s/manifest-cpus4.tsv", cmp_root);
+            char modes_moved_body[2048];
+            snprintf(modes_moved_body, sizeof(modes_moved_body),
+                     "v3/base/plain\tO0\t%s\tcc\tcharacter\n"
+                     "v3/base/plain\tO1\t%s\tcc\tcharacter\n"
+                     "v3/base/plain\tO2\t%s\tcc\tcharacter\n"
+                     "v3/base/plain\tO3\t%s\tcc\tcharacter\n",
+                     cmp_stub_v2, cmp_stub_v2, cmp_stub_v2, cmp_stub_v2);
+            char stub_v2_body[2200];
+            snprintf(stub_v2_body, sizeof(stub_v2_body), "%s# snapshot compiler moved to rev-ch\n", stub_body);
+            char mk_src[PATH_MAX], mk_tests[PATH_MAX];
+            snprintf(mk_src, sizeof(mk_src), "%s/src", moving_root);
+            snprintf(mk_tests, sizeof(mk_tests), "%s/src/tests", moving_root);
+            ok = ok && write_str(cmp_stub_v2, stub_v2_body) && chmod(cmp_stub_v2, 0755) == 0 &&
+                 write_str(cmp_modes_moved, modes_moved_body) &&
+                 mkdir(moving_root, 0755) == 0 && mkdir(mk_src, 0755) == 0 && mkdir(mk_tests, 0755) == 0 && mkdir(moving_sub, 0755) == 0 &&
+                 write_str(moving_tf, "/* moved checkout tokfuzz.c */\n");
+
+            // Explicit --old-version-root pointing at a moved checkout whose sources no longer match tools-v0.tsv MUST fail!
+            char* cr_moved_root[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad-mv", "--job", "0", "--revision", "rev-ch", "--timestamp-utc", "1800021600",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file, "--old-version-root", moving_root,
+                "--modes", cmp_modes_moved, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
+                "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
+                "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
+                "--old-seed", "571611", "--new-seed", "571612", "--budget", "3", "--order", "new-first", "--jobs", "1",
+                "--out-dir", cmp_bad, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cr_moved_root, NULL) != 0,
+                                    "compare-run rejects explicit --old-version-root whose sources drifted from frozen tools record");
+
+            char* pl1[] = {
+                (char*)search_bin, "compare-plan", "--cohort-id", "g2-e2e", "--revision", "rev-pp",
+                "--snapshot-index", "0", "--jobs-per-snapshot", "2", "--job-budget", "6", "--cpus", "1", "--seed", "571601",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file,
+                "--modes", cmp_modes_pp, "--out-tsv", cmp_plan1, NULL,
+            };
+            char* pl2[] = {
+                (char*)search_bin, "compare-plan", "--cohort-id", "g2-e2e", "--revision", "rev-ch",
+                "--snapshot-index", "1", "--jobs-per-snapshot", "2", "--job-budget", "6", "--cpus", "1", "--seed", "571611",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file,
+                "--modes", cmp_modes_moved, "--out-tsv", cmp_plan2, NULL,
+            };
+            char* pl_c4[] = {
+                (char*)search_bin, "compare-plan", "--cohort-id", "g2-e2e", "--revision", "rev-pp",
+                "--snapshot-index", "0", "--jobs-per-snapshot", "2", "--job-budget", "6", "--cpus", "4", "--seed", "571601",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file,
+                "--modes", cmp_modes_pp, "--out-tsv", cmp_plan_cpus4, NULL,
+            };
+            ok = ok && expect_check(run_cmd(pl1, NULL) == 0 && run_cmd(pl2, NULL) == 0 && run_cmd(pl_c4, NULL) == 0,
+                                    "2-job scoring compare-plans with frozen tool records succeed (including advancing snapshot compiler)");
+            char* j10[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-pp", "--job", "0", "--revision", "rev-pp", "--timestamp-utc", "1800000000",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file,
+                "--expected-old-tools-hash", th0, "--expected-new-tools-hash", th1,
+                "--modes", cmp_modes_pp, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
+                "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
+                "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
+                "--old-seed", "571601", "--new-seed", "571602", "--budget", "3", "--order", "old-first", "--jobs", "1",
+                "--out-dir", cmp_j10, NULL,
+            };
+            char* j11[] = {
+                (char*)search_bin, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-pp", "--job", "1", "--revision", "rev-pp", "--timestamp-utc", "1800000000",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file,
+                "--expected-old-tools-hash", th0, "--expected-new-tools-hash", th1,
+                "--modes", cmp_modes_pp, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
+                "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
+                "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
+                "--old-seed", "571603", "--new-seed", "571604", "--budget", "3", "--order", "new-first", "--jobs", "1",
+                "--out-dir", cmp_j11, NULL,
+            };
+            // Run snap-ch (compare-plan + both compare-run jobs) from inside moving_root (a moving checkout whose
+            // tokfuzz.c and compiler both moved, while frozen tool binaries, known.tsv and tool records stay unchanged!).
+            char* const orig_cwd = getcwd(NULL, 0);
+            char abs_search[PATH_MAX];
+            char abs_known[PATH_MAX];
+            ok = ok && orig_cwd != NULL &&
+                 realpath(search_bin, abs_search) != NULL &&
+                 realpath("src/samples/compiler/search/known.tsv", abs_known) != NULL &&
+                 chdir(moving_root) == 0;
+            char* pl2_mv[] = {
+                abs_search, "compare-plan", "--cohort-id", "g2-e2e", "--revision", "rev-ch",
+                "--snapshot-index", "1", "--jobs-per-snapshot", "2", "--job-budget", "6", "--cpus", "1", "--seed", "571611",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file,
+                "--old-known", abs_known, "--new-known", abs_known,
+                "--modes", cmp_modes_moved, "--out-tsv", cmp_plan2, NULL,
+            };
+            char* j20[] = {
+                abs_search, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-ch", "--job", "0", "--revision", "rev-ch", "--timestamp-utc", "1800021600",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file,
+                "--old-known", abs_known, "--new-known", abs_known,
+                "--modes", cmp_modes_moved, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
+                "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
+                "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
+                "--old-seed", "571611", "--new-seed", "571612", "--budget", "3", "--order", "new-first", "--jobs", "1",
+                "--out-dir", cmp_j20, NULL,
+            };
+            char* j21[] = {
+                abs_search, "compare-run",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "snap-ch", "--job", "1", "--revision", "rev-ch", "--timestamp-utc", "1800021600",
+                "--old-tools-record", tr0_file, "--new-tools-record", tr1_file,
+                "--old-known", abs_known, "--new-known", abs_known,
+                "--modes", cmp_modes_moved, "--host", "v3", "--wf-gen", stub_tool, "--wf-calls", stub_tool,
+                "--wf-tokfuzz", stub_tool, "--tokfuzz-list", stub_tflist, "--wf-opt-diff", stub_tool,
+                "--csmith", stub_csmith, "--csmith-include", stub_csmith_inc, "--wf-fuzz", stub_fuzz,
+                "--old-seed", "571613", "--new-seed", "571614", "--budget", "3", "--order", "old-first", "--jobs", "1",
+                "--out-dir", cmp_j21, NULL,
+            };
+            const bool j2_ok = ok && run_cmd(pl2_mv, NULL) == 0 && run_cmd(j20, NULL) == 0 && run_cmd(j21, NULL) == 0;
+            if (orig_cwd != NULL)
+            {
+                (void)chdir(orig_cwd);
+                free(orig_cwd);
+            }
+            ok = ok && expect_check(run_cmd(j10, NULL) == 0 && run_cmd(j11, NULL) == 0 && j2_ok,
+                                    "full scoring-eligible compare-plan + compare-run succeed with frozen tool records, including from a moving checkout with updated snapshot compiler");
+            char* agg1[] = {
+                (char*)search_bin, "compare-aggregate", "--plan", cmp_plan1, "--in-root", cmp_agg1_root,
+                "--snapshot-id", "snap-pp", "--timestamp-utc", "1800000000", "--out-row", cmp_row1, NULL,
+            };
+            char* agg2[] = {
+                (char*)search_bin, "compare-aggregate", "--plan", cmp_plan2, "--in-root", cmp_agg2_root,
+                "--snapshot-id", "snap-ch", "--timestamp-utc", "1800021600", "--out-row", cmp_row2, NULL,
+            };
+            char* agg_bad_cpus[] = {
+                (char*)search_bin, "compare-aggregate", "--plan", cmp_plan_cpus4, "--in-root", cmp_agg1_root,
+                "--snapshot-id", "snap-pp", "--timestamp-utc", "1800000000", "--out-row", cmp_bad, NULL,
+            };
+            ok = ok && expect_check(run_cmd(agg1, NULL) == 0 && run_cmd(agg2, NULL) == 0,
+                                    "compare-aggregate builds complete balanced scoring snapshot rows from live compare-run jobs");
+            ok = ok && expect_check(run_cmd(agg_bad_cpus, NULL) != 0,
+                                    "compare-aggregate rejects jobs=1 live runs against a cpus=4 plan");
+            char* const s1_rtxt = read_all(cmp_row1, NULL);
+            char* const s2_rtxt = read_all(cmp_row2, NULL);
+            ok = ok && expect_check(s1_rtxt != NULL && s2_rtxt != NULL &&
+                                    strncmp(s1_rtxt, "snap-pp\tg2-e2e\t0\t1800000000\trev-pp\t", 34) == 0 &&
+                                    strncmp(s2_rtxt, "snap-ch\tg2-e2e\t1\t1800021600\trev-ch\t", 34) == 0 &&
+                                    strstr(s1_rtxt, th0) != NULL && strstr(s1_rtxt, th1) != NULL &&
+                                    strstr(s1_rtxt, "\t1\t6\t6\t") != NULL && strstr(s1_rtxt, "\tbalanced\t2\t2\tgen,calls,tokfuzz,csmith,fuzz\tv3/base/plain\t1\tcomplete\n") != NULL &&
+                                    strstr(s2_rtxt, "\t1\t6\t6\t") != NULL && strstr(s2_rtxt, "\tbalanced\t2\t2\tgen,calls,tokfuzz,csmith,fuzz\tv3/base/plain\t1\tcomplete\n") != NULL,
+                                    "aggregated live snapshot rows carry tools hashes, planned cpus=1, summed budget, balanced order and scoring_eligible=1");
+
+            // Negative controls on compare-run: mismatched --job/--slot, shared corpus, equal seeds, wrong expected hash must fail.
+            char shared_corp[PATH_MAX];
+            snprintf(shared_corp, sizeof(shared_corp), "%s/shared-corpus", cmp_root);
+            char* cr_bad_slot[] = {
+                (char*)search_bin, "compare-run", "--allow-smoke",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad0", "--job", "1", "--slot", "0", "--modes", cmp_modes_pp,
+                "--old-seed", "11", "--new-seed", "12", "--budget", "10", "--order", "old-first",
+                "--out-dir", cmp_bad, NULL,
+            };
+            char* cr_bad_corp[] = {
+                (char*)search_bin, "compare-run", "--allow-smoke",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad1", "--modes", cmp_modes_pp,
+                "--old-seed", "11", "--new-seed", "12", "--budget", "10", "--order", "old-first",
+                "--old-corpus", shared_corp, "--new-corpus", shared_corp, "--out-dir", cmp_bad, NULL,
+            };
+            char* cr_bad_seed[] = {
+                (char*)search_bin, "compare-run", "--allow-smoke",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad2", "--modes", cmp_modes_pp,
+                "--old-seed", "11", "--new-seed", "11", "--budget", "10", "--order", "old-first",
+                "--out-dir", cmp_bad, NULL,
+            };
+            char* cr_bad_hash[] = {
+                (char*)search_bin, "compare-run", "--allow-smoke",
+                "--cohort-id", "g2-e2e", "--snapshot-id", "bad3", "--modes", cmp_modes_pp,
+                "--expected-old-hash", h1, "--expected-new-hash", h1,
+                "--old-seed", "11", "--new-seed", "12", "--budget", "10", "--order", "old-first",
+                "--out-dir", cmp_bad, NULL,
+            };
+            ok = ok && expect_check(run_cmd(cr_bad_slot, NULL) != 0, "compare-run rejects --slot differing from --job");
+            ok = ok && expect_check(run_cmd(cr_bad_corp, NULL) != 0, "compare-run rejects shared corpus directory");
+            ok = ok && expect_check(run_cmd(cr_bad_seed, NULL) != 0, "compare-run rejects identical old and new seeds");
+            ok = ok && expect_check(run_cmd(cr_bad_hash, NULL) != 0, "compare-run rejects expected version_hash mismatch");
+
+            // Feed aggregated live snapshot rows into compare-checkpoint and compare (1-CPU cohort passes, 4-CPU cohort rejects!).
+            char man_buf[2048];
+            char man_c4_buf[2048];
+            snprintf(man_buf, sizeof(man_buf),
+                     "cohort_id\tg2-e2e\nfreeze_utc\t1800000000\nentry_start_utc\t1800000000\nentry_end_utc\t1800604800\n"
+                     "detect_end_utc\t1801209600\nsnapshot_end_utc\t1800691200\nsnapshot_interval_sec\t21600\n"
+                     "old_version\tv0\nold_revision\t886c9a1408\nold_version_hash\t%s\nold_tools_hash\t%s\n"
+                     "new_version\tv1\nnew_revision\t9c96aa4712\nnew_version_hash\t%s\nnew_tools_hash\t%s\n"
+                     "cpus_per_job\t1\nbudget_per_snapshot_sec\t6\ndiscover_pct\t90\nshrink_pct\t10\nmin_exposed\t50\n",
+                     h0, th0, h1, th1);
+            snprintf(man_c4_buf, sizeof(man_c4_buf),
+                     "cohort_id\tg2-e2e\nfreeze_utc\t1800000000\nentry_start_utc\t1800000000\nentry_end_utc\t1800604800\n"
+                     "detect_end_utc\t1801209600\nsnapshot_end_utc\t1800691200\nsnapshot_interval_sec\t21600\n"
+                     "old_version\tv0\nold_revision\t886c9a1408\nold_version_hash\t%s\nold_tools_hash\t%s\n"
+                     "new_version\tv1\nnew_revision\t9c96aa4712\nnew_version_hash\t%s\nnew_tools_hash\t%s\n"
+                     "cpus_per_job\t4\nbudget_per_snapshot_sec\t6\ndiscover_pct\t90\nshrink_pct\t10\nmin_exposed\t50\n",
+                     h0, th0, h1, th1);
+            char snaps_buf[4096];
+            snprintf(snaps_buf, sizeof(snaps_buf), "%s%s", s1_rtxt != NULL ? s1_rtxt : "", s2_rtxt != NULL ? s2_rtxt : "");
+            static const char defs_buf[] =
+                "D-PP-SPACE\t-\tcompiler\tolder\tconfirmed\t1800000000\t1\tsnap-pp\t1\t1\t0\t1\t-\tsnap-pp\tno_row\t-\tG2 pp-v1 caught comment separator bug\n"
+                "D-CHAR-FLT\t-\tcompiler\tolder\tconfirmed\t1800021600\t2\tsnap-pp,snap-ch\t1\t1\t1\t1\tsnap-ch\tsnap-ch\t-\t-\tShared G1/G2 character bug\n";
+            ok = ok && write_str(cmp_man, man_buf) && write_str(cmp_man_cpus4, man_c4_buf) &&
+                 write_str(cmp_snaps, snaps_buf) && write_str(cmp_defs, defs_buf);
+            char* ck_c4_cmd[] = {
+                (char*)search_bin, "compare-checkpoint", "--manifest", cmp_man_cpus4, "--snapshots", cmp_snaps,
+                "--defects", cmp_defs, "--out-tsv", cmp_ck, NULL,
+            };
+            char* cmp_c4_cmd[] = {
+                (char*)search_bin, "compare", "--manifest", cmp_man_cpus4, "--snapshots", cmp_snaps,
+                "--defects", cmp_defs, "--final-after-extension", "--out-tsv", cmp_tsv, NULL,
+            };
+            ok = ok && expect_check(run_cmd(ck_c4_cmd, NULL) != 0 && run_cmd(cmp_c4_cmd, NULL) != 0,
+                                    "1-CPU live snapshot rows are rejected against a 4-CPU cohort manifest");
+            char* ck_cmd[] = {
+                (char*)search_bin, "compare-checkpoint", "--manifest", cmp_man, "--snapshots", cmp_snaps,
+                "--defects", cmp_defs, "--out-tsv", cmp_ck, NULL,
+            };
+            char* cmp_blocked[] = {
+                (char*)search_bin, "compare", "--manifest", cmp_man, "--snapshots", cmp_snaps,
+                "--defects", cmp_defs, "--out-tsv", cmp_tsv, NULL,
+            };
+            char* cmp_final[] = {
+                (char*)search_bin, "compare", "--manifest", cmp_man, "--snapshots", cmp_snaps,
+                "--defects", cmp_defs, "--final-after-extension", "--out-tsv", cmp_tsv, "--out-md", cmp_md, NULL,
+            };
+            ok = ok && expect_check(run_cmd(ck_cmd, NULL) == 0, "compare-checkpoint succeeds on live aggregated cohort");
+            char* const ck_txt = read_all(cmp_ck, NULL);
+            ok = ok && expect_check(ck_txt != NULL &&
+                                    strstr(ck_txt, "# primary_exposed_judged\t2\n") != NULL &&
+                                    strstr(ck_txt, "# checkpoint_decision\textend_7d\n") != NULL &&
+                                    strstr(ck_txt, "only_new") == NULL && strstr(ck_txt, "gain") == NULL,
+                                    "live compare-checkpoint returns blinded extend_7d with zero result leakage");
+            free(ck_txt);
+            ok = ok && expect_check(run_cmd(cmp_blocked, NULL) != 0, "search compare blocks unblinding at n=2 without --final-after-extension");
+            ok = ok && expect_check(run_cmd(cmp_final, NULL) == 0, "search compare --final-after-extension renders four-way report");
+            char* const fw_tsv = read_all(cmp_tsv, NULL);
+            char* const fw_md = read_all(cmp_md, NULL);
+            ok = ok && expect_check(fw_tsv != NULL && fw_md != NULL &&
+                                    strstr(fw_tsv, "# comparison_valid\t1\n") != NULL &&
+                                    strstr(fw_tsv, "# complete_snapshots\t2\n") != NULL &&
+                                    strstr(fw_tsv, "# order_balanced\t1\n") != NULL &&
+                                    strstr(fw_tsv, "compiler\tfull\tall\tolder\t2\t1\t0\t1\t0\t0.5000\t") != NULL &&
+                                    strstr(fw_tsv, "\tno_difference\tunderpowered_final\t0\t0\t0\n") != NULL &&
+                                    strstr(fw_md, "# Comparative Four-Way Report (`g2-e2e`)") != NULL,
+                                    "end-to-end compare-run + compare-aggregate + compare verifies both=1, only_new=1, order_balanced=1 and underpowered_final");
+            free(fw_tsv);
+            free(fw_md);
+            free(s1_rtxt);
+            free(s2_rtxt);
+            free(abs_gen);
+        }
+
         mock_stop(&mock);
     }
     if (root != NULL)

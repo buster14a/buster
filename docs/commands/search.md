@@ -587,6 +587,104 @@ five across caller and callee sides (`base:limit-v1:31`, `base:limit-v1:02`, `ba
 and `wf_sema --self-test` verifies `limit-sound` across all 96 `(limit, pos)` pairs and all five
 planted faults.
 
+## G2 freeze, equal-budget comparison and four-way report (#5715, G2)
+
+Once all six shared G2 modes (`abi-v1`, `scope-v1`, `pp-v1`, `batch-v1`, `num-v1`, `limit-v1`) are
+frozen, `build/search` pins version `v0` (G1) and version `v1` (G2) independently and runs the
+prospective comparative protocol of `PROTOCOL.md` (A1–A8) without changing the scheduled operational
+G1 search defaults:
+
+- **`version-hash`**: computes the frozen 64-hex `version_hash` for `--version v0` or `--version v1`
+  over the version policy tag, `known.tsv`, and the eight frozen tool sources (`search.c`, `search.h`,
+  `gen_model.h`, `gen.c`, `calls.c`, `tokfuzz.c`, `opt/diff.c`, `fuzz.c`), excluding `modes.tsv` so
+  `#7187` driver renames never fork the cohort. `v1` schedules all six G2 modes in `wf_gen` and
+  `wf_calls` alongside G1 modes using seed-and-pass cycle offsets across each table (`limit-v1` on
+  `plain` relocation profiles so documented `-fPIE`/`-fPIC` refusals do not preempt above-limit
+  diagnostics).
+- **`tool-record`**: binds each frozen version's source `version_hash` and `known.tsv` SHA-256 to
+  the exact SHA-256 digests of the built `search`, `wf_gen`, `wf_calls`, `wf_tokfuzz`, and
+  `wf_opt_diff` executables, producing a signed 9-row build record with a canonical `tools_hash`.
+  The snapshot compiler binaries in `modes.tsv` (`buster-cc`, `buster-opt`) and `wf_fuzz` stay
+  outside the record so the compiler under test advances freely while any substituted search or
+  generator executable fails before scoring.
+- **`compare-plan`**: plans a 6-hour snapshot's equal-budget paired jobs (default 12 jobs × 1800 s
+  wall = 900 s per version per job on 4 CPUs, range `1..16` = **12.0 CPU-h per 6h snapshot per
+  version** = 10.8 discover + 1.2 shrink = 48.0 CPU-h/day per version). Accepts
+  `--old-tools-record` / `--new-tools-record` to pin `old_tools_hash` and `new_tools_hash` alongside
+  the source hashes, rejects odd budgets, odd job counts, out-of-range CPUs, and identical hashes;
+  alternates `old-first` / `new-first` 50/50 within every snapshot and across snapshot indices;
+  derives disjoint non-zero 24-bit seeds for `old` and `new`; and names separate `old` and `new`
+  stores disjoint from `operational`.
+- **`compare-run`**: executes one paired job (`--job N`) for both versions sequentially on the same
+  host with identical `--budget`, separate output directories and separate corpus directories.
+  Scoring runs require `--old-tools-record` and `--new-tools-record`, hash `known.tsv` and all five
+  selected executables (`--old-search`/`--new-search`, `--*-wf-gen`, `--*-wf-calls`,
+  `--*-wf-tokfuzz`, `--*-wf-opt-diff`) against their records before launching either arm, and pass
+  `--tools-record` / `--strict-scoring` into each arm (which re-checks `/proc/self/exe` and all four
+  generators). Leaving `--old-version-root` / `--new-version-root` unset lets a moving snapshot
+  checkout run unchanged frozen binaries against the advancing compiler in `modes.tsv`. Filtered,
+  capped or unbound runs require `--allow-smoke`, remain visibly non-scoring (`scoring_eligible=0`,
+  `status=smoke`), and write only a per-job `paired.tsv` (never a snapshot row).
+- **`compare-aggregate`**: reconciles all planned job directories (`0..jobs_per_snapshot-1`) against
+  a `compare-plan` TSV and both arms' `old/run.tsv` + `new/run.tsv` into one checked 22-column
+  6-hour snapshot row carrying `cohort_id`, `snapshot_index`, `old_tools_hash`, `new_tools_hash`,
+  planned `cpus`, and summed budgets (`old_budget_sec = new_budget_sec = jobs_complete *
+  per_version_budget_sec`, e.g. `10800` × `4` CPUs = 12.0 allocated CPU-h for 12 × 900 s). Verifies
+  `cohort_id`, `revision`, `snapshot_id`, job IDs, effective `slot == job`, planned worker count
+  (`jobs == cpus`), seeds, alternating order balance, complete non-truncated arm counters, version
+  and tool hashes, arm parity and recomputed `scoring_eligible`; missing, duplicated, half-run,
+  truncated, mismatched, unbound or smoke-only jobs never produce a `complete` snapshot.
+- **`compare-checkpoint`**: blinded A8 extension checkpoint (`--manifest`, `--snapshots`,
+  `--defects`). Runs the full manifest, snapshot and defect validation and prints only exposure,
+  unexposed, unjudged and late counts plus the `empty` / `extend_7d` / `ready_to_score` decision
+  (never summing separate populations, distinguishing empty registrations from nonempty partial or
+  linker tables, and withholding `both`, `only_old`, `only_new`, `neither`, rates, intervals, miss
+  reasons and losses).
+- **`compare`**: final comparative four-way evaluator (`--manifest`, `--snapshots`, `--defects`,
+  optional `--final-after-extension`). Refuses to unblind any valid cohort with exposed defects when
+  `primary_exposed_judged < min_exposed` (including partial-only or linker-only inputs) unless
+  `--final-after-extension` is explicitly passed after the 7-day extension window; verifies planned
+  `cpus == cpus_per_job` and `budget_per_snapshot_sec` (checking allocated CPU-hours without
+  requiring observed child CPU times to be equal); rejects foreign cohorts, duplicate or out-of-bin
+  6-hour `snapshot_index` slots, snapshots outside `entry_start_utc..snapshot_end_utc`, pre-entry
+  defects, inconsistent exposure counts, hits attributed to `lost`/`partial`/`smoke` snapshots,
+  `full_budget=1` claims with lost or omitted 6-hour slots, `older` exposures after `entry_end_utc`
+  and `introduced` full-budget claims with fewer than 4 consecutive complete slots; classifies
+  `older`/`stopped` reports after `entry_end_utc` and `introduced` reports after `detect_end_utc` as
+  `late`; enforces mid-cohort source or tool-binary drift invalidation (`comparison_valid=0`,
+  `invalid_version_drift`), domain/stratum/inclusion/population separation, merged-alias
+  deduplication, required explanations for every `only_old` loss, 7-reason miss accounting, Wilson
+  95% intervals and Newcombe 1998 method 10 paired 95% confidence intervals (`gain` iff `ci_lo > 0`,
+  `loss` iff `ci_hi < 0`, `no_difference` otherwise).
+
+```sh
+build/search tool-record --version v0 --out build/tools-v0.tsv
+build/search tool-record --version v1 --out build/tools-v1.tsv
+build/search compare-plan --cohort-id g2-2027-01-02 --revision HEAD --snapshot-index 0 \
+  --old-tools-record build/tools-v0.tsv --new-tools-record build/tools-v1.tsv --out-tsv build/cplan.tsv
+old_hash=$(awk -F'\t' '$1=="old_version_hash"{print $2}' build/cplan.tsv)
+new_hash=$(awk -F'\t' '$1=="new_version_hash"{print $2}' build/cplan.tsv)
+old_thash=$(awk -F'\t' '$1=="old_tools_hash"{print $2}' build/cplan.tsv)
+new_thash=$(awk -F'\t' '$1=="new_tools_hash"{print $2}' build/cplan.tsv)
+cpus=$(awk -F'\t' '$1=="cpus"{print $2}' build/cplan.tsv)
+awk -F'\t' '$1=="job"{print $2, $3, $4, $5, $6}' build/cplan.tsv |
+while read -r job order budget old_seed new_seed; do
+    build/search compare-run --cohort-id g2-2027-01-02 --snapshot-id snap-00 --job "$job" \
+        --revision HEAD --timestamp-utc 1800000000 --jobs "$cpus" \
+        --old-tools-record build/tools-v0.tsv --new-tools-record build/tools-v1.tsv \
+        --expected-old-hash "$old_hash" --expected-new-hash "$new_hash" \
+        --expected-old-tools-hash "$old_thash" --expected-new-tools-hash "$new_thash" \
+        --old-seed "$old_seed" --new-seed "$new_seed" --budget "$budget" --order "$order" \
+        --out-dir "build/snap-00/job-$job"
+done
+build/search compare-aggregate --plan build/cplan.tsv --in-root build/snap-00 \
+  --snapshot-id snap-00 --timestamp-utc 1800000000 --out-row build/snap-00-row.tsv
+build/search compare-checkpoint --manifest manifest.tsv --snapshots snapshots.tsv --defects defects.tsv \
+  --out-tsv build/checkpoint.tsv --out-md build/checkpoint.md
+build/search compare --manifest manifest.tsv --snapshots snapshots.tsv --defects defects.tsv \
+  --out-tsv build/fourway.tsv --out-md build/fourway.md
+```
+
 ## Fixtures and planted-fault proof
 
 ```sh
