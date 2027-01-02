@@ -193,6 +193,9 @@ The interpreters' `long double`, which is x87's at run time with x87's NaNs, is 
 
 ## Generated expressions and initializers (`wf_gen`, #5638)
 
+For the opt-in [`abi-v1` cases](search.md#shared-scalar-arguments-and-results-5715-first-part-of-g2),
+`wf_gen`, `wf_calls` and `wf_sema` share types, forms and places.
+
 `src/tests/compiler/gen.c` draws small C programs in the lowerer's own problem areas and compares `buster-cc`, or any other
 compiler, with clang and gcc at `-O0`.
 

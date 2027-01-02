@@ -9,6 +9,7 @@
 //   wf_sema --list DRIVER EXPECTED PICKS KNOWN|- CLANG [--jobs N] [-- DRIVER_ARGUMENT...]  the lines that KNOWN lacks
 //   wf_sema --refresh CLANG GCC EXPECTED PICKS [--jobs N]                                  writes EXPECTED
 //   wf_sema --unit MATRIX ROW PLACE [OTHER_ROW]                                            prints a cell's unit
+//   wf_sema --unit abi-v1 NUMBER                                                           one shared conversion
 //   wf_sema --self-test CLANG                                                              planted faults must be found
 //
 // A cell's answer is a text: `refused` (exit 1, a message, no object), the value of the unit's `s` (a number, bytes, or an
@@ -1770,16 +1771,58 @@ static int sema_refresh(const char* clang, const char* gcc, const char* path, co
     return written && decided ? 0 : 1;
 }
 
+// Select one source and the same destination in a real convert cell. Keep its operand, wrapper and
+// value set. convert.c still supplies the other side of the call and reads the bytes of the result.
+static bool sema_abi_unit(uint32_t number, char* unit, uint32_t cap)
+{
+    const GenAbiCase choice = gen_abi_case(number);
+    const GenAbiType* const type = &gen_abi_types[choice.type];
+    const uint32_t index = sema_find_matrix("convert");
+    const SemaMatrix* const m = index != UINT32_MAX ? &sema_matrices[index] : NULL;
+    const uint32_t row = m != NULL ? sema_find_row(m, gen_abi_forms[choice.form].operand) : UINT32_MAX;
+    const uint32_t place = m != NULL ? sema_find_place(m, gen_abi_places[choice.place].column) : UINT32_MAX;
+    bool ok = row != UINT32_MAX && place != UINT32_MAX;
+    if (ok)
+    {
+        const SemaRow* const r = &m->rows[row];
+        SemaBuffer out = { .bytes = unit, .cap = cap };
+        sema_expand(&out, m->head, r, r);
+        char select[256];
+        const int n = snprintf(select, sizeof(select),
+                               "_Static_assert(_Generic((%s_t)0, %s: 1, default: 0), \"convert.h type\");\n"
+                               "#undef TYPES\n#define TYPES(X) X(%s)\n#undef EACH\n#define EACH(X, from) X(from, %s)\n",
+                               type->tag, type->spelling, type->tag, type->tag);
+        ok = n > 0 && (size_t)n < sizeof(select);
+        if (ok)
+        {
+            sema_put(&out, select, (size_t)n);
+            sema_expand(&out, m->places[place].text, r, r);
+            ok = out.used < cap;
+        }
+    }
+    return ok;
+}
+
 static int sema_print_unit(int argc, char** argv)
 {
     static char unit[BUSTER_SEMA_UNIT_BYTES];
-    SemaCell cell = { 0 };
-    cell.matrix = sema_find_matrix(argv[0]);
-    const SemaMatrix* const m = cell.matrix != UINT32_MAX ? &sema_matrices[cell.matrix] : NULL;
-    cell.row = m != NULL ? sema_find_row(m, argv[1]) : UINT32_MAX;
-    cell.place = m != NULL ? sema_find_place(m, argv[2]) : UINT32_MAX;
-    cell.other = m != NULL && m->crossed ? (argc == 4 ? sema_find_row(m, argv[3]) : UINT32_MAX) : 0u;
-    const bool ok = cell.row != UINT32_MAX && cell.place != UINT32_MAX && cell.other != UINT32_MAX && sema_unit(cell, unit, sizeof(unit));
+    bool ok = false;
+    if (argc == 2 && strcmp(argv[0], "abi-v1") == 0)
+    {
+        char* end = NULL;
+        const unsigned long number = strtoul(argv[1], &end, 10);
+        ok = argv[1][0] >= '0' && argv[1][0] <= '9' && *end == '\0' && number <= UINT32_MAX && sema_abi_unit((uint32_t)number, unit, sizeof(unit));
+    }
+    else if (argc >= 3)
+    {
+        SemaCell cell = { 0 };
+        cell.matrix = sema_find_matrix(argv[0]);
+        const SemaMatrix* const m = cell.matrix != UINT32_MAX ? &sema_matrices[cell.matrix] : NULL;
+        cell.row = m != NULL ? sema_find_row(m, argv[1]) : UINT32_MAX;
+        cell.place = m != NULL ? sema_find_place(m, argv[2]) : UINT32_MAX;
+        cell.other = m != NULL && m->crossed ? (argc == 4 ? sema_find_row(m, argv[3]) : UINT32_MAX) : 0u;
+        ok = cell.row != UINT32_MAX && cell.place != UINT32_MAX && cell.other != UINT32_MAX && sema_unit(cell, unit, sizeof(unit));
+    }
     if (ok)
     {
         printf("%s", unit);
@@ -1798,6 +1841,24 @@ static bool sema_expect(bool condition, const char* what)
         fprintf(stderr, "sema self-test: %s\n", what);
     }
     return condition;
+}
+
+// The checksums of passing a value and returning it can agree. Check the source of each cell too,
+// including whether it reads the object itself or dereferences a pointer to it.
+static bool sema_test_abi(void)
+{
+    char unit[BUSTER_SEMA_UNIT_BYTES];
+    bool ok = true;
+    for (uint32_t n = 1; ok && n <= GEN_ABI_CASES; n += 1)
+    {
+        const char* const expression = (n - 1) / GEN_ABI_TYPES % 2 == 0 ? "#define E(s) g_##s\n" : "#define E(s) *p_##s\n";
+        const char* const use = n <= 2 * GEN_ABI_TYPES ? "take_##d(E(s));" : "return E(s);";
+        const char* const tag = gen_abi_types[(n - 1) % GEN_ABI_TYPES].tag;
+        char selection[96];
+        snprintf(selection, sizeof(selection), "#define TYPES(X) X(%s)\n#undef EACH\n#define EACH(X, from) X(from, %s)\n", tag, tag);
+        ok = sema_abi_unit(n, unit, sizeof(unit)) && strstr(unit, expression) != NULL && strstr(unit, use) != NULL && strstr(unit, selection) != NULL;
+    }
+    return sema_expect(ok && !sema_abi_unit(1, unit, 16), "abi-v1 conversion and bounded unit");
 }
 
 // The answer to a unit from a program that stands for a driver.
@@ -1965,6 +2026,7 @@ static int sema_self_test(const char* clang)
 {
     char dir[] = "/tmp/wf_sema.XXXXXX";
     bool ok = sema_expect(mkdtemp(dir) != NULL, "a scratch directory");
+    ok = sema_test_abi() && ok;
     ok = sema_test_judge() && ok;
     ok = sema_test_files() && ok;
     ok = sema_test_wait() && ok;
@@ -2050,7 +2112,7 @@ int main(int argc, char** argv)
     {
         result = sema_refresh(argv[2], argv[3], argv[4], argv[5], (uint32_t)jobs);
     }
-    else if ((count == 5 || count == 6) && strcmp(argv[1], "--unit") == 0)
+    else if (count >= 4 && count <= 6 && strcmp(argv[1], "--unit") == 0)
     {
         result = sema_print_unit(count - 2, argv + 2);
     }
@@ -2060,7 +2122,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fprintf(stderr, "usage: wf_sema --check DRIVER EXPECTED PICKS KNOWN CLANG | --list DRIVER EXPECTED PICKS KNOWN|- CLANG | --refresh CLANG GCC EXPECTED PICKS | --unit MATRIX ROW PLACE [OTHER_ROW] | --self-test CLANG  [--jobs N] [-- DRIVER_ARGUMENT...]\n");
+        fprintf(stderr, "usage: wf_sema --check DRIVER EXPECTED PICKS KNOWN CLANG | --list DRIVER EXPECTED PICKS KNOWN|- CLANG | --refresh CLANG GCC EXPECTED PICKS | --unit MATRIX ROW PLACE [OTHER_ROW] | --unit abi-v1 NUMBER | --self-test CLANG  [--jobs N] [-- DRIVER_ARGUMENT...]\n");
     }
     return result;
 }
