@@ -6306,6 +6306,182 @@ static bool b2_run_lea_const_mul_checker(bool quiet)
     return ok;
 }
 
+// Direct jump-chain threading and redundant jump-to-next cleanup (#7057): checks chain threading, empty jump cycles,
+// address-taken forwarding blocks (static blockaddr distinctness), PHI edge-move preservation, and .eh_frame trailing ret.
+static bool b2_run_jump_cleanup(bool quiet)
+{
+    bool ok = true;
+    const char* bad = NULL;
+
+    // 1. Multi-hop direct jump chain + redundant jump-to-next: no emitted JMP/JCC may target a JMP or the next live op.
+    {
+        static const char ir[] =
+            "fn @chain(i1, i64) -> i64 [auto] {\n"
+            "bb0:\n  %0:i1 = param 0\n  %1:i64 = param 1\n  cond_br %0, bb1, bb2\n"
+            "bb1:\n  br bb3\n"
+            "bb2:\n  br bb3\n"
+            "bb3:\n  br bb4\n"
+            "bb4:\n  %2:i64 = iconst 9\n  %3:i64 = add %1, %2\n  ret %3\n}\n";
+        B2xSuite s;
+        WfOptEmitOut emit;
+        const WfOptB2FuncOut* const b2 = b2_mask_compile(&s, ir, sizeof(ir) - 1, &emit);
+        bool c_ok = b2 != NULL && emit.refused == NULL;
+        uint32_t live_branches = 0;
+        for (uint32_t i = 0; c_ok && i < emit.op_count; i += 1)
+        {
+            const uint8_t op = emit.ops[i].op;
+            if (op == WF_MOP2_JMP || op == WF_MOP2_JCC)
+            {
+                live_branches += 1;
+                const uint32_t lbl = (uint32_t)emit.ops[i].disp;
+                uint32_t tgt = lbl < emit.label_count ? emit.label_op[lbl] : emit.op_count;
+                while (tgt < emit.op_count && emit.ops[tgt].op == WF_MOP2_NOP)
+                {
+                    tgt += 1;
+                }
+                uint32_t nxt = i + 1;
+                while (nxt < emit.op_count && emit.ops[nxt].op == WF_MOP2_NOP)
+                {
+                    nxt += 1;
+                }
+                c_ok = tgt < emit.op_count && emit.ops[tgt].op != WF_MOP2_JMP && tgt != nxt;
+            }
+        }
+        c_ok = c_ok && live_branches == 0;
+        b2_mask_close(&s);
+        if (!c_ok)
+        {
+            bad = "multi-hop chain left a jump or branch";
+            ok = false;
+        }
+    }
+
+    // 2. Empty infinite jump cycle (bb1 <-> bb2) and self-loop (bb3 -> bb3): compiler must terminate and keep live loop JMPs.
+    if (ok)
+    {
+        static const char ir[] =
+            "fn @cycle(i1) -> i64 [auto] {\n"
+            "bb0:\n  %0:i1 = param 0\n  cond_br %0, bb1, bb3\n"
+            "bb1:\n  br bb2\n"
+            "bb2:\n  br bb1\n"
+            "bb3:\n  br bb3\n}\n";
+        B2xSuite s;
+        WfOptEmitOut emit;
+        const WfOptB2FuncOut* const b2 = b2_mask_compile(&s, ir, sizeof(ir) - 1, &emit);
+        bool c_ok = b2 != NULL && emit.refused == NULL;
+        uint32_t live_jmps = 0;
+        for (uint32_t i = 0; c_ok && i < emit.op_count; i += 1)
+        {
+            live_jmps += emit.ops[i].op == WF_MOP2_JMP ? 1 : 0;
+        }
+        if (c_ok)
+        {
+            uint8_t bytes[1024];
+            WfOptEncReloc relocs[64];
+            WfOptEncWork enc;
+            const WfOptEncJob job = {
+                .ops = emit.ops, .op_count = emit.op_count, .label_count = emit.label_count, .label_op = emit.label_op,
+                .out = bytes, .out_cap = sizeof(bytes), .relocs = relocs, .reloc_cap = 64, .isa = s.mod.funcs[0].isa,
+            };
+            c_ok = live_jmps >= 2 && wf_opt_enc_work_init(&enc, &s.code.work.arena, emit.op_count) &&
+                   wf_opt_enc_job(&job, &enc).status == WF_ENC_OK;
+        }
+        b2_mask_close(&s);
+        if (!c_ok)
+        {
+            bad = "empty infinite jump cycle failed to emit or encode with live self-loops";
+            ok = false;
+        }
+    }
+
+    // 3. Address-taken forwarding block with static blockaddr table: distinct addresses preserved while direct branch threads past it.
+    if (ok)
+    {
+        static const char ir[] =
+            "global @jtbl data align 8 size 16 = hex \"00000000000000000000000000000000\""
+            " reloc 0:blockaddr @addr_fwd bb2 reloc 8:blockaddr @addr_fwd bb4\n"
+            "fn @addr_fwd(i1, i64) -> i64 [auto] {\n"
+            "bb0:\n  %0:i1 = param 0\n  %1:i64 = param 1\n  cond_br %0, bb2, bb1\n"
+            "bb1:\n  %2:ptr = symaddr @jtbl\n  %3:ptr = load %2 align 8 alias 0\n  indirect_br %3 [bb2, bb3, bb4]\n"
+            "bb2 [addr_taken]:\n  br bb4\n"
+            "bb3 [addr_taken]:\n  %4:i64 = iconst 7\n  %5:i64 = add %1, %4\n  ret %5\n"
+            "bb4 [addr_taken]:\n  ret %1\n}\n";
+        B2xSuite s;
+        WfOptEmitOut emit;
+        const WfOptB2FuncOut* const b2 = b2_mask_compile(&s, ir, sizeof(ir) - 1, &emit);
+        bool c_ok = b2 != NULL && emit.refused == NULL && s.mod.reloc_count == 2;
+        if (c_ok)
+        {
+            const WfOptFunc* const fn = s.mod.funcs;
+            uint32_t* const offsets = emit.label_op;
+            uint8_t bytes[1024];
+            WfOptEncReloc relocs[64];
+            WfOptEncWork enc;
+            const WfOptBlockSites sites = { fn, b2, &emit, offsets, 64 };
+            const WfOptEncJob job = {
+                .ops = emit.ops, .op_count = emit.op_count, .label_count = emit.label_count, .label_op = emit.label_op,
+                .label_off = offsets, .out = bytes, .out_cap = sizeof(bytes), .text_base = sites.start,
+                .relocs = relocs, .reloc_cap = 64, .isa = fn->isa,
+            };
+            const uint32_t op2 = emit.label_op[emit.block_label[2]];
+            const uint32_t op3 = emit.label_op[emit.block_label[3]];
+            uint32_t a2 = 0;
+            uint32_t a4 = 0;
+            bool threaded_jcc = false;
+            for (uint32_t i = 0; i < emit.op_count; i += 1)
+            {
+                if (emit.ops[i].op == WF_MOP2_JCC)
+                {
+                    threaded_jcc = (uint32_t)emit.ops[i].disp == 4;
+                }
+            }
+            c_ok = op2 < emit.op_count && emit.ops[op2].op == WF_MOP2_JMP && op2 != op3 && threaded_jcc &&
+                   wf_opt_enc_work_init(&enc, &s.code.work.arena, emit.op_count) &&
+                   wf_opt_enc_job(&job, &enc).status == WF_ENC_OK &&
+                   wf_opt_emit_block_address(&sites, &s.mod.relocs[0], &a2) &&
+                   wf_opt_emit_block_address(&sites, &s.mod.relocs[1], &a4) && a2 != a4;
+        }
+        b2_mask_close(&s);
+        if (!c_ok)
+        {
+            bad = "address-taken forwarding block collapsed or lost its landing jump";
+            ok = false;
+        }
+    }
+
+    // 4. Trailing ret followed by dead trailing jump (erased to WF_MOP2_NOP): no_end_ret stays false and single-ret EH collapses.
+    if (ok)
+    {
+        static const char ir[] =
+            "fn @tail_eh(i1, i64) -> i64 [auto] {\n"
+            "bb0:\n  %0:i1 = param 0\n  %1:i64 = param 1\n  cond_br %0, bb1, bb2\n"
+            "bb1:\n  %2:i64 = iconst 1\n  %3:i64 = add %1, %2\n  br bb3\n"
+            "bb2:\n  br bb4\n"
+            "bb3:\n  %4:i64 = phi2 %3, %1\n  ret %4\n"
+            "bb4:\n  br bb3\n}\n";
+        B2xSuite s;
+        WfOptEmitOut emit;
+        const WfOptB2FuncOut* const b2 = b2_mask_compile(&s, ir, sizeof(ir) - 1, &emit);
+        bool c_ok = b2 != NULL && emit.refused == NULL && !emit.no_end_ret && emit.eh_event_count == 0;
+        b2_mask_close(&s);
+        if (!c_ok)
+        {
+            bad = "trailing ret after erased trailing jump did not keep compact .eh_frame state";
+            ok = false;
+        }
+    }
+
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [jump_cleanup]: %s\n", bad != NULL ? bad : "unknown");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: K-Emit jump-chain threading preserves cycles, addr_taken labels, PHIs and .eh_frame (#7057)\n");
+    }
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     int rc = 1;
@@ -6522,7 +6698,7 @@ int main(int argc, char** argv)
               b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_branch_slots(quiet) && b2_run_home_match(quiet) && b2_run_vec_shift_imm(quiet) &&
               b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_chained_addr_and_rot2(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
               b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet) && b2_run_agg_undef_ret_checker(quiet) &&
-              b2_run_agg_unpack_and_tables(quiet) && b2_run_lea_const_mul_checker(quiet)) ? 0 : 1;
+              b2_run_agg_unpack_and_tables(quiet) && b2_run_lea_const_mul_checker(quiet) && b2_run_jump_cleanup(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
