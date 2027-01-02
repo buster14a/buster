@@ -3697,34 +3697,39 @@ static bool wf_opt_wide_ou_check_log(const char* path, const WfWideOuSpec* cases
                                      bool a_is_buster, bool b_is_buster)
 {
     uint32_t seen[16][2] = { { 0 } };
+    char sigsegv_tok[24];
     char line[256];
+    snprintf(sigsegv_tok, sizeof(sigsegv_tok), "sig=%d", SIGSEGV);
     bool ok = case_count > 0 && case_count <= 16;
     FILE* const fp = ok ? fopen(path, "r") : NULL;
     ok = ok && fp != NULL;
     while (ok && fgets(line, sizeof(line), fp) != NULL)
     {
-        char kind[32];
-        char name[64];
-        char dir[16];
-        char extra[64];
-        char junk[8];
-        int sig = 0;
-        char trail = '\0';
+        char kind[32] = "";
+        char name[64] = "";
+        char dir[16] = "";
+        char extra[64] = "";
+        char junk[8] = "";
         const bool has_nl = strchr(line, '\n') != NULL;
-        const int fields = sscanf(line, "%31s %63s %15s %63s %7s", kind, name, dir, extra, junk);
+        const int fields = has_nl ? sscanf(line, "%31s %63s %15s %63s %7s", kind, name, dir, extra, junk) : 0;
         const bool is_pass = fields == 3 && strcmp(kind, "PASS") == 0;
         const bool is_mismatch = fields == 3 && strcmp(kind, "MISMATCH") == 0;
-        const bool is_signal = fields == 4 && strcmp(kind, "SIGNAL") == 0 && sscanf(extra, "sig=%d%c", &sig, &trail) == 1;
-        const int dir_idx = strcmp(dir, "a->b") == 0 ? 0 : (strcmp(dir, "b->a") == 0 ? 1 : -1);
+        const bool is_sigsegv = fields == 4 && strcmp(kind, "SIGNAL") == 0 && strcmp(extra, sigsegv_tok) == 0;
+        ok = has_nl && (is_pass || is_mismatch || is_sigsegv);
+        int dir_idx = -1;
         uint32_t idx = case_count;
-        for (uint32_t c = 0; c < case_count && idx == case_count; c += 1)
+        if (ok)
         {
-            if (strcmp(name, cases[c].name) == 0)
+            dir_idx = strcmp(dir, "a->b") == 0 ? 0 : (strcmp(dir, "b->a") == 0 ? 1 : -1);
+            for (uint32_t c = 0; c < case_count && idx == case_count; c += 1)
             {
-                idx = c;
+                if (strcmp(name, cases[c].name) == 0)
+                {
+                    idx = c;
+                }
             }
+            ok = dir_idx >= 0 && idx < case_count;
         }
-        ok = has_nl && (is_pass || is_mismatch || is_signal) && dir_idx >= 0 && idx < case_count;
         if (ok)
         {
             seen[idx][dir_idx] += 1;
@@ -3745,11 +3750,11 @@ static bool wf_opt_wide_ou_check_log(const char* path, const WfWideOuSpec* cases
                 }
                 else if (cases[idx].ret_sret_sig11)
                 {
-                    ok = is_signal && sig == SIGSEGV;
+                    ok = is_sigsegv;
                 }
                 else
                 {
-                    ok = is_mismatch || (is_signal && sig == SIGSEGV);
+                    ok = is_mismatch || is_sigsegv;
                 }
             }
         }
@@ -3766,11 +3771,12 @@ static bool wf_opt_wide_ou_check_log(const char* path, const WfWideOuSpec* cases
     return ok;
 }
 
-// Negative controls on a real cross-pair binary (clang side a x buster-opt -O2 side b) proving that the runner and
-// wf_opt_wide_ou_check_log reject: (1) a failed child launch (distinct exit 2 + ERROR line, unchanged totals),
+// Negative controls on a real cross-pair binary (clang side a x buster-opt -O2 side b) and its logs proving that the
+// runner and wf_opt_wide_ou_check_log reject: (1) a failed child launch (distinct exit 2 + ERROR line, unchanged totals),
 // (2) an unexpected signal (SIGABRT with rc=1 and unchanged totals), (3) a disallowed SIGSEGV on a Clang->Buster
-// MISMATCH-only direction (rc=1, unchanged totals), and (4) missing/duplicated observations with unchanged totals
-// on both --defects and --controls.
+// MISMATCH-only direction (rc=1, unchanged totals), (4) missing/duplicated observations with unchanged totals on both
+// --defects and --controls, and (5) malformed logs (blank first line, two-field first line, truncated final record
+// without newline, and non-canonical signal spelling).
 static bool wf_opt_wide_ou_negative_controls(const WfGateCfg* cfg, uint32_t set, const char* exe, const WfWideOuSpec* ctl_cases,
                                              uint32_t ctl_count, const WfWideOuSpec* def_cases, uint32_t def_count, uint32_t* neg_runs)
 {
@@ -3817,6 +3823,74 @@ static bool wf_opt_wide_ou_negative_controls(const WfGateCfg* cfg, uint32_t set,
             fprintf(stderr, "[self] FAIL: opt/exec/wide_overaligned_union.c negative control %s (rc=%d want %d, lines=%u/%u, accepted=%d):\n",
                     neg[i].tag, rc, neg[i].want_rc, lines, count * 2, accepted ? 1 : 0);
             wf_print_file_tail(log, 2048);
+        }
+    }
+    if (ok)
+    {
+        char good_ctl[PATH_MAX];
+        char good_def[PATH_MAX];
+        char ctl_text[4096] = "";
+        char def_text[4096] = "";
+        snprintf(good_ctl, sizeof(good_ctl), "%s/opt_wide_ou_s%u_0_3.ctl", cfg->tmp_dir, set);
+        snprintf(good_def, sizeof(good_def), "%s/opt_wide_ou_s%u_0_3.def", cfg->tmp_dir, set);
+        FILE* const fc = fopen(good_ctl, "rb");
+        const size_t ctl_len = fc != NULL ? fread(ctl_text, 1, sizeof(ctl_text) - 2, fc) : 0;
+        if (fc != NULL)
+        {
+            fclose(fc);
+        }
+        ctl_text[ctl_len] = '\0';
+        FILE* const fd = fopen(good_def, "rb");
+        const size_t def_len = fd != NULL ? fread(def_text, 1, sizeof(def_text) - 2, fd) : 0;
+        if (fd != NULL)
+        {
+            fclose(fd);
+        }
+        def_text[def_len] = '\0';
+        ok = ctl_len > 1 && ctl_len < sizeof(ctl_text) - 2 && ctl_text[ctl_len - 1] == '\n' &&
+             def_len > 1 && def_len < sizeof(def_text) - 2 && def_text[def_len - 1] == '\n';
+        char blank_text[4096] = "";
+        char trunc_text[4096] = "";
+        char noncanon_text[4096] = "";
+        if (ok)
+        {
+            snprintf(blank_text, sizeof(blank_text), "\n%s", ctl_text);
+            memcpy(trunc_text, ctl_text, ctl_len - 1);
+            trunc_text[ctl_len - 1] = '\0';
+            char sig_pat[24];
+            snprintf(sig_pat, sizeof(sig_pat), "sig=%d", SIGSEGV);
+            const char* const hit = strstr(def_text, sig_pat);
+            ok = hit != NULL;
+            if (ok)
+            {
+                const size_t prefix = (size_t)(hit - def_text);
+                snprintf(noncanon_text, sizeof(noncanon_text), "%.*ssig=0%d%s", (int)prefix, def_text, SIGSEGV, hit + strlen(sig_pat));
+            }
+        }
+        const struct
+        {
+            const char* tag;
+            const char* text;
+            bool is_defects;
+        } malformed[4] = {
+            { "blank_first", blank_text, false },
+            { "two_field_first", "PASS spill_a\n", false },
+            { "truncated_final", trunc_text, false },
+            { "noncanon_sig", noncanon_text, true },
+        };
+        for (uint32_t m = 0; m < 4 && ok; m += 1)
+        {
+            char mlog[PATH_MAX];
+            snprintf(mlog, sizeof(mlog), "%s/opt_wide_ou_s%u_neg_%s.log", cfg->tmp_dir, set, malformed[m].tag);
+            const WfWideOuSpec* const specs = malformed[m].is_defects ? def_cases : ctl_cases;
+            const uint32_t count = malformed[m].is_defects ? def_count : ctl_count;
+            ok = wf_write_text(mlog, malformed[m].text) && !wf_opt_wide_ou_check_log(mlog, specs, count, malformed[m].is_defects, false, true);
+            *neg_runs += 1;
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: opt/exec/wide_overaligned_union.c malformed log negative control %s was not rejected\n",
+                        malformed[m].tag);
+            }
         }
     }
     return ok;
