@@ -6,10 +6,10 @@
 // With -DWIDE_PROBE, it also provides `--probe ...` to observe and verify exact SysV x86-64 passing and return locations
 // for wide vectors and aggregates (#7194) without relying on mixed-compiler runs or crashes.
 
-// observeMemory24, observeMemory32 and observeMemory72 are one function, and abi.c declares each with its own type. It is
-// called in the place of the function in abi_target and calls that, which finds its arguments where the caller put them, since
-// the caller's return address is out of the way until then. It notes the address for the result, in rdi, and the one that comes
-// back in rax. The x86-64 ABI wants them to be the same for an object that is returned in memory.
+// observeMemory24, observeMemory32, observeMemory72 and the nested-union aliases are one function, and abi.c declares each with
+// its own type. It is called in the place of the function in abi_target and calls that, which finds its arguments where the caller
+// put them, since the caller's return address is out of the way until then. It notes the address for the result, in rdi, and the
+// one that comes back in rax. The x86-64 ABI wants them to be the same for an object that is returned in memory.
 void (*abi_target)(void);
 void* abi_given;
 void* abi_returned;
@@ -18,9 +18,13 @@ __asm__(".local abi_return_address\n"
         ".text\n"
         ".p2align 4\n"
         ".globl observeMemory24, observeMemory32, observeMemory72\n"
+        ".globl observeNestedX87Mem, observeNestedX87Deep, observeNestedX87Dag\n"
         "observeMemory24:\n"
         "observeMemory32:\n"
         "observeMemory72:\n"
+        "observeNestedX87Mem:\n"
+        "observeNestedX87Deep:\n"
+        "observeNestedX87Dag:\n"
         "    popq abi_return_address(%rip)\n"
         "    movq %rdi, abi_given(%rip)\n"
         "    call *abi_target(%rip)\n"
