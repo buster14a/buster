@@ -1187,6 +1187,8 @@ static void wf_fx_cond_replay_depth(WfFx* fx)
     char p_va3[BUSTER_WF_FX_PATH];
     char p_vb62[BUSTER_WF_FX_PATH];
     char p_vb63[BUSTER_WF_FX_PATH];
+    char p_vb63off[BUSTER_WF_FX_PATH];
+    char p_vb64off[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, p_h, "rdepth/h.h");
     wf_fx_out(fx, p_in, "rdepth/inner.h");
     wf_fx_out(fx, p_out, "rdepth/outer.h");
@@ -1228,6 +1230,8 @@ static void wf_fx_cond_replay_depth(WfFx* fx)
     wf_fx_out(fx, p_va3, "rdepth/va3.c");
     wf_fx_out(fx, p_vb62, "rdepth/vb62.c");
     wf_fx_out(fx, p_vb63, "rdepth/vb63.c");
+    wf_fx_out(fx, p_vb63off, "rdepth/vb63off.c");
+    wf_fx_out(fx, p_vb64off, "rdepth/vb64off.c");
     static const char ch_text[] =
         "#ifdef CH_M0\nextern int ch_decl_0_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
         "#ifdef CH_M1\nextern int ch_decl_1_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
@@ -1289,7 +1293,9 @@ static void wf_fx_cond_replay_depth(WfFx* fx)
          wf_write_text(p_va2, "#define CH_M0 1\n#include \"ch_vt.h\"\nint va2(void) { return 2; }\n") &&
          wf_write_text(p_va3, "#define CH_M0 1\n#include \"ch_vt.h\"\nint va3(void) { return 3; }\n") &&
          wf_fx_write_cond_depth_body(p_vb62, "#define CH_M0 1\n", "#if 1\n", 62, "#include \"ch_vt.h\"\nint vb62(void) { return 4; }\n", 62) &&
-         wf_fx_write_cond_depth_body(p_vb63, "#define CH_M0 1\n", "#if 1\n", 63, "#include \"ch_vt.h\"\nint vb63(void) { return 5; }\n", 63);
+         wf_fx_write_cond_depth_body(p_vb63, "#define CH_M0 1\n", "#if 1\n", 63, "#include \"ch_vt.h\"\nint vb63(void) { return 5; }\n", 63) &&
+         wf_fx_write_cond_depth_body(p_vb63off, "", "#if 1\n", 63, "#include \"ch_vt.h\"\nint vb63off(void) { return 6; }\n", 63) &&
+         wf_fx_write_cond_depth_body(p_vb64off, "", "#if 1\n", 64, "#include \"ch_vt.h\"\nint vb64off(void) { return 7; }\n", 64);
     if (wf_fx_need(fx, ok ? 0 : 1, "writing rdepth/"))
     {
         static const char depth_msg[] = "preprocessor #if nesting depth exceeded";
@@ -1341,6 +1347,7 @@ static void wf_fx_cond_replay_depth(WfFx* fx)
             { "rdepth batch fa.c fa2.c fa3.c fb63.c (form feed)", NULL, { p_fa, p_fa2, p_fa3, p_fb63, NULL, NULL }, "rdepth/out/fb63.o" },
             { "rdepth batch fa.c fa2.c fa3.c fb63.c --no-demand (form feed)", "--no-demand", { p_fa, p_fa2, p_fa3, p_fb63, NULL, NULL }, "rdepth/out/fb63.o" },
             { "rdepth batch va.c va2.c va3.c vb63.c (vertical tab)", NULL, { p_va, p_va2, p_va3, p_vb63, NULL, NULL }, "rdepth/out/vb63.o" },
+            { "rdepth batch va.c va2.c va3.c vb63.c --no-demand (vertical tab)", "--no-demand", { p_va, p_va2, p_va3, p_vb63, NULL, NULL }, "rdepth/out/vb63.o" },
         };
         for (uint32_t i = 0; i < BUSTER_WF_FX_COUNT(fail_batches); i += 1)
         {
@@ -1387,10 +1394,20 @@ static void wf_fx_cond_replay_depth(WfFx* fx)
             { "rdepth batch da.c da2.c wa.c wa2.c wa3.c wb63.c (dm cond edge)", "--demand-stats", { p_da, p_da2, p_wa, p_wa2, p_wa3, p_wb63 }, p_wb63, "rdepth/out/wb63.o", true },
             { "rdepth fb62.c alone (form feed)", NULL, { p_fb62, NULL, NULL, NULL, NULL, NULL }, p_fb62, "rdepth/out/fb62.o", false },
             { "rdepth batch fa.c fa2.c fa3.c fb62.c (form feed)", NULL, { p_fa, p_fa2, p_fa3, p_fb62, NULL, NULL }, p_fb62, "rdepth/out/fb62.o", false },
+            { "rdepth batch fa.c fa2.c fa3.c fb62.c --no-demand (form feed)", "--no-demand", { p_fa, p_fa2, p_fa3, p_fb62, NULL, NULL }, p_fb62, "rdepth/out/fb62.o", false },
             { "rdepth fb63off.c alone (form feed inactive)", NULL, { p_fb63off, NULL, NULL, NULL, NULL, NULL }, p_fb63off, "rdepth/out/fb63off.o", false },
             { "rdepth batch fa.c fa2.c fa3.c fb63off.c (form feed inactive)", NULL, { p_fa, p_fa2, p_fa3, p_fb63off, NULL, NULL }, p_fb63off, "rdepth/out/fb63off.o", false },
+            { "rdepth batch fa.c fa2.c fa3.c fb63off.c --no-demand (form feed inactive)", "--no-demand", { p_fa, p_fa2, p_fa3, p_fb63off, NULL, NULL }, p_fb63off, "rdepth/out/fb63off.o", false },
             { "rdepth batch fa.c fa2.c fa3.c fb64off.c (form feed inactive 64)", NULL, { p_fa, p_fa2, p_fa3, p_fb64off, NULL, NULL }, p_fb64off, "rdepth/out/fb64off.o", false },
+            { "rdepth batch fa.c fa2.c fa3.c fb64off.c --no-demand (form feed inactive 64)", "--no-demand", { p_fa, p_fa2, p_fa3, p_fb64off, NULL, NULL }, p_fb64off, "rdepth/out/fb64off.o", false },
+            { "rdepth vb62.c alone (vertical tab)", NULL, { p_vb62, NULL, NULL, NULL, NULL, NULL }, p_vb62, "rdepth/out/vb62.o", false },
             { "rdepth batch va.c va2.c va3.c vb62.c (vertical tab)", NULL, { p_va, p_va2, p_va3, p_vb62, NULL, NULL }, p_vb62, "rdepth/out/vb62.o", false },
+            { "rdepth batch va.c va2.c va3.c vb62.c --no-demand (vertical tab)", "--no-demand", { p_va, p_va2, p_va3, p_vb62, NULL, NULL }, p_vb62, "rdepth/out/vb62.o", false },
+            { "rdepth vb63off.c alone (vertical tab inactive)", NULL, { p_vb63off, NULL, NULL, NULL, NULL, NULL }, p_vb63off, "rdepth/out/vb63off.o", false },
+            { "rdepth batch va.c va2.c va3.c vb63off.c (vertical tab inactive)", NULL, { p_va, p_va2, p_va3, p_vb63off, NULL, NULL }, p_vb63off, "rdepth/out/vb63off.o", false },
+            { "rdepth batch va.c va2.c va3.c vb63off.c --no-demand (vertical tab inactive)", "--no-demand", { p_va, p_va2, p_va3, p_vb63off, NULL, NULL }, p_vb63off, "rdepth/out/vb63off.o", false },
+            { "rdepth batch va.c va2.c va3.c vb64off.c (vertical tab inactive 64)", NULL, { p_va, p_va2, p_va3, p_vb64off, NULL, NULL }, p_vb64off, "rdepth/out/vb64off.o", false },
+            { "rdepth batch va.c va2.c va3.c vb64off.c --no-demand (vertical tab inactive 64)", "--no-demand", { p_va, p_va2, p_va3, p_vb64off, NULL, NULL }, p_vb64off, "rdepth/out/vb64off.o", false },
         };
         for (uint32_t i = 0; i < BUSTER_WF_FX_COUNT(pass_batches); i += 1)
         {
@@ -1423,12 +1440,14 @@ static void wf_fx_cond_replay_depth(WfFx* fx)
                 wf_fx_same_view(fx, pass_batches[i].label, clang_o, obj, WF_FX_NAMES, "symbols");
             }
         }
-        const char* const single_opt_pass[3][2] = {
+        const char* const single_opt_pass[5][2] = {
             { "rdepth b63.c (buster-opt -O2)", p_b63 },
             { "rdepth fb62.c (buster-opt -O2)", p_fb62 },
             { "rdepth fb63off.c (buster-opt -O2)", p_fb63off },
+            { "rdepth vb62.c (buster-opt -O2)", p_vb62 },
+            { "rdepth vb63off.c (buster-opt -O2)", p_vb63off },
         };
-        for (uint32_t i = 0; i < 3; i += 1)
+        for (uint32_t i = 0; i < 5; i += 1)
         {
             wf_fx_out(fx, clang_o, "rdepth/out/clang-opt-%u.o", i);
             wf_fx_out(fx, obj, "rdepth/out/wf-opt-%u.o", i);
