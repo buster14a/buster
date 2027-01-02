@@ -46,6 +46,26 @@ typedef uint64_t BusterIsaV2u64 __attribute__((__vector_size__(16)));
 // Internal 256/128-bit split, join and mask expansion helpers
 // ---------------------------------------------------------------------------
 
+#if defined(__FTLC__)
+// ftlc takes a vector apart lane by lane through memory, but reads and writes the halves of one where they stand.
+BUSTER_ISA_INLINE __m256i buster_isa_lo256(__m512i a)
+{
+    return ((const __m256i*)(const void*)&a)[0];
+}
+
+BUSTER_ISA_INLINE __m256i buster_isa_hi256(__m512i a)
+{
+    return ((const __m256i*)(const void*)&a)[1];
+}
+
+BUSTER_ISA_INLINE __m512i buster_isa_join256(__m256i lo, __m256i hi)
+{
+    __m512i result;
+    ((__m256i*)(void*)&result)[0] = lo;
+    ((__m256i*)(void*)&result)[1] = hi;
+    return result;
+}
+#else
 BUSTER_ISA_INLINE __m256i buster_isa_lo256(__m512i a)
 {
     const BusterIsaV8i64 v = (BusterIsaV8i64)a;
@@ -67,6 +87,7 @@ BUSTER_ISA_INLINE __m512i buster_isa_join256(__m256i lo, __m256i hi)
     const BusterIsaV8i64 r = { a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3] };
     return (__m512i)r;
 }
+#endif
 
 BUSTER_ISA_INLINE __m128i buster_isa_lane128(__m512i a, unsigned int idx)
 {

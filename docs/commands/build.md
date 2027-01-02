@@ -218,6 +218,37 @@ the presets ([Presets and CTest](#presets-and-ctest)), which configure with
 tree afresh. `build-regression` puts CI's first on its own `PATH` for that
 reason, and checks the selection with a stand-in release in a cache of its own.
 
+## With ftlc
+
+`./build.sh ftlc` builds the programs with [ftlc](https://github.com/rysana-os/ftlc), another C compiler, in some
+seconds: 0.6.2 is the version that was tried. `FTLC=PATH` names one that isn't on `PATH`.
+
+```sh
+BUSTER_HOST_ARCH=znver5 FTLC=~/.ftlc/bin/ftlc ./build.sh ftlc
+BUSTER_HOST_ARCH=v3 FTLC=~/.ftlc/bin/ftlc ./build.sh ftlc
+```
+
+They go to `build/ftlc/ARCH/`: `buster-cc`, `buster-opt`, `buster-cxx` and `buster-wf`, and for Zen 5 `buster-ld` and
+`compiler`. The linker has no AVX2 version with any compiler yet ([Host 2](../hosts.md)). Nothing that ships is built
+this way, and no timing of buster comes from it.
+
+`src/buster/ftlc/` has what ftlc lacks: `compat.h`, which every file gets by `-include`, some system headers, and stand-ins
+for the benchmarks, which are left out as in Develop. Few places in the sources ask for `__FTLC__`:
+
+- **Its programs start at `main`.** They have ftlc's own library and start, so glibc's late start (`app/cc_start.c`) and
+  `buster-ld`'s own entry are left out.
+- **Its function pointers are small numbers, not addresses.** Assembly can't call through one. So `buster-cc` compiles on
+  the stack it was started on, and the 12 checks of `test-link` that give generated code the address of a function here
+  fail. The other suites pass.
+- **Its `__m512i` is a `zmm` register whatever `-march` says,** and it compiles AVX-512's intrinsics for every CPU. In the
+  AVX2 version `compat.h` gives that name to another vector of 64 bytes, which is two `ymm` registers. An intrinsic
+  that `isa.h` doesn't define for AVX2 stops clang's build and not ftlc's, which then needs AVX-512. Its `-S`
+  doesn't list its library's functions. So run that version on a CPU without AVX-512:
+
+```sh
+qemu-x86_64 -cpu Haswell build/ftlc/v3/buster-wf --test
+```
+
 ## Trees, settings and publication
 
 `build.sh` keeps a tree per toolchain and variant, `build/cmake/VARIANT`: the

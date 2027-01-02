@@ -26,7 +26,7 @@
 #define BUSTER_WF_PERIOD_BUDGET_SHIFT 5u
 
 // One lane per coordinate of d. Every operation on a row acts on all possible home differences at once.
-typedef uint64_t WfPeriodRow __attribute__((ext_vector_type(BUSTER_WF_PERIOD_HOMES)));
+typedef uint64_t WfPeriodRow __attribute__((vector_size(BUSTER_WF_PERIOD_HOMES * sizeof(uint64_t))));
 
 typedef struct WfPeriodTest WfPeriodTest;
 struct WfPeriodTest
@@ -64,7 +64,7 @@ static uint64_t wf_period_mask(uint32_t bits)
 
 static WfPeriodRow wf_period_unit(uint32_t h)
 {
-    WfPeriodRow row = 0;
+    WfPeriodRow row = { 0u };
     row[h] = 1u;
     return row;
 }
@@ -210,13 +210,13 @@ static bool wf_period_transfer(WfPeriod* p, WfPeriodRow* rows, uint32_t i)
     const uint32_t b = s.op1;
     const uint32_t n = s.op < WF_IR_OP_COUNT ? wf_ir_op_operand_count_tbl[s.op] : 0u;
     const uint32_t end = fn->inst_count + fn->home_count;
-    WfPeriodRow z = 0;
+    WfPeriodRow z = { 0u };
     bool ok = ((s.ty >= WF_IR_TY_I1 && s.ty <= WF_IR_TY_I64) || s.ty == WF_IR_TY_PTR) &&
               (n == 0u || a < end) && (n < 2u || b < end);
     if (ok)
     {
-        const WfPeriodRow x = n != 0u ? rows[a] : (WfPeriodRow)0;
-        const WfPeriodRow y = n >= 2u ? rows[b] : (WfPeriodRow)0;
+        const WfPeriodRow x = n != 0u ? rows[a] : (WfPeriodRow){ 0u };
+        const WfPeriodRow y = n >= 2u ? rows[b] : (WfPeriodRow){ 0u };
         switch (s.op)
         {
             case WF_IR_OP_ICONST:
@@ -320,7 +320,7 @@ static bool wf_period_transfer(WfPeriod* p, WfPeriodRow* rows, uint32_t i)
 // result by this analysis: conversions that extend require equality and emit a zero row.
 static WfPeriodRow wf_period_compose(const WfPeriod* p, WfPeriodRow row)
 {
-    WfPeriodRow out = 0;
+    WfPeriodRow out = { 0u };
     uint32_t mask = wf_period_nonzero(row);
     while (mask != 0u)
     {
@@ -429,7 +429,7 @@ static bool wf_period_prove(WfOptIrArena* arena, WfPeriod* p)
             {
                 // Only a taken turn is copied. Its comparison is true. Do not equate the counters!
                 // No other use of this comparison can distinguish two taken turns.
-                rows[i] = 0;
+                rows[i] = (WfPeriodRow){ 0u };
             }
         }
         // Parallel assignments read the old homes even when one of the inputs is another home.

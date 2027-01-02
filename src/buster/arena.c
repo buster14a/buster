@@ -1683,6 +1683,7 @@ void arena_discard_huge(Arena* arena)
 
 void arena_static_base_pages(void)
 {
+#if !defined(__FTLC__) // whose linker gives no bounds: the kernel may take huge pages there
     // The linker's bounds of .bss; its first page may hold .data's last bytes, which are file-backed.
     extern char __bss_start[];
     extern char _end[];
@@ -1692,6 +1693,7 @@ void arena_static_base_pages(void)
     {
         os_madvise((void*)begin, end - begin, MADV_NOHUGEPAGE);
     }
+#endif
 }
 
 #if BUSTER_SANITIZER_RESOURCES

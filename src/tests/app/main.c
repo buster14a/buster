@@ -19,7 +19,7 @@
 #include <sched.h>
 #include <stdio.h>
 #include <unistd.h>
-#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC
+#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC && !defined(__FTLC__) // whose programs have no unwind tables
 #include <execinfo.h>
 #endif
 
@@ -116,7 +116,7 @@ __attribute__((used, section(".bss.buster_own"))) static _Alignas(64) uint8_t ma
 // The value a thread that the unwinding check ends with pthread_exit exits with.
 #define BUSTER_LANE_TEST_UNWIND_EXIT 42
 
-#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC
+#if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC && !defined(__FTLC__) // whose programs have no unwind tables
 // Unwinding (#652): see the file's comment. Each count is volatile, so that its call isn't a tail call, which would leave
 // its caller's frame out.
 static __attribute__((noinline)) uint32_t lane_test_unwind_inner(void)

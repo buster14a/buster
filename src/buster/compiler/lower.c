@@ -8209,7 +8209,7 @@ static uint32_t wf_plain_members_warm(WfEngine* eng, const uint8_t* kinds, const
             const WfLanes is_pointer = (WfLanes)((type & BUSTER_WF_TY_PTR_MASK) != 0u);
             const WfLanes complex = (type & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) | (items.name & (BUSTER_WF_TYPE_ROW << BUSTER_WF_PARAM_CODE_SHIFT)) |
                                     (~is_pointer & ((type & ~(15u | BUSTER_WF_TY_PUNSIGNED)) | (WfLanes)((type & (BUSTER_WF_TY_FLOAT | 3u)) == (BUSTER_WF_TY_FLOAT | 1u)))) |
-                                    (eng->has_half_float_typedef ? wf_items_may_hold_half_float(eng, type) : 0u);
+                                    (eng->has_half_float_typedef ? wf_items_may_hold_half_float(eng, type) : wf_lanes_all(0u));
             uint32_t simple = (uint32_t)_mm256_testn_epi32_mask((__m256i)complex, (__m256i)complex);
             simple = eng->struct_field_count + BUSTER_WF_ITEMS + 1u < eng->struct_field_cap ? simple : 0u;
             wf_check_member_behind(eng, fr);

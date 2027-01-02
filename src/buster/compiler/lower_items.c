@@ -15,8 +15,8 @@
 // The room that wf_params_take needs behind the parameters that a list has already.
 #define BUSTER_WF_ITEMS_ROOM 16u
 
-typedef uint32_t WfLanes __attribute__((ext_vector_type(8)));
-typedef uint64_t WfWideLanes __attribute__((ext_vector_type(8)));
+typedef uint32_t WfLanes __attribute__((vector_size(8u * sizeof(uint32_t))));
+typedef uint64_t WfWideLanes __attribute__((vector_size(8u * sizeof(uint64_t))));
 
 typedef struct WfItems WfItems;
 struct WfItems
@@ -47,6 +47,11 @@ static const uint8_t wf_item_places[64] __attribute__((aligned(64))) = {
     0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
     32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
 };
+
+static inline __attribute__((always_inline)) WfLanes wf_lanes_all(uint32_t value)
+{
+    return (WfLanes){ value, value, value, value, value, value, value, value };
+}
 
 // yes in the lanes of which, whose bits are all set or all clear, and no in the others.
 static inline __attribute__((always_inline)) WfLanes wf_lanes_pick(WfLanes which, WfLanes yes, WfLanes no)
@@ -189,10 +194,10 @@ static void wf_items_read(const WfEngine* eng, const uint8_t* kinds, const uint3
 
     // A pointer to a scalar or a structure, to void, or to a pointer. The next stars each add a level and change nothing else.
     const WfLanes is_pointer = (WfLanes)(star_count != 0u);
-    const WfLanes plain = (WfLanes)((word & ~wf_lanes_pick((WfLanes)((word & BUSTER_WF_TY_STRUCT) != 0u), BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK, 15u)) == 0u);
+    const WfLanes plain = (WfLanes)((word & ~wf_lanes_pick((WfLanes)((word & BUSTER_WF_TY_STRUCT) != 0u), wf_lanes_all(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK), wf_lanes_all(15u))) == 0u);
     const WfLanes is_void = (WfLanes)(word == BUSTER_WF_TY_VOID);
     const WfLanes deeper = (WfLanes)((word & BUSTER_WF_TY_PTR_MASK) != 0u) & (WfLanes)((word & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u);
-    const WfLanes one_level = 1u << BUSTER_WF_TY_PTR_SHIFT;
+    const WfLanes one_level = wf_lanes_all(1u << BUSTER_WF_TY_PTR_SHIFT);
     const WfLanes to_plain = word | one_level | BUSTER_WF_TY_UNSIGNED | 3u | ((word & 3u) << BUSTER_WF_TY_PELEM_SHIFT) | ((word & BUSTER_WF_TY_UNSIGNED) << 21);
     const WfLanes first_level = wf_lanes_pick(plain, to_plain, wf_lanes_pick(is_void, one_level | 3u, word + one_level));
     const WfLanes pointer = first_level + ((star_count - 1u) << BUSTER_WF_TY_PTR_SHIFT);

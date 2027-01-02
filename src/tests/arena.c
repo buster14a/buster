@@ -2170,6 +2170,7 @@ static void lane_test_arenas(LaneTestTally* tally)
                      "an arena past its share of RLIMIT_AS didn't grow in place, or a refusal changed it");
 #endif
 
+#if !defined(__FTLC__) // where arena_static_base_pages does nothing
     // The executable's .bss in base pages (arena_static_base_pages): a static of this file's there, and its last page. The
     // static is page-aligned so that its page is a whole page of .bss whatever the linker's layout; the advice leaves out
     // .bss's first page when that holds .data's last bytes.
@@ -2179,6 +2180,7 @@ static void lane_test_arenas(LaneTestTally* tally)
     const bool probe_advised = lane_test_vm_flag((uintptr_t)bss_probe, "nh", &found) && found;
     const bool end_advised = lane_test_vm_flag((uintptr_t)_end - 1, "nh", &found) && found;
     lane_test_expect(tally, probe_advised && end_advised && bss_probe[0] == 0, "the executable's .bss may take huge pages");
+#endif
 }
 
 // Runs the checks with the page policy of an idle host: the process may have started on a busy one, with either of its
