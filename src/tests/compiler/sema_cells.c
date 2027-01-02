@@ -334,7 +334,7 @@ static const SemaPlace sema_vector_places[] = {
 // ---------------------------------------------------------------------------------------------------------------
 // arith: the type of an operation on two arithmetic types.
 
-#define BUSTER_SEMA_ARITH(id, spelling, width, sign, promotion, use, leaf, arith) [arith] = BUSTER_SEMA_FORM(spelling),
+#define BUSTER_SEMA_ARITH(id, spelling, width, sign, promotion, use, leaf, arith, tag) [arith] = BUSTER_SEMA_FORM(spelling),
 static const SemaRow sema_arith_rows[] = {
     BUSTER_GEN_ABI_TYPES(BUSTER_SEMA_ARITH)
     [1] = BUSTER_SEMA_FORM("char"),

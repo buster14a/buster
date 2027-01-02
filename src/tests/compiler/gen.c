@@ -905,28 +905,6 @@ static void gen_init(Gen* g)
 // 4. Expressions
 // ---------------------------------------------------------------------------
 
-typedef enum GenType GenType;
-enum GenType
-{
-    GEN_T_INT,
-    GEN_T_LONG,
-    GEN_T_UNSIGNED,
-    GEN_T_ULONG,
-    GEN_T_CHAR,
-    GEN_T_UCHAR,
-    GEN_T_SHORT,
-    GEN_T_USHORT,
-    GEN_T_BOOL,
-    GEN_T_FLOAT,
-    GEN_T_DOUBLE,
-    GEN_T_COUNT,
-    GEN_T_BITS = GEN_T_COUNT, // `int m : 20` and `unsigned m : 20`
-    GEN_T_UBITS,
-    GEN_T_INT128, // these three in the wide mode only
-    GEN_T_UINT128,
-    GEN_T_LDOUBLE,
-};
-
 typedef struct GenTypeInfo GenTypeInfo;
 struct GenTypeInfo
 {
@@ -935,7 +913,7 @@ struct GenTypeInfo
     bool is_signed;
 };
 
-#define BUSTER_GEN_TYPE(id, spelling, width, sign, promotion, use, leaf, arith) [GEN_T_##id] = { spelling, width, sign },
+#define BUSTER_GEN_TYPE(id, spelling, width, sign, ...) [GEN_T_##id] = { spelling, width, sign },
 static const GenTypeInfo gen_types[] = {
     BUSTER_GEN_ABI_TYPES(BUSTER_GEN_TYPE)
     [GEN_T_BITS] = { "int", 20u, true },
@@ -2040,18 +2018,9 @@ static void gen_expression(Gen* g)
 
 static void gen_abi_expression(Gen* g)
 {
-#define BUSTER_GEN_ABI_TYPE(id, ...) GEN_T_##id,
-#define BUSTER_GEN_ABI_FORM(id, storage, give, operand) storage,
-#define BUSTER_GEN_ABI_PLACE(id, context, slot, column) context,
-    static const uint8_t types[] = { BUSTER_GEN_ABI_TYPES(BUSTER_GEN_ABI_TYPE) };
-    static const uint8_t forms[] = { BUSTER_GEN_ABI_FORMS(BUSTER_GEN_ABI_FORM) };
-    static const uint8_t places[] = { BUSTER_GEN_ABI_PLACES(BUSTER_GEN_ABI_PLACE) };
-#undef BUSTER_GEN_ABI_TYPE
-#undef BUSTER_GEN_ABI_FORM
-#undef BUSTER_GEN_ABI_PLACE
-    const uint32_t type = types[gen_pick(g, GEN_ABI_TYPES)];
-    const uint32_t storage = forms[gen_pick(g, GEN_ABI_FORMS)];
-    const uint32_t context = places[gen_pick(g, GEN_ABI_PLACES)];
+    const GenType type = gen_abi_types[gen_pick(g, GEN_ABI_TYPES)].type;
+    const uint32_t storage = gen_abi_forms[gen_pick(g, GEN_ABI_FORMS)].storage;
+    const uint32_t context = gen_abi_places[gen_pick(g, GEN_ABI_PLACES)].context;
     GenVar* var;
     const GenValue e = gen_make_variable(g, type, storage, &var);
     gen_in_place(g, context, type, e);
@@ -2175,6 +2144,12 @@ struct GenVerdict
 static bool gen_failed(GenResult result)
 {
     return result == GEN_WRONG || result == GEN_CRASH || result == GEN_REFUSED;
+}
+
+// Every abi-v1 case is a defined scalar conversion. An oracle split or a refused input leaves a hole.
+static bool gen_needs_answer(GenMode mode, GenResult result)
+{
+    return mode == GEN_ABI_V1 && (result == GEN_INVALID || result == GEN_DISAGREE);
 }
 
 // What one executable printed: for each case the offset of its bytes, and their count, or -1 for a crash, -2 for no answer.
@@ -3115,7 +3090,7 @@ static void gen_emit_events(const GenCfg* cfg, GenMode mode, const GenTape* tape
 {
     if (cfg->search.output != NULL)
     {
-        const bool failed = gen_failed(v->result) || v->result == GEN_BESIDE || v->result == GEN_MODEL;
+        const bool failed = gen_failed(v->result) || v->result == GEN_BESIDE || v->result == GEN_MODEL || (gen_needs_answer(mode, v->result) && !v->ref_crash);
         if (failed || v->ref_crash || v->unit_status != 0)
         {
             Gen* const g = gen_new();
@@ -3183,7 +3158,7 @@ static bool gen_report(const GenCfg* cfg, const GenCase* cases, uint32_t count, 
             (void)fflush(stdout);
             fprintf(stderr, "case %u is listed as %s (%s) and is %s: update %s\n", number, k->result, k->issue, gen_result_names[v->result], cfg->known);
         }
-        else if (failed || (unqualified && cfg->known != NULL))
+        else if (failed || gen_needs_answer(cfg->mode, v->result) || (unqualified && cfg->known != NULL))
         {
             unexpected += 1u;
             uint32_t first = 0u;
@@ -3502,12 +3477,63 @@ static bool gen_check_dropped(GenCfg cfg)
     return ok;
 }
 
+// The G1 programs at 886c9a140, including their positions in units of 200. No compiler or known verdict
+// participates in these digests: a compiler fix may change the verdict while the input stays frozen.
+static bool gen_check_frozen(Gen* g)
+{
+    static const uint32_t counts[] = { 2000, 6000, 4000 };
+    static const uint64_t digests[] = {
+        UINT64_C(0x22ace4600fc3343f),
+        UINT64_C(0xd0acb12874e5562a),
+        UINT64_C(0xea21186c21914b4a),
+    };
+    bool ok = true;
+    for (uint32_t m = 0; m < BUSTER_GEN_COUNT(counts); m += 1)
+    {
+        uint64_t hash = UINT64_C(0xcbf29ce484222325);
+        for (uint32_t i = 0; i < counts[m]; i += 1)
+        {
+            GenTape tape;
+            char token[BUSTER_GEN_TOKEN];
+            gen_seed(&tape, (GenMode)m, i + 1);
+            const bool fits = gen_program(g, (GenMode)m, &tape, i % BUSTER_GEN_UNIT);
+            gen_token((GenMode)m, &tape, token);
+            hash = gen_replay_digest(gen_replay_digest(hash, token), fits ? g->text : "");
+        }
+        if (hash != digests[m])
+        {
+            fprintf(stderr, "wf_gen: G1 %s tokens or programs changed\n", gen_mode_names[m]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// Inspect the code, independently of the storage and context numbers in the table. Passing the right
+// value through the wrong place would pass both the judge and a round trip.
+static bool gen_check_abi(const Gen* g, uint32_t number)
+{
+    const GenAbiCase row = gen_abi_case(number);
+    const GenAbiType* const type = &gen_abi_types[row.type];
+    const char* const operand = row.form == 0 ? "v0_0" : "(*v0_0)";
+    char use[128];
+    if (row.place == 0)
+    {
+        snprintf(use, sizeof(use), "%s r = id%u(%s);", type->spelling, type->type, operand);
+    }
+    else
+    {
+        snprintf(use, sizeof(use), "static %s g0(void) { return %s; }", type->spelling, operand);
+    }
+    return g->var_count == 1 && g->vars[0].type == type->type && strstr(g->text, use) != NULL;
+}
+
 // A token must give its tape back, and a tape its program, whatever its choices were.
 static bool gen_check_tokens(void)
 {
     Gen* const a = gen_new();
     Gen* const b = gen_new();
-    bool ok = true;
+    bool ok = gen_check_frozen(a);
     for (uint32_t m = 0; ok && m < BUSTER_GEN_COUNT(gen_mode_names); m += 1)
     {
         const GenMode want = (GenMode)m;
@@ -3518,10 +3544,13 @@ static bool gen_check_tokens(void)
             GenMode mode = GEN_INIT;
             char token[BUSTER_GEN_TOKEN];
             gen_seed(&tape, want, i);
-            if (gen_program(a, want, &tape, 0))
+            const bool fits = gen_program(a, want, &tape, 0);
+            ok = want != GEN_ABI_V1 || (fits && gen_check_abi(a, i));
+            if (ok && fits)
             {
                 gen_token(want, &tape, token);
-                ok = gen_parse_token(token, &mode, &again) && mode == want && gen_program(b, mode, &again, 0) && strcmp(a->text, b->text) == 0 && gen_order(&tape, &again) == 0;
+                ok = gen_parse_token(token, &mode, &again) && mode == want && gen_program(b, mode, &again, 0) && strcmp(a->text, b->text) == 0 && gen_order(&tape, &again) == 0 &&
+                     a->expect_count == b->expect_count && memcmp(a->expect, b->expect, a->expect_count * sizeof(a->expect[0])) == 0;
             }
         }
     }
@@ -3774,6 +3803,7 @@ int main(int argc, char** argv)
         const bool seed_ok = cfg.search.seed == 0 || (run && cfg.known == NULL);
         const bool events_ok = cfg.search.events == NULL || (!self_test && cfg.known == NULL);
         const bool shrink_ok = !cfg.replay_shrink || replay;
+        ok = ok && (cfg.mode != GEN_ABI_V1 || (run && cfg.known == NULL));
         const ssize_t length = readlink("/proc/self/exe", cfg.self, sizeof(cfg.self) - 1u);
         ok = ok && length > 0 && modes_ok && level_ok && seed_ok && events_ok && shrink_ok && (!run || (cfg.has_mode && cfg.has_cases));
         if (!ok)

@@ -308,19 +308,10 @@ static void calls_seed(CallsTape* tape, CallsConfig config, uint32_t number, uin
 // The resulting token is also a G1 token: neither replay nor the shrinker has to know how we found it.
 static void calls_abi_prefix(CallsTape* tape, uint32_t number)
 {
-#define BUSTER_CALLS_TYPE(id, spelling, width, sign, promotion, use, leaf, arith) leaf,
-#define BUSTER_CALLS_FORM(id, storage, give, operand) give,
-#define BUSTER_CALLS_PLACE(id, context, slot, column) slot,
-    static const uint8_t types[] = { BUSTER_GEN_ABI_TYPES(BUSTER_CALLS_TYPE) };
-    static const uint8_t forms[] = { BUSTER_GEN_ABI_FORMS(BUSTER_CALLS_FORM) };
-    static const uint8_t places[] = { BUSTER_GEN_ABI_PLACES(BUSTER_CALLS_PLACE) };
-#undef BUSTER_CALLS_TYPE
-#undef BUSTER_CALLS_FORM
-#undef BUSTER_CALLS_PLACE
     const GenAbiCase row = gen_abi_case(number);
-    const uint8_t leaf = types[row.type];
-    const uint8_t give = forms[row.form];
-    if (places[row.place] == 0)
+    const uint8_t leaf = gen_abi_types[row.type].leaf;
+    const uint8_t give = gen_abi_forms[row.form].give;
+    if (gen_abi_places[row.place].slot == 0)
     {
         // Result, leaf, scalar, type, give, take, no named or variable arguments.
         const uint8_t prefix[] = { 1, 0, 0, leaf, give, calls_random(&tape->random) % 3, 0, 0 };
@@ -431,7 +422,7 @@ struct CallsLeaf
 #define BUSTER_CALLS_SCALARS 23u
 #define BUSTER_CALLS_X86_SCALARS 1u // the last of them, which AArch64's compilers don't have
 
-#define BUSTER_CALLS_LEAF(id, spelling, width, sign, promotion, use, leaf, arith) [leaf] = { spelling, promotion, use, use == 'i' || use == 'b' ? width : 0 },
+#define BUSTER_CALLS_LEAF(id, spelling, width, sign, promotion, use, leaf, ...) [leaf] = { spelling, promotion, use, use == 'i' || use == 'b' ? width : 0 },
 static const CallsLeaf calls_leaves[] = {
     BUSTER_GEN_ABI_TYPES(BUSTER_CALLS_LEAF)
     [5] = { "char", "int", 'i', 8 },
@@ -2967,23 +2958,79 @@ static bool calls_check_rows(void)
     return ok;
 }
 
+// The G1 signatures at 886c9a140, including their observers and their positions in units of 50.
+static bool calls_check_frozen(Calls* c)
+{
+    static const uint32_t counts[] = { 1500, 600, 600 };
+    static const uint64_t digests[] = {
+        UINT64_C(0xc5db8e66dde594ee),
+        UINT64_C(0xe685b98cc41055a9),
+        UINT64_C(0x56746a8469e70aa7),
+    };
+    bool ok = true;
+    for (uint32_t m = 0; m < BUSTER_CALLS_COUNT(counts); m += 1)
+    {
+        uint64_t hash = UINT64_C(0xcbf29ce484222325);
+        for (uint32_t i = 0; i < counts[m]; i += 1)
+        {
+            CallsTape tape;
+            char token[BUSTER_CALLS_TAPE + 16];
+            calls_seed(&tape, (CallsConfig)m, i + 1, 0);
+            const bool fits = calls_draw(c, (CallsConfig)m, &tape, i % BUSTER_CALLS_UNIT);
+            calls_token((CallsConfig)m, &tape, token);
+            hash = gen_replay_digest(hash, token);
+            hash = gen_replay_digest(hash, fits ? c->caller.text : "");
+            hash = gen_replay_digest(hash, fits ? c->callee.text : "");
+            hash = gen_replay_digest(hash, fits ? c->around.text : "");
+        }
+        if (hash != digests[m])
+        {
+            fprintf(stderr, "wf_calls: G1 %s tokens or signatures changed\n", calls_config_names[m]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// Inspect the signature that calls_draw actually made, including the result/argument distinction.
+static bool calls_check_abi(const Calls* c, uint32_t number)
+{
+    const GenAbiCase row = gen_abi_case(number);
+    const uint32_t slot = row.place == 0 ? 1 : 0;
+    const CallsParam* const p = &c->params[slot];
+    const CallsNode* const n = &c->nodes[p->node];
+    return c->count == slot && c->named == slot && (c->params[0].node == 0) == (slot == 1) &&
+           p->node != 0 && n->kind == CALLS_LEAF && p->give == row.form && strcmp(calls_leaves[n->leaf].name, gen_abi_types[row.type].spelling) == 0;
+}
+
 // A token must give its tape back, and a tape its case, whatever its choices were.
 static bool calls_check_tokens(void)
 {
     Calls* const a = calls_new();
     Calls* const b = calls_new();
-    bool ok = a != NULL && b != NULL;
-    for (uint32_t i = 0u; ok && i < 4000u; i += 1u)
+    bool ok = a != NULL && b != NULL && calls_check_frozen(a);
+    for (uint32_t i = 0; ok && i < 4000 + CALLS_CONFIGS * GEN_ABI_CASES; i += 1)
     {
         CallsTape tape;
         CallsTape again;
         CallsConfig config = CALLS_BASE;
         char token[BUSTER_CALLS_TAPE + 16u];
-        calls_seed(&tape, (CallsConfig)(i % CALLS_CONFIGS), i, 0);
-        if (calls_draw(a, (CallsConfig)(i % CALLS_CONFIGS), &tape, 0u))
+        const CallsConfig want = (CallsConfig)(i % CALLS_CONFIGS);
+        const bool shared = i >= 4000;
+        const uint32_t number = shared ? 1 + (i - 4000) / CALLS_CONFIGS : i;
+        calls_seed(&tape, want, number, shared ? 5715 : 0);
+        if (shared)
         {
-            calls_token((CallsConfig)(i % CALLS_CONFIGS), &tape, token);
-            ok = calls_parse_token(token, &config, &again) && calls_draw(b, config, &again, 0u) && strcmp(a->caller.text, b->caller.text) == 0 && strcmp(a->callee.text, b->callee.text) == 0;
+            calls_abi_prefix(&tape, number);
+        }
+        const bool fits = calls_draw(a, want, &tape, 0);
+        ok = !shared || (fits && calls_check_abi(a, number));
+        if (ok && fits)
+        {
+            calls_token(want, &tape, token);
+            ok = calls_parse_token(token, &config, &again) && config == want && calls_draw(b, config, &again, 0) &&
+                 strcmp(a->caller.text, b->caller.text) == 0 && strcmp(a->callee.text, b->callee.text) == 0 &&
+                 strcmp(a->around.text, b->around.text) == 0 && calls_order(&tape, &again) == 0;
         }
     }
     printf("  tokens replay their cases: %s\n", ok ? "PASS" : "FAIL");
