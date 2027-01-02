@@ -231,7 +231,7 @@ typedef struct GenNode GenNode;
 struct GenNode
 {
     GenKind kind;
-    uint32_t scalar; // an index of gen_scalars
+    GenType scalar;
     uint32_t count;  // elements, or a bit-field's width
     uint32_t child;
     uint32_t next;
@@ -459,45 +459,44 @@ static bool gen_parse_token(const char* token, GenMode* mode, GenTape* tape)
 // 3. Initializers
 // ---------------------------------------------------------------------------
 
-typedef enum GenClass GenClass;
-enum GenClass
-{
-    GEN_CLASS_INT,
-    GEN_CLASS_UNSIGNED,
-    GEN_CLASS_BOOL,
-    GEN_CLASS_FLOAT,
-    GEN_CLASS_POINTER,
-    GEN_CLASS_STRING,
-};
-
-typedef struct GenScalar GenScalar;
-struct GenScalar
+typedef struct GenTypeInfo GenTypeInfo;
+struct GenTypeInfo
 {
     const char* name;
-    GenClass class;
+    uint32_t bits;
+    bool is_signed;
 };
 
-static const GenScalar gen_scalars[] = {
-    { "int", GEN_CLASS_INT },
-    { "char", GEN_CLASS_INT },
-    { "unsigned char", GEN_CLASS_UNSIGNED },
-    { "short", GEN_CLASS_INT },
-    { "unsigned short", GEN_CLASS_UNSIGNED },
-    { "unsigned", GEN_CLASS_UNSIGNED },
-    { "long", GEN_CLASS_INT },
-    { "unsigned long", GEN_CLASS_UNSIGNED },
-    { "_Bool", GEN_CLASS_BOOL },
-    { "float", GEN_CLASS_FLOAT },
-    { "double", GEN_CLASS_FLOAT },
-    { "long double", GEN_CLASS_FLOAT },
-    { "int *", GEN_CLASS_POINTER },
-    { "const char *", GEN_CLASS_STRING },
+#define BUSTER_GEN_TYPE(id, expr, spelling, width, sign, ...) [GEN_T_##id] = { spelling, width, sign },
+static const GenTypeInfo gen_types[] = {
+    BUSTER_GEN_ABI_TYPES(BUSTER_GEN_TYPE)
+    [GEN_T_PLAIN_CHAR] = { "char", 8, CHAR_MIN < 0 },
+    [GEN_T_INT_POINTER] = { .name = "int *" },
+    [GEN_T_STRING] = { .name = "const char *" },
+    [GEN_T_BITS] = { "int", 20u, true },
+    [GEN_T_UBITS] = { "unsigned", 20u, false },
+};
+#undef BUSTER_GEN_TYPE
+
+// init's two tape orders. The nodes themselves carry the same type IDs as expressions.
+static const GenType gen_scalars[] = {
+    GEN_T_INT,
+    GEN_T_PLAIN_CHAR,
+    GEN_T_UCHAR,
+    GEN_T_SHORT,
+    GEN_T_USHORT,
+    GEN_T_UNSIGNED,
+    GEN_T_LONG,
+    GEN_T_ULONG,
+    GEN_T_BOOL,
+    GEN_T_FLOAT,
+    GEN_T_DOUBLE,
+    GEN_T_LDOUBLE,
+    GEN_T_INT_POINTER,
+    GEN_T_STRING,
 };
 
-#define BUSTER_GEN_CHAR 1u // gen_scalars' index of char
-
-// Types of bit-fields, as indexes of gen_scalars.
-static const uint8_t gen_bit_types[] = { 0u, 5u, 2u, 6u, 8u };
+static const GenType gen_bit_types[] = { GEN_T_INT, GEN_T_UNSIGNED, GEN_T_UCHAR, GEN_T_LONG, GEN_T_BOOL };
 
 static uint32_t gen_node(Gen* g, GenKind kind)
 {
@@ -527,7 +526,7 @@ static uint32_t gen_type(Gen* g, uint32_t depth)
     if (choice <= 1u)
     {
         index = gen_node(g, GEN_SCALAR);
-        g->nodes[index].scalar = gen_pick(g, BUSTER_GEN_COUNT(gen_scalars));
+        g->nodes[index].scalar = gen_scalars[gen_pick(g, BUSTER_GEN_COUNT(gen_scalars))];
     }
     else if (choice == 2u)
     {
@@ -541,7 +540,7 @@ static uint32_t gen_type(Gen* g, uint32_t depth)
         index = gen_node(g, GEN_ARRAY);
         g->nodes[index].count = 2u + gen_pick(g, 4u);
         const uint32_t child = gen_node(g, GEN_SCALAR);
-        g->nodes[child].scalar = BUSTER_GEN_CHAR;
+        g->nodes[child].scalar = GEN_T_PLAIN_CHAR;
         g->nodes[index].child = child;
     }
     else
@@ -558,9 +557,9 @@ static uint32_t gen_type(Gen* g, uint32_t depth)
             if (form == 6u || (form == 7u && i > 0u && gen_pick(g, 3u) == 2u))
             {
                 member = gen_node(g, form == 6u ? GEN_BITS : GEN_PAD_BITS);
-                const uint32_t type = gen_bit_types[gen_pick(g, BUSTER_GEN_COUNT(gen_bit_types))];
+                const GenType type = gen_bit_types[gen_pick(g, BUSTER_GEN_COUNT(gen_bit_types))];
                 g->nodes[member].scalar = type;
-                g->nodes[member].count = gen_scalars[type].class == GEN_CLASS_BOOL ? 1u : 1u + gen_pick(g, 8u);
+                g->nodes[member].count = type == GEN_T_BOOL ? 1 : 1 + gen_pick(g, 8);
             }
             else
             {
@@ -611,7 +610,7 @@ static void gen_declare(Gen* g, uint32_t node, const char* name, bool open)
     }
     else
     {
-        BUSTER_GEN_PUT(g, "%s", gen_scalars[base->scalar].name);
+        BUSTER_GEN_PUT(g, "%s", gen_types[base->scalar].name);
     }
     BUSTER_GEN_PUT(g, "%s%s%s", name[0] != '\0' ? " " : "", name, suffix);
     if (base->kind == GEN_BITS || base->kind == GEN_PAD_BITS)
@@ -620,7 +619,7 @@ static void gen_declare(Gen* g, uint32_t node, const char* name, bool open)
     }
 }
 
-static void gen_init_scalar(Gen* g, uint32_t scalar)
+static void gen_init_scalar(Gen* g, GenType scalar)
 {
     static const char* const whole[] = { "1", "0", "2", "'a'", "3 + 4", "sizeof(int)", "2.9", "\"ab\"[1]", "1 ? 5 : 6", "(unsigned char)300", "0x7f", "-1", "~5", "(short)70000", "gi", "gi + 2", "gc" };
     static const char* const boolean[] = { "1", "0", "2", "0.5", "gi", "gc" };
@@ -630,30 +629,31 @@ static void gen_init_scalar(Gen* g, uint32_t scalar)
     const char* const* list = whole;
     uint32_t count = 0u; // the choices for a static object; `more` follow for an automatic one
     uint32_t more = 0u;
-    switch (gen_scalars[scalar].class)
+    switch (scalar)
     {
-        case GEN_CLASS_INT:
-        case GEN_CLASS_UNSIGNED:
-            count = 14u;
-            more = 3u;
-            break;
-        case GEN_CLASS_BOOL:
+        case GEN_T_BOOL:
             list = boolean;
             count = 4u;
             more = 2u;
             break;
-        case GEN_CLASS_FLOAT:
+        case GEN_T_FLOAT:
+        case GEN_T_DOUBLE:
+        case GEN_T_LDOUBLE:
             list = real;
             count = 8u;
             more = 2u;
             break;
-        case GEN_CLASS_POINTER:
+        case GEN_T_INT_POINTER:
             list = pointer;
             count = g->automatic ? 6u : 7u; // an automatic object's compound literal is gone when its bytes are read
             break;
-        case GEN_CLASS_STRING:
+        case GEN_T_STRING:
             list = string;
             count = 5u;
+            break;
+        default:
+            count = 14;
+            more = 3;
             break;
     }
     BUSTER_GEN_PUT(g, "%s", list[gen_pick(g, count + (g->automatic ? more : 0u))]);
@@ -661,7 +661,7 @@ static void gen_init_scalar(Gen* g, uint32_t scalar)
 
 static bool gen_is_char_array(const Gen* g, uint32_t node)
 {
-    return g->nodes[node].kind == GEN_ARRAY && g->nodes[g->nodes[node].child].kind == GEN_SCALAR && g->nodes[g->nodes[node].child].scalar == BUSTER_GEN_CHAR;
+    return g->nodes[node].kind == GEN_ARRAY && g->nodes[g->nodes[node].child].kind == GEN_SCALAR && g->nodes[g->nodes[node].child].scalar == GEN_T_PLAIN_CHAR;
 }
 
 // A record's first member from MEMBER on that an initializer reaches, or 0.
@@ -833,7 +833,7 @@ static void gen_clear_padding(Gen* g, uint32_t node, const char* object, const c
 {
     const GenNode* const n = &g->nodes[node];
     char inner[BUSTER_GEN_PATH];
-    if (n->kind == GEN_SCALAR && strcmp(gen_scalars[n->scalar].name, "long double") == 0)
+    if (n->kind == GEN_SCALAR && n->scalar == GEN_T_LDOUBLE)
     {
         if (elements)
         {
@@ -904,22 +904,6 @@ static void gen_init(Gen* g)
 // ---------------------------------------------------------------------------
 // 4. Expressions
 // ---------------------------------------------------------------------------
-
-typedef struct GenTypeInfo GenTypeInfo;
-struct GenTypeInfo
-{
-    const char* name;
-    uint32_t bits;
-    bool is_signed;
-};
-
-#define BUSTER_GEN_TYPE(id, spelling, width, sign, ...) [GEN_T_##id] = { spelling, width, sign },
-static const GenTypeInfo gen_types[] = {
-    BUSTER_GEN_ABI_TYPES(BUSTER_GEN_TYPE)
-    [GEN_T_BITS] = { "int", 20u, true },
-    [GEN_T_UBITS] = { "unsigned", 20u, false },
-};
-#undef BUSTER_GEN_TYPE
 
 // A drawn expression: its text, and its type and value. Integers are in `i` (an unsigned __int128 as the __int128 of the same bits) and
 // floating values in `f`.
@@ -2030,13 +2014,11 @@ static void gen_abi_expression(Gen* g)
 // 5. Programs
 // ---------------------------------------------------------------------------
 
-static const char gen_prelude[] = "typedef __SIZE_TYPE__ size_t; void *memcpy(void *, const void *, size_t); void *memset(void *, int, size_t); extern int gi, ga[4]; extern char gc; extern double gd; "
-                                  "static int id0(int x) { return x; } static long id1(long x) { return x; } static unsigned id2(unsigned x) { return x; } "
-                                  "static unsigned long id3(unsigned long x) { return x; } static signed char id4(signed char x) { return x; } "
-                                  "static unsigned char id5(unsigned char x) { return x; } static short id6(short x) { return x; } "
-                                  "static unsigned short id7(unsigned short x) { return x; } static _Bool id8(_Bool x) { return x; } "
-                                  "static float id9(float x) { return x; } static double id10(double x) { return x; } "
-                                  "static __int128 id13(__int128 x) { return x; } static unsigned __int128 id14(unsigned __int128 x) { return x; } static long double id15(long double x) { return x; }\n";
+#define BUSTER_GEN_IDENTITY(id, expr, spelling, ...) " static " spelling " id" #expr "(" spelling " x) { return x; }"
+static const char gen_prelude[] =
+    "typedef __SIZE_TYPE__ size_t; void *memcpy(void *, const void *, size_t); void *memset(void *, int, size_t); extern int gi, ga[4]; extern char gc; extern double gd;"
+    BUSTER_GEN_ABI_TYPES(BUSTER_GEN_IDENTITY) "\n";
+#undef BUSTER_GEN_IDENTITY
 
 static Gen* gen_new(void)
 {
@@ -3481,18 +3463,25 @@ static bool gen_check_dropped(GenCfg cfg)
 // participates in these digests: a compiler fix may change the verdict while the input stays frozen.
 static bool gen_check_frozen(Gen* g)
 {
-    static const uint32_t counts[] = { 2000, 6000, 4000 };
-    static const uint64_t digests[] = {
-        UINT64_C(0x22ace4600fc3343f),
-        UINT64_C(0xd0acb12874e5562a),
-        UINT64_C(0xea21186c21914b4a),
+    static const struct
+    {
+        uint32_t count;
+        uint64_t digest;
+    } frozen[] = {
+        [GEN_INIT] = { 2000, UINT64_C(0xc1b8d9be638eef55) },
+        [GEN_EXPR] = { 6000, UINT64_C(0x3c19ebc8575eba9c) },
+        [GEN_WIDE] = { 4000, UINT64_C(0x1dfd6a5a961f170c) },
     };
     bool ok = true;
-    for (uint32_t m = 0; m < BUSTER_GEN_COUNT(counts); m += 1)
+    for (uint32_t m = 0; m < BUSTER_GEN_COUNT(frozen); m += 1)
     {
         uint64_t hash = UINT64_C(0xcbf29ce484222325);
-        for (uint32_t i = 0; i < counts[m]; i += 1)
+        for (uint32_t i = 0; i < frozen[m].count; i += 1)
         {
+            if (i % BUSTER_GEN_UNIT == 0)
+            {
+                hash = gen_replay_digest(hash, gen_prelude);
+            }
             GenTape tape;
             char token[BUSTER_GEN_TOKEN];
             gen_seed(&tape, (GenMode)m, i + 1);
@@ -3500,7 +3489,7 @@ static bool gen_check_frozen(Gen* g)
             gen_token((GenMode)m, &tape, token);
             hash = gen_replay_digest(gen_replay_digest(hash, token), fits ? g->text : "");
         }
-        if (hash != digests[m])
+        if (hash != frozen[m].digest)
         {
             fprintf(stderr, "wf_gen: G1 %s tokens or programs changed\n", gen_mode_names[m]);
             ok = false;

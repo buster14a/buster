@@ -422,7 +422,7 @@ struct CallsLeaf
 #define BUSTER_CALLS_SCALARS 23u
 #define BUSTER_CALLS_X86_SCALARS 1u // the last of them, which AArch64's compilers don't have
 
-#define BUSTER_CALLS_LEAF(id, spelling, width, sign, promotion, use, leaf, ...) [leaf] = { spelling, promotion, use, use == 'i' || use == 'b' ? width : 0 },
+#define BUSTER_CALLS_LEAF(id, expr, spelling, width, sign, promotion, use, leaf, ...) [leaf] = { spelling, promotion, use, use == 'i' || use == 'b' ? width : 0 },
 static const CallsLeaf calls_leaves[] = {
     BUSTER_GEN_ABI_TYPES(BUSTER_CALLS_LEAF)
     [5] = { "char", "int", 'i', 8 },
@@ -2961,18 +2961,25 @@ static bool calls_check_rows(void)
 // The G1 signatures at 886c9a140, including their observers and their positions in units of 50.
 static bool calls_check_frozen(Calls* c)
 {
-    static const uint32_t counts[] = { 1500, 600, 600 };
-    static const uint64_t digests[] = {
-        UINT64_C(0xc5db8e66dde594ee),
-        UINT64_C(0xe685b98cc41055a9),
-        UINT64_C(0x56746a8469e70aa7),
+    static const struct
+    {
+        uint32_t count;
+        uint64_t digest;
+    } frozen[] = {
+        [CALLS_BASE] = { 1500, UINT64_C(0x24a031a26aba01a2) },
+        [CALLS_V3] = { 600, UINT64_C(0xd44a96c74885de01) },
+        [CALLS_V4] = { 600, UINT64_C(0x0765cfd997bdda0f) },
     };
     bool ok = true;
-    for (uint32_t m = 0; m < BUSTER_CALLS_COUNT(counts); m += 1)
+    for (uint32_t m = 0; m < BUSTER_CALLS_COUNT(frozen); m += 1)
     {
         uint64_t hash = UINT64_C(0xcbf29ce484222325);
-        for (uint32_t i = 0; i < counts[m]; i += 1)
+        for (uint32_t i = 0; i < frozen[m].count; i += 1)
         {
+            if (i % BUSTER_CALLS_UNIT == 0)
+            {
+                hash = gen_replay_digest(hash, calls_prelude);
+            }
             CallsTape tape;
             char token[BUSTER_CALLS_TAPE + 16];
             calls_seed(&tape, (CallsConfig)m, i + 1, 0);
@@ -2983,7 +2990,7 @@ static bool calls_check_frozen(Calls* c)
             hash = gen_replay_digest(hash, fits ? c->callee.text : "");
             hash = gen_replay_digest(hash, fits ? c->around.text : "");
         }
-        if (hash != digests[m])
+        if (hash != frozen[m].digest)
         {
             fprintf(stderr, "wf_calls: G1 %s tokens or signatures changed\n", calls_config_names[m]);
             ok = false;
