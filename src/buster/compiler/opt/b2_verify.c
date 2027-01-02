@@ -2477,8 +2477,8 @@ static BUSTER_WF_B2V_PROMO_COLD bool wf_b2v_ret_agg_make_ok(const WfB2vCtx* c, u
     return ok;
 }
 
-// The N operations of a call row: the stack arguments in order, the register arguments in order, the call, and for an
-// aggregate that comes back in registers its copy to the frame, then the address of that, or its place in a variable.
+// Check the stack and register arguments, the call, then any result copy and its address. An over-aligned hidden
+// result takes its frame offset from the first register argument and its rounded address from the call itself.
 static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop* m, uint32_t n)
 {
     const WfOptFunc* const fn = c->fn;
@@ -2495,7 +2495,12 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfO
     const WfOptConst128 result = agg_result && ok ? fn->const_pool[next] : (WfOptConst128){ 0 };
     const uint8_t result_cls = (uint8_t)result.hi;
     const bool in_memory = wf_ir_abi_in_memory(result_cls);
-    const int32_t object = m[n - 1u].disp;
+    const uint32_t result_align = agg_result && in_memory ? wf_ir_abi_align(result_cls) : 0;
+    const bool aligned_hidden = result_align > 16;
+    const uint32_t result_slack = aligned_hidden ? result_align - 16 : 0;
+    const uint32_t result_bytes = (uint32_t)result.lo <= BUSTER_WF_B2_FRAME_MOST - result_slack
+                                      ? (uint32_t)result.lo + result_slack
+                                      : BUSTER_WF_B2_FRAME_MOST;
     WfB2vAbi abi = { 0 };
     uint32_t nth_narrow = 0u;
     uint32_t stacked = 0u;
@@ -2530,6 +2535,7 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfO
     }
     uint32_t stack_at = 0u;
     uint32_t reg_at = stacked;
+    const int32_t object = aligned_hidden ? (reg_at < n ? m[reg_at].disp : 0) : m[n - 1].disp;
     if (ok && in_regs != 0u)
     {
         // The address of the caller's object is the first argument.
@@ -2537,6 +2543,7 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfO
         want.cc_scale = BUSTER_WF_B2_GPR_RDI;
         want.flags = BUSTER_WF_VMOP_F_MEM_FRAME;
         want.disp = object;
+        want.aux = aligned_hidden ? result_align : 0;
         ok = reg_at < n && wf_b2v_same(c, &m[reg_at], want);
         reg_at += 1u;
         abi.gprs = 1u;
@@ -2625,11 +2632,12 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfO
     const bool unpacked = copied && n == reg_at + 1u && wf_b2v_agg_unpacked(c, b, i, NULL);
     const bool lands = copied && !unpacked && m[n - 1u].op == WF_MOP2_RESULT;
     ok = ok && stack_at == stacked &&
-         n == reg_at + 1u + (copied && !unpacked ? 1u : 0u) + (agg_result && !lands && !unpacked ? 1u : 0u);
+         n == reg_at + 1 + (copied && !unpacked ? 1 : 0) + (agg_result && !lands && !unpacked && !aligned_hidden ? 1 : 0);
     if (ok)
     {
-        const uint32_t dst = ins->ty != WF_IR_TY_VOID && !agg_result ? i : none;
-        WfOptMop want = wf_b2v_want(indirect ? WF_MOP2_CALL_IND : WF_MOP2_CALL_REL, agg_result ? 0u : wf_b2_type_width(ins->ty), dst,
+        const uint32_t dst = ins->ty != WF_IR_TY_VOID && (!agg_result || aligned_hidden) ? i : none;
+        WfOptMop want = wf_b2v_want(indirect ? WF_MOP2_CALL_IND : WF_MOP2_CALL_REL,
+                                    agg_result && !aligned_hidden ? 0 : wf_b2_type_width(ins->ty), dst,
                                     indirect ? ins->op0 : none, none, none);
         // al says how many vector registers a callee that may be variadic has to save.
         want.cc_scale = (uint8_t)(((meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u ? 1u + abi.xmms : 0u) |
@@ -2650,6 +2658,10 @@ static bool wf_b2v_call_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfO
     {
         c->alloca_off[i] = wf_b2v_landing(c, b, i, result_cls, (uint32_t)result.lo);
         ok = c->alloca_off[i] != 0u && object == -(int32_t)c->alloca_off[i];
+    }
+    else if (ok && aligned_hidden)
+    {
+        ok = wf_b2v_frame_object(c, object, result_bytes);
     }
     else if (ok && agg_result && !unpacked)
     {

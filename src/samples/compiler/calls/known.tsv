@@ -12,21 +12,20 @@ split	wide-union	A union as large as its vector of 32 or 64 bytes is in one regi
 split	unnamed-wide-union	A union of a vector of 32 or 64 bytes is on the stack as a variable argument.	It is in a register, where gcc's own va_arg doesn't look (gcc 16) or crashes gcc (13). Buster does as clang.
 
 // What buster refuses to compile, or leaves to -O0's code. #6265's Target 1 brings complex and binary128 values to the optimizer.
-refusal	base	489	#6265	a complex value
+refusal	base	491	#6265	a complex value
 refusal	base	189	#6265	a _Complex type
 refusal	base	200	#6265	a binary128 value
-refusal	base	53	#6352	an aggregate result aligned to more than 16 bytes
+refusal	base	1	#6352	an aggregate result aligned to more than 16 bytes
 refusal	base	1	#6352	arguments that trade general and vector registers
-refusal	v3	126	#6265	a complex value
+refusal	v3	127	#6265	a complex value
 refusal	v3	53	#6265	a _Complex type
 refusal	v3	53	#6265	a binary128 value
-refusal	v3	63	#6352	an aggregate result aligned to more than 16 bytes
+refusal	v3	1	#6352	an aggregate result aligned to more than 16 bytes
 refusal	v3	3	#6352	arguments that trade general and vector registers
 refusal	v3	1	#6352	a parameter is read after other code
-refusal	v4	111	#6265	a complex value
+refusal	v4	113	#6265	a complex value
 refusal	v4	43	#6265	a _Complex type
 refusal	v4	51	#6265	a binary128 value
-refusal	v4	76	#6352	an aggregate result aligned to more than 16 bytes
 refusal	v4	2	#6352	arguments that trade general and vector registers
 
 // Cases.
