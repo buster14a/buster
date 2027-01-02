@@ -1902,6 +1902,13 @@ static const char* tf_confirm_split(const TfCfg* cfg, const TfUnit* u, const cha
     return verdict;
 }
 
+// Whether a driver refused the mode of the run and not the unit, as buster-opt does with -fPIE until #7187's step 2 (#7076). It hasn't judged
+// the unit then, and that the references refuse it, too, says nothing about the driver.
+static bool tf_refuses_mode(const TfSaid* r)
+{
+    return r->outcome == TF_OUT_REFUSE && strstr(r->message, " is incompatible with -O0 fallback emission") != NULL;
+}
+
 static void tf_emit_event(const TfCfg* cfg, uint64_t seed, const TfFinding* f)
 {
     if (cfg->search.output != NULL && f->kind != TF_DIFF_NONE)
@@ -1928,6 +1935,7 @@ static void tf_emit_event(const TfCfg* cfg, uint64_t seed, const TfFinding* f)
         else if (f->kind == TF_DIFF_SPLIT)
         {
             kind = tf_confirm_split(cfg, u, mutant, mutant_len, note, sizeof(note));
+            kind = strcmp(kind, "split") == 0 && (tf_refuses_mode(&f->cc) || tf_refuses_mode(&f->opt)) ? "refused" : kind;
         }
         if (note[0] != '\0')
         {
@@ -2849,6 +2857,7 @@ static int tf_cmd_self_test(const TfCfg* cfg)
 
         // 11. In-context split confirmation: quoted local header resolves under -iquote (becomes refused,
         // not split), missing reference compiler becomes setup-error, and crashing reference becomes reference.
+        // A driver that refuses the mode is refused, too, where the references refuse the unit (#7232).
         if (ok)
         {
             char qdir[PATH_MAX + 32];
@@ -2861,6 +2870,7 @@ static int tf_cmd_self_test(const TfCfg* cfg)
             char qev_ok[PATH_MAX + 32];
             char qev_setup[PATH_MAX + 32];
             char qev_crash[PATH_MAX + 32];
+            char qev_mode[PATH_MAX + 32];
             snprintf(qdir, sizeof(qdir), "%s/quoted", dir);
             snprintf(qhdr, sizeof(qhdr), "%s/pairs.h", qdir);
             snprintf(qsrc, sizeof(qsrc), "%s/uses_pairs.c", qdir);
@@ -2871,6 +2881,7 @@ static int tf_cmd_self_test(const TfCfg* cfg)
             snprintf(qev_ok, sizeof(qev_ok), "%s/qev_ok.tsv", dir);
             snprintf(qev_setup, sizeof(qev_setup), "%s/qev_setup.tsv", dir);
             snprintf(qev_crash, sizeof(qev_crash), "%s/qev_crash.tsv", dir);
+            snprintf(qev_mode, sizeof(qev_mode), "%s/qev_mode.tsv", dir);
             static const char hdr_text[] = "typedef int PairVal;\n";
             static const char src_text[] = "#include \"pairs.h\"\nPairVal pair_fn(PairVal a) { ; ; ; ; ; ; ; ; ; ; ; ; return a; }\n";
             static const char ref_sh[] = "#!/bin/sh\necho 'error: -fPIE is incompatible with -O0 fallback emission' >&2\nexit 1\n";
@@ -2891,28 +2902,33 @@ static int tf_cmd_self_test(const TfCfg* cfg)
                 char* av_ok[] = { (char*)cfg->self, "run", "--modes", qmodes, "--profile", "test/base/pie", "--events", qev_ok, "--list", qlist, "--seed", "1", "--cases", "12", "--jobs", "1", "--max-findings", "12", NULL };
                 char* av_setup[] = { (char*)cfg->self, "run", "--modes", qmodes, "--profile", "test/base/pie", "--clang", "/nonexistent_buster_clang", "--events", qev_setup, "--list", qlist, "--seed", "1", "--cases", "12", "--jobs", "1", "--max-findings", "12", NULL };
                 char* av_crash[] = { (char*)cfg->self, "run", "--modes", qmodes, "--profile", "test/base/pie", "--clang", qcrash, "--events", qev_crash, "--list", qlist, "--seed", "1", "--cases", "12", "--jobs", "1", "--max-findings", "12", NULL };
+                char* av_mode[] = { (char*)cfg->self, "run", "--modes", qmodes, "--profile", "test/base/pie", "--clang", qrefuse, "--gcc", qrefuse, "--events", qev_mode, "--list", qlist, "--seed", "1", "--cases", "12", "--jobs", "1", "--max-findings", "12", NULL };
                 ok = tf_self_expect("quoted header split confirm", av_ok, 1, "DIFF [split]", log, NULL, 0) &&
                      tf_self_expect("missing reference setup-error", av_setup, 1, "DIFF [split]", log, NULL, 0) &&
-                     tf_self_expect("crashing reference confirm", av_crash, 1, "DIFF [split]", log, NULL, 0);
+                     tf_self_expect("crashing reference confirm", av_crash, 1, "DIFF [split]", log, NULL, 0) &&
+                     tf_self_expect("refused mode confirm", av_mode, 1, "DIFF [split]", log, NULL, 0);
             }
             if (ok)
             {
-                size_t l1 = 0, l2 = 0, l3 = 0;
-                bool b1 = false, b2 = false, b3 = false;
+                size_t l1 = 0, l2 = 0, l3 = 0, l4 = 0;
+                bool b1 = false, b2 = false, b3 = false, b4 = false;
                 char* const e1 = tf_read_file(qev_ok, 0, &l1, &b1);
                 char* const e2 = tf_read_file(qev_setup, 0, &l2, &b2);
                 char* const e3 = tf_read_file(qev_crash, 0, &l3, &b3);
+                char* const e4 = tf_read_file(qev_mode, 0, &l4, &b4);
                 ok = e1 != NULL && strstr(e1, "\trefused\tO0:accepts/O2:refuses\t") != NULL &&
                      e2 != NULL && strstr(e2, "\tsetup-error\tO0:accepts/O2:refuses\t") != NULL && strstr(e2, "\tsplit\t") == NULL &&
-                     e3 != NULL && strstr(e3, "\treference\tO0:accepts/O2:refuses\t") != NULL && strstr(e3, "\tsplit\t") == NULL;
+                     e3 != NULL && strstr(e3, "\treference\tO0:accepts/O2:refuses\t") != NULL && strstr(e3, "\tsplit\t") == NULL &&
+                     e4 != NULL && strstr(e4, "\trefused\tO0:accepts/O2:refuses\t") != NULL && strstr(e4, "\tsplit\t") == NULL;
                 if (!ok)
                 {
-                    fprintf(stderr, "wf_tokfuzz self-test FAIL (in-context confirm): ok=%s setup=%s crash=%s\n",
-                            e1 != NULL ? e1 : "(null)", e2 != NULL ? e2 : "(null)", e3 != NULL ? e3 : "(null)");
+                    fprintf(stderr, "wf_tokfuzz self-test FAIL (in-context confirm): ok=%s setup=%s crash=%s mode=%s\n",
+                            e1 != NULL ? e1 : "(null)", e2 != NULL ? e2 : "(null)", e3 != NULL ? e3 : "(null)", e4 != NULL ? e4 : "(null)");
                 }
                 free(e1);
                 free(e2);
                 free(e3);
+                free(e4);
             }
             tf_remove_flat_dir(qdir);
         }
