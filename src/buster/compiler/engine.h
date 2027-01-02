@@ -6614,6 +6614,7 @@ struct WfHdrVariant
     uint8_t used_inc_next;
     uint16_t dm_seg0;    // its first segment in the index of demand.c: the number + 1, 0 = untried
     bool once;           // its header has #pragma once
+    uint8_t if_peak;     // maximum active #if levels opened inside this recording (relative to entry)
 };
 
 typedef struct WfHdrInoSlot WfHdrInoSlot;
@@ -6656,7 +6657,8 @@ struct WfCondHeader
     uint16_t item_count;
     uint16_t cond_count;
     uint8_t du_count;
-    uint8_t pad[3];
+    uint8_t max_if_depth;
+    uint8_t pad[2];
     uint32_t du_ids[BUSTER_WF_CH_DU_MAX];
     uint64_t span_mask[4];
     WfCondItem items[BUSTER_WF_CH_ITEMS_MAX];
@@ -6726,6 +6728,7 @@ struct WfHdrRecorder
     bool aborted;
     bool has_float;
     bool used_inc_next;
+    uint8_t if_peak;
     uint64_t dev;
     uint64_t ino;
     uint32_t dir_idx;
