@@ -131,20 +131,24 @@ any non-pass row; `--mode report` still fails if any `reference` compiler fails
 or any `harness-error` occurs while recording driver status honestly.
 
 `bend-exec verify RESULTS.tsv --manifest FILE ...` re-reads the manifest (and
-re-checks the pinned checkout under `--require-pin`), requires exact
-`(case_id, compiler)` coverage with no missing, duplicate or unknown rows, and
-rejects false `pass` labels, mismatched exit/signal codes, inconsistent
-`opt_fns`/`fallback_fns` counts and harness errors.
+re-checks the pinned checkout under `--require-pin`, which requires
+`--bend-dir`), requires exact column counts and exact `(case_id, compiler)`
+coverage with no missing, duplicate or unknown rows, and rejects false `pass`
+labels, contradictory `requested_path`/`actual_path` values, mismatched
+stage/outcome or exit/signal codes, inconsistent `opt_fns`/`fallback_fns`
+counts and harness errors.
 
 `--self-test` builds a temporary pinned fixture tree and stand-in drivers to
-prove that hand-written and generated groups pass separately, a deliberately
+prove that hand-written and generated groups pass separately (including with
+relative driver, generator, checkout and work-directory paths), a deliberately
 changed checksum and missing trailing newline are caught as `wrong-output`,
 non-zero exit / `SIGSEGV` / 8 MiB stack overflow are caught as `exec-failure`,
 compile/run timeouts, optimizer fallbacks, unsupported-`musttail` diagnostics,
 general refusals, build/link failures, harness errors and skipped/filtered rows
 are classified separately, offline git fetch/cache reuse works, and `verify`
-rejects missing, duplicate or tampered rows and tampered source or generated C
-hashes.
+rejects missing, duplicate, extra-column or tampered rows (including path and
+stage contradictions and missing `--bend-dir` under `--require-pin`) as well as
+tampered manifests and source or generated C hashes.
 
 ## Hosted opt-in workflow
 

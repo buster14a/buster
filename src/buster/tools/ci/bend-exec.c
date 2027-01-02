@@ -280,17 +280,25 @@ static char* read_file_text(const char* path, size_t* length_out)
     {
         Buffer buffer = { 0 };
         unsigned char block[65536];
-        size_t got = 0;
         bool limit_hit = false;
-        while (!limit_hit && (got = fread(block, 1, sizeof(block), file)) != 0)
+        bool done = false;
+        while (!limit_hit && !done)
         {
-            if (buffer.length + got > (size_t)BUSTER_BEND_CAPTURE_LIMIT * 8)
+            const size_t got = fread(block, 1, sizeof(block), file);
+            if (got != 0)
             {
-                limit_hit = true;
+                if (buffer.length + got > (size_t)BUSTER_BEND_CAPTURE_LIMIT * 8)
+                {
+                    limit_hit = true;
+                }
+                else
+                {
+                    buffer_append(&buffer, (const char*)block, got);
+                }
             }
-            else
+            if (got < sizeof(block))
             {
-                buffer_append(&buffer, (const char*)block, got);
+                done = true;
             }
         }
         if (!limit_hit && ferror(file) == 0 && feof(file) != 0)
@@ -697,11 +705,89 @@ static size_t split_tsv_line(char* line, char** fields, size_t max_fields)
             more = false;
         }
     }
-    if (more && strchr(cursor, '\t') != NULL)
+    if (more)
     {
         count = max_fields + 1;
     }
     return count;
+}
+
+static bool ends_with_text(const char* text, const char* suffix)
+{
+    const size_t tlen = strlen(text);
+    const size_t slen = strlen(suffix);
+    return tlen >= slen && memcmp(text + (tlen - slen), suffix, slen) == 0;
+}
+
+static bool valid_requested_path(const char* path)
+{
+    return path != NULL && path[0] != 0 && strcmp(path, "-") != 0 && strcmp(path, "none") != 0 &&
+           !ends_with_text(path, "-fallback-O0");
+}
+
+// Resolves a relative path against the caller's working directory so child processes that chdir() into a case work
+// directory still find relative drivers, linkers, generators, checkouts and work directories. Bare command names
+// without '/' (such as "clang", "node" or "bun") are preserved for PATH lookup when PRESERVE_BARE_COMMAND is true.
+static char* resolve_path_from_cwd(const char* path, bool preserve_bare_command, bool canonicalize_dir)
+{
+    char* resolved = NULL;
+    if (path == NULL || path[0] == 0)
+    {
+        resolved = xstrdup("");
+    }
+    else if (path[0] == '/')
+    {
+        char real_buf[PATH_MAX];
+        if (canonicalize_dir && realpath(path, real_buf) != NULL)
+        {
+            resolved = xstrdup(real_buf);
+        }
+        else
+        {
+            resolved = xstrdup(path);
+        }
+    }
+    else if (preserve_bare_command && strchr(path, '/') == NULL)
+    {
+        resolved = xstrdup(path);
+    }
+    else
+    {
+        char real_buf[PATH_MAX];
+        if (canonicalize_dir && realpath(path, real_buf) != NULL)
+        {
+            resolved = xstrdup(real_buf);
+        }
+        else
+        {
+            const char* rel = path;
+            while (strncmp(rel, "./", 2) == 0)
+            {
+                rel += 2;
+            }
+            char cwd_buf[PATH_MAX];
+            if (getcwd(cwd_buf, sizeof(cwd_buf)) != NULL)
+            {
+                if (rel[0] == 0 || strcmp(rel, ".") == 0)
+                {
+                    resolved = xstrdup(cwd_buf);
+                }
+                else if (cwd_buf[0] == '/' && cwd_buf[1] == 0)
+                {
+                    resolved = format_alloc("/%s", rel);
+                }
+                else
+                {
+                    resolved = format_alloc("%s/%s", cwd_buf, rel);
+                }
+            }
+            else
+            {
+                resolved = xstrdup(path);
+            }
+        }
+    }
+    return resolved;
 }
 
 // --- Manifest ---
@@ -1164,9 +1250,13 @@ static ProcessResult run_process_io(char* const argv[], const char* cwd, int tim
     int err_pipe[2] = { -1, -1 };
     int exec_pipe[2] = { -1, -1 };
     const uint64_t start_ms = monotonic_ms();
+    char* exec_path = (cwd != NULL && argv[0] != NULL && argv[0][0] != '/' && strchr(argv[0], '/') != NULL)
+                          ? resolve_path_from_cwd(argv[0], true, false)
+                          : NULL;
+    const char* target = exec_path != NULL ? exec_path : argv[0];
     bool pipes_ok = pipe(exec_pipe) == 0 && fcntl(exec_pipe[1], F_SETFD, FD_CLOEXEC) == 0 && pipe(out_pipe) == 0 &&
                     pipe(err_pipe) == 0;
-    const bool available = pipes_ok && command_available(argv[0]);
+    const bool available = pipes_ok && target != NULL && command_available(target);
     pid_t child = available ? fork() : -1;
     if (!pipes_ok)
     {
@@ -1181,7 +1271,7 @@ static ProcessResult run_process_io(char* const argv[], const char* cwd, int tim
     else if (!available)
     {
         char detail[256];
-        snprintf(detail, sizeof(detail), "command is not executable: %s", argv[0] != NULL ? argv[0] : "(null)");
+        snprintf(detail, sizeof(detail), "command is not executable: %s", target != NULL ? target : "(null)");
         process_set_harness_error(&result, detail);
         process_close_fd(&exec_pipe[0]);
         process_close_fd(&exec_pipe[1]);
@@ -1247,7 +1337,7 @@ static ProcessResult run_process_io(char* const argv[], const char* cwd, int tim
             (void)write(exec_pipe[1], &failure, sizeof(failure));
             _exit(126);
         }
-        execvp(argv[0], argv);
+        execvp(target, argv);
         ProcessExecFailure failure = { .stage = 1, .error = errno };
         (void)write(exec_pipe[1], &failure, sizeof(failure));
         _exit(127);
@@ -1430,7 +1520,7 @@ static ProcessResult run_process_io(char* const argv[], const char* cwd, int tim
             }
             else
             {
-                snprintf(detail, sizeof(detail), "can't execute %s: %s", argv[0], strerror(launch_failure.error));
+                snprintf(detail, sizeof(detail), "can't execute %s: %s", target, strerror(launch_failure.error));
             }
             process_set_harness_error(&result, detail);
         }
@@ -1479,6 +1569,7 @@ static ProcessResult run_process_io(char* const argv[], const char* cwd, int tim
             result.exit_code = -1;
         }
     }
+    free(exec_path);
     result.elapsed_ms = monotonic_ms() - start_ms;
     return result;
 }
@@ -1611,8 +1702,10 @@ static bool git_run_checked(char* const argv[], int timeout_ms, const char* what
 
 static bool fetch_pinned_bend(const Manifest* manifest, const char* destination, const char* cache_dir)
 {
+    char* dest_abs = resolve_path_from_cwd(destination, false, false);
+    char* cache_abs = (cache_dir != NULL && cache_dir[0] != 0) ? resolve_path_from_cwd(cache_dir, false, false) : NULL;
     struct stat dest_info;
-    bool ok = lstat(destination, &dest_info) != 0 && errno == ENOENT;
+    bool ok = lstat(dest_abs, &dest_info) != 0 && errno == ENOENT;
     if (!ok)
     {
         fprintf(stderr, "bend-exec fetch: destination already exists: %s\n", destination);
@@ -1621,14 +1714,14 @@ static bool fetch_pinned_bend(const Manifest* manifest, const char* destination,
     char* stage = NULL;
     if (ok)
     {
-        const char* slash = strrchr(destination, '/');
-        if (slash != NULL && slash != destination)
+        const char* slash = strrchr(dest_abs, '/');
+        if (slash != NULL && slash != dest_abs)
         {
-            parent = xmalloc((size_t)(slash - destination) + 1);
-            memcpy(parent, destination, (size_t)(slash - destination));
-            parent[slash - destination] = 0;
+            parent = xmalloc((size_t)(slash - dest_abs) + 1);
+            memcpy(parent, dest_abs, (size_t)(slash - dest_abs));
+            parent[slash - dest_abs] = 0;
         }
-        else if (slash == destination)
+        else if (slash == dest_abs)
         {
             parent = xstrdup("/");
         }
@@ -1655,11 +1748,11 @@ static bool fetch_pinned_bend(const Manifest* manifest, const char* destination,
     }
     char* fetch_source = NULL;
     int lock_fd = -1;
-    if (ok && cache_dir != NULL && cache_dir[0] != 0)
+    if (ok && cache_abs != NULL)
     {
-        ok = make_directory(cache_dir);
-        char* lock_path = ok ? format_alloc("%s/bend.lock", cache_dir) : NULL;
-        char* mirror = ok ? format_alloc("%s/bend.git", cache_dir) : NULL;
+        ok = make_directory(cache_abs);
+        char* lock_path = ok ? format_alloc("%s/bend.lock", cache_abs) : NULL;
+        char* mirror = ok ? format_alloc("%s/bend.git", cache_abs) : NULL;
         if (ok)
         {
             lock_fd = open(lock_path, O_CREAT | O_RDWR, 0666);
@@ -1736,7 +1829,6 @@ static bool fetch_pinned_bend(const Manifest* manifest, const char* destination,
     if (lock_fd >= 0)
     {
         close(lock_fd);
-        lock_fd = -1;
     }
     if (ok)
     {
@@ -1760,10 +1852,10 @@ static bool fetch_pinned_bend(const Manifest* manifest, const char* destination,
     }
     if (ok)
     {
-        ok = rename(stage, destination) == 0;
+        ok = rename(stage, dest_abs) == 0;
         if (!ok)
         {
-            fprintf(stderr, "bend-exec fetch: can't rename %s to %s: %s\n", stage, destination, strerror(errno));
+            fprintf(stderr, "bend-exec fetch: can't rename %s to %s: %s\n", stage, dest_abs, strerror(errno));
         }
     }
     if (!ok && stage != NULL)
@@ -1773,6 +1865,8 @@ static bool fetch_pinned_bend(const Manifest* manifest, const char* destination,
     free(fetch_source);
     free(stage);
     free(parent);
+    free(cache_abs);
+    free(dest_abs);
     return ok;
 }
 
@@ -3075,6 +3169,11 @@ static bool verify_row_consistency(const ManifestCase* c, const CompilerSpec* co
         fprintf(stderr, "bend-exec verify: line %zu: %s/%s metadata contradicts manifest\n", line_no, f[0], f[4]);
         ok = false;
     }
+    if (ok && !valid_requested_path(f[6]))
+    {
+        fprintf(stderr, "bend-exec verify: line %zu: %s/%s invalid requested_path '%s'\n", line_no, f[0], f[4], f[6]);
+        ok = false;
+    }
     uint64_t opt_checked = 0;
     uint64_t opt_total = 0;
     bool has_opt_fns = false;
@@ -3098,6 +3197,12 @@ static bool verify_row_consistency(const ManifestCase* c, const CompilerSpec* co
             ok = false;
         }
     }
+    if (ok && has_opt_fns && !has_fb_num)
+    {
+        fprintf(stderr, "bend-exec verify: line %zu: %s/%s opt_fns %s is missing fallback_fns\n", line_no, f[0], f[4],
+                f[18]);
+        ok = false;
+    }
     if (ok && has_opt_fns && has_fb_num && opt_checked + fb_num != opt_total)
     {
         fprintf(stderr, "bend-exec verify: line %zu: %s/%s opt_fns %s contradicts fallback_fns %s\n", line_no, f[0],
@@ -3113,38 +3218,47 @@ static bool verify_row_consistency(const ManifestCase* c, const CompilerSpec* co
     {
         int actual_exit_num = 0;
         const bool actual_exit_is_int = parse_int_strict(f[15], &actual_exit_num);
+        char* expected_fallback_path = format_alloc("%s-fallback-O0", f[6]);
+        const bool has_fallbacks = has_fb_num && fb_num > 0;
+        const bool pre_compile_ok = strcmp(f[7], "none") == 0 && !has_opt_fns && !has_fb_num;
+        const bool post_compile_ok =
+            has_fallbacks ? (strcmp(f[7], expected_fallback_path) == 0) : (strcmp(f[7], f[6]) == 0);
         if (cls == CLASS_PASS)
         {
             ok = strcmp(f[12], "pass") == 0 && strcmp(f[13], "run") == 0 && actual_exit_is_int &&
-                 actual_exit_num == c->expect_exit && strcmp(f[17], c->expect_stdout) == 0 &&
-                 strcmp(f[7], "none") != 0 && (!has_fb_num || fb_num == 0) &&
-                 (!has_opt_fns || opt_checked == opt_total);
+                 actual_exit_num == c->expect_exit && strcmp(f[17], c->expect_stdout) == 0 && !has_fallbacks &&
+                 (!has_opt_fns || opt_checked == opt_total) && strcmp(f[7], f[6]) == 0;
         }
         else if (cls == CLASS_FALLBACK)
         {
             ok = strcmp(f[12], "fallback:pass") == 0 && strcmp(f[13], "run") == 0 && actual_exit_is_int &&
-                 actual_exit_num == c->expect_exit && strcmp(f[17], c->expect_stdout) == 0 && has_fb_num &&
-                 fb_num > 0 && strcmp(f[7], f[6]) != 0 && strcmp(f[7], "none") != 0;
+                 actual_exit_num == c->expect_exit && strcmp(f[17], c->expect_stdout) == 0 && has_fallbacks &&
+                 strcmp(f[7], expected_fallback_path) == 0;
         }
         else if (cls == CLASS_UNSUPPORTED_EXT)
         {
             ok = strcmp(f[12], "compile:unsupported-extension") == 0 && strcmp(f[13], "compile") == 0 &&
-                 strcmp(f[7], "none") == 0;
+                 pre_compile_ok && actual_exit_is_int && actual_exit_num != 0;
         }
         else if (cls == CLASS_REFUSAL)
         {
-            ok = strcmp(f[12], "compile:refused") == 0 && strcmp(f[13], "compile") == 0 && strcmp(f[7], "none") == 0;
+            ok = strcmp(f[12], "compile:refused") == 0 && strcmp(f[13], "compile") == 0 && pre_compile_ok &&
+                 actual_exit_is_int && actual_exit_num != 0;
         }
         else if (cls == CLASS_TIMEOUT)
         {
-            ok = (strcmp(f[12], "generate:timeout") == 0 || strcmp(f[12], "compile:timeout") == 0 ||
-                  strcmp(f[12], "link:timeout") == 0 || strcmp(f[12], "run:timeout") == 0) &&
-                 strcmp(f[15], "timeout") == 0;
+            const bool gen_to =
+                strcmp(f[12], "generate:timeout") == 0 && strcmp(f[13], "generate") == 0 && pre_compile_ok;
+            const bool cmp_to =
+                strcmp(f[12], "compile:timeout") == 0 && strcmp(f[13], "compile") == 0 && pre_compile_ok;
+            const bool lnk_to = strcmp(f[12], "link:timeout") == 0 && strcmp(f[13], "link") == 0 && post_compile_ok;
+            const bool run_to = strcmp(f[12], "run:timeout") == 0 && strcmp(f[13], "run") == 0 && post_compile_ok;
+            ok = strcmp(f[15], "timeout") == 0 && (gen_to || cmp_to || lnk_to || run_to);
         }
         else if (cls == CLASS_WRONG_OUTPUT)
         {
             ok = strcmp(f[12], "run:wrong-output") == 0 && strcmp(f[13], "run") == 0 && actual_exit_is_int &&
-                 actual_exit_num == c->expect_exit && strcmp(f[17], c->expect_stdout) != 0;
+                 actual_exit_num == c->expect_exit && strcmp(f[17], c->expect_stdout) != 0 && post_compile_ok;
         }
         else if (cls == CLASS_EXEC_FAILURE)
         {
@@ -3155,7 +3269,7 @@ static bool verify_row_consistency(const ManifestCase* c, const CompilerSpec* co
             const bool sig_ok = strncmp(f[12], "run:signal:", 11) == 0 && parse_int_strict(f[12] + 11, &code) &&
                                 code > 0 && strncmp(f[15], "sig:", 4) == 0 &&
                                 parse_int_strict(f[15] + 4, &sig_actual) && sig_actual == code;
-            ok = strcmp(f[13], "run") == 0 && (exit_ok || sig_ok);
+            ok = strcmp(f[13], "run") == 0 && (exit_ok || sig_ok) && post_compile_ok;
         }
         else if (cls == CLASS_BUILD_FAILURE)
         {
@@ -3169,13 +3283,23 @@ static bool verify_row_consistency(const ManifestCase* c, const CompilerSpec* co
             const bool l_sig = strncmp(f[12], "link:signal:", 12) == 0 && parse_int_strict(f[12] + 12, &code) &&
                                code > 0 && strncmp(f[15], "sig:", 4) == 0 &&
                                parse_int_strict(f[15] + 4, &sig_actual) && sig_actual == code;
-            ok = strcmp(f[12], "generate:failed") == 0 || strcmp(f[12], "compile:no-object") == 0 ||
-                 strcmp(f[12], "compile:opt-verify-fail") == 0 || strcmp(f[12], "link:failed") == 0 || c_exit ||
-                 c_sig || l_sig;
+            const bool gen_fail = strcmp(f[12], "generate:failed") == 0 && strcmp(f[13], "generate") == 0 &&
+                                  pre_compile_ok && strcmp(f[15], "-") == 0;
+            const bool cmp_noobj = strcmp(f[12], "compile:no-object") == 0 && strcmp(f[13], "compile") == 0 &&
+                                   pre_compile_ok && strcmp(f[15], "-") == 0;
+            const bool cmp_optv = strcmp(f[12], "compile:opt-verify-fail") == 0 && strcmp(f[13], "compile") == 0 &&
+                                  pre_compile_ok && strcmp(f[15], "-") == 0;
+            const bool cmp_exit = strcmp(f[13], "compile") == 0 && pre_compile_ok && c_exit;
+            const bool cmp_sig = strcmp(f[13], "compile") == 0 && pre_compile_ok && c_sig;
+            const bool lnk_fail = strcmp(f[12], "link:failed") == 0 && strcmp(f[13], "link") == 0 && post_compile_ok &&
+                                  actual_exit_is_int && actual_exit_num != 0;
+            const bool lnk_sig = strcmp(f[13], "link") == 0 && post_compile_ok && l_sig;
+            ok = gen_fail || cmp_noobj || cmp_optv || cmp_exit || cmp_sig || lnk_fail || lnk_sig;
         }
         else if (cls == CLASS_UNRUN)
         {
-            ok = strncmp(f[12], "unrun:", 6) == 0 && strcmp(f[7], "none") == 0;
+            ok = strncmp(f[12], "unrun:", 6) == 0 && f[12][6] != 0 && strcmp(f[13], "skip") == 0 && pre_compile_ok &&
+                 strcmp(f[15], "-") == 0 && strcmp(f[17], "-") == 0;
         }
         else if (cls == CLASS_HARNESS_ERROR)
         {
@@ -3185,9 +3309,11 @@ static bool verify_row_consistency(const ManifestCase* c, const CompilerSpec* co
         }
         if (!ok && cls != CLASS_HARNESS_ERROR)
         {
-            fprintf(stderr, "bend-exec verify: line %zu: %s/%s class '%s' contradicts outcome/exit/output/fallbacks\n",
+            fprintf(stderr,
+                    "bend-exec verify: line %zu: %s/%s class '%s' contradicts path/stage/outcome/exit/output/fallbacks\n",
                     line_no, f[0], f[4], f[11]);
         }
+        free(expected_fallback_path);
     }
     return ok;
 }
@@ -3196,11 +3322,22 @@ static bool verify_results_file(const VerifyOptions* options, bool quiet)
 {
     Manifest manifest = { 0 };
     bool ok = manifest_load(options->manifest_path, &manifest);
-    if (ok && options->require_pin && options->bend_dir != NULL)
+    if (ok && options->require_pin)
     {
-        ok = verify_checkout_pins(&manifest, options->bend_dir, options->suite,
-                                  options->account_all ? "all" : options->group,
-                                  options->account_all ? NULL : &options->workloads, false, quiet);
+        if (options->bend_dir == NULL)
+        {
+            if (!quiet)
+            {
+                fputs("bend-exec verify: --require-pin requires --bend-dir DIR\n", stderr);
+            }
+            ok = false;
+        }
+        else
+        {
+            ok = verify_checkout_pins(&manifest, options->bend_dir, options->suite,
+                                      options->account_all ? "all" : options->group,
+                                      options->account_all ? NULL : &options->workloads, false, quiet);
+        }
     }
     if (ok && options->compilers.count == 0)
     {
@@ -3401,15 +3538,41 @@ static int run_suite_command(const RunConfig* config)
         fputs("bend-exec: run needs at least one --reference or --driver compiler\n", stderr);
         ok = false;
     }
+    if (ok)
+    {
+        for (size_t i = 0; ok && i < config->compilers.count; i += 1)
+        {
+            if (!valid_requested_path(config->compilers.items[i].requested_path))
+            {
+                fprintf(stderr, "bend-exec: invalid requested path '%s' for compiler '%s'\n",
+                        config->compilers.items[i].requested_path, config->compilers.items[i].name);
+                ok = false;
+            }
+        }
+    }
     if (ok && strcmp(config->mode, "strict") != 0 && strcmp(config->mode, "report") != 0)
     {
         fprintf(stderr, "bend-exec: --mode must be strict or report (got '%s')\n", config->mode);
         ok = false;
     }
+    char* bend_root = ok ? resolve_path_from_cwd(config->bend_dir, false, true) : NULL;
+    char* linker_abs = ok ? resolve_path_from_cwd(config->linker, true, false) : NULL;
+    char* generator_abs = NULL;
+    if (ok)
+    {
+        const char* gen = config->generator != NULL ? config->generator : "auto";
+        if (strcmp(gen, "auto") == 0 || strcmp(gen, "node") == 0 || strcmp(gen, "bun") == 0)
+        {
+            generator_abs = xstrdup(gen);
+        }
+        else
+        {
+            generator_abs = resolve_path_from_cwd(gen, true, false);
+        }
+    }
     if (ok && config->require_pin)
     {
-        ok = verify_checkout_pins(&manifest, config->bend_dir, config->suite, config->group, &config->workloads, false,
-                                  false);
+        ok = verify_checkout_pins(&manifest, bend_root, config->suite, config->group, &config->workloads, false, false);
     }
     char* work_root = NULL;
     bool temp_work = false;
@@ -3417,11 +3580,14 @@ static int run_suite_command(const RunConfig* config)
     {
         if (config->work_dir != NULL)
         {
-            work_root = xstrdup(config->work_dir);
-            ok = make_directory(work_root);
+            ok = make_directory(config->work_dir);
             if (!ok)
             {
-                fprintf(stderr, "bend-exec: can't create work directory %s\n", work_root);
+                fprintf(stderr, "bend-exec: can't create work directory %s\n", config->work_dir);
+            }
+            else
+            {
+                work_root = resolve_path_from_cwd(config->work_dir, false, true);
             }
         }
         else
@@ -3515,7 +3681,7 @@ static int run_suite_command(const RunConfig* config)
             }
             else if (strcmp(c->group, "handwritten") == 0)
             {
-                c_input = format_alloc("%s/%s", config->bend_dir, c->source_path);
+                c_input = format_alloc("%s/%s", bend_root, c->source_path);
                 char actual_sha[65];
                 if (!hash_regular_file(c_input, false, actual_sha))
                 {
@@ -3537,7 +3703,7 @@ static int run_suite_command(const RunConfig* config)
             }
             else
             {
-                gen = prepare_generated_c(c, config->bend_dir, case_work, config->generator, config->require_pin);
+                gen = prepare_generated_c(c, bend_root, case_work, generator_abs, config->require_pin);
                 if (gen.ok)
                 {
                     c_input = xstrdup(gen.c_path);
@@ -3596,7 +3762,7 @@ static int run_suite_command(const RunConfig* config)
                     }
                     else
                     {
-                        rows[written_rows] = run_one_case_compiler(c, comp, c_input, comp_work, config->linker);
+                        rows[written_rows] = run_one_case_compiler(c, comp, c_input, comp_work, linker_abs);
                         written_rows += 1;
                     }
                     free(comp_work);
@@ -3653,7 +3819,7 @@ static int run_suite_command(const RunConfig* config)
             VerifyOptions vopt = {
                 .results_path = config->output_path,
                 .manifest_path = config->manifest_path,
-                .bend_dir = config->bend_dir,
+                .bend_dir = bend_root,
                 .suite = config->suite,
                 .group = config->group,
                 .require_pin = config->require_pin,
@@ -3688,6 +3854,9 @@ static int run_suite_command(const RunConfig* config)
         (void)remove_tree(work_root);
     }
     free(work_root);
+    free(generator_abs);
+    free(linker_abs);
+    free(bend_root);
     manifest_clear(&manifest);
     return exit_code;
 }
@@ -3890,7 +4059,7 @@ static int run_self_test(const char* self_argv0)
             "  exit-fail)\n"
             "    printf '#include <stdio.h>\\nint main(void){printf(\"2401049475\\\\n\");fprintf(stderr,\"boom\\\\n\");return 7;}\\n' > \"$tmp_c\"\n"
             "    ;;\n"
-            "  sig-segv)\n"
+            "  sig-segv|fallback-segv)\n"
             "    printf '#include <signal.h>\\n#include <stdio.h>\\nint main(void){fprintf(stderr,\"bend: memory fault\\\\n\");raise(SIGSEGV);return 0;}\\n' > \"$tmp_c\"\n"
             "    ;;\n"
             "  stack-overflow)\n"
@@ -3914,7 +4083,7 @@ static int run_self_test(const char* self_argv0)
             "if [ -n \"$rec\" ]; then\n"
             "  sha=$(sha256sum \"$out\" | awk '{print $1}')\n"
             "  case \"$mode\" in\n"
-            "    fallback-json)\n"
+            "    fallback-json|fallback-segv)\n"
             "      echo \"buster-opt: 'loop3' takes -O0's code: B1 unsupported musttail\" >&2\n"
             "      printf '{\"format\":\"buster-object-check/1\",\"object_sha256\":\"%s\",\"verdict\":\"pass\",\"functions\":4,\"checked\":3,\"fallbacks\":[{\"count\":1,\"reason\":\"B1 unsupported musttail\",\"first_function\":\"loop3\"}]}\\n' \"$sha\" > \"$rec\"\n"
             "      ;;\n"
@@ -3931,10 +4100,10 @@ static int run_self_test(const char* self_argv0)
         const char* const mode_names[] = {
             "ok", "fallback-json", "wrong-checksum", "exit-fail", "sig-segv", "stack-overflow",
             "run-timeout", "pipe-hold", "compile-timeout", "unsupported-musttail", "compile-refused",
-            "compile-crash", "link-fail", "bad-opt-record", "no-newline"
+            "compile-crash", "link-fail", "bad-opt-record", "no-newline", "fallback-segv"
         };
         const size_t mode_count = sizeof(mode_names) / sizeof(mode_names[0]);
-        char* wrappers[16] = { 0 };
+        char* wrappers[sizeof(mode_names) / sizeof(mode_names[0])] = { 0 };
         for (size_t i = 0; i < mode_count; i += 1)
         {
             wrappers[i] = format_alloc("%s/drv-%s.sh", tools_dir, mode_names[i]);
@@ -4035,18 +4204,21 @@ static int run_self_test(const char* self_argv0)
             process_result_clear(&res);
         }
 
-        // 3. Failed process (non-zero exit even after printing expected checksum, SIGSEGV, and 8 MiB stack overflow).
+        // 3. Failed process (non-zero exit even after printing expected checksum, SIGSEGV, 8 MiB stack overflow, and
+        //    post-compile SIGSEGV after optimizer fallback).
         char* tsv_fail = format_alloc("%s/proc-fail.tsv", root);
         {
             char* ref_clang = format_alloc("clang=%s", wrappers[0]);
             char* drv_exit = format_alloc("exit-drv=%s", wrappers[3]);
             char* drv_segv = format_alloc("segv-drv=%s", wrappers[4]);
             char* drv_stack = format_alloc("stack-drv=%s", wrappers[5]);
+            char* drv_opt_segv = format_alloc("opt-segv=%s", wrappers[15]);
             char* argv[] = {
                 self_exe, "run", "--manifest", manifest_path, "--bend-dir", bend_dir, "--output", tsv_fail,
                 "--suite", "lexer", "--group", "handwritten", "--mode", "strict", "--require-pin",
                 "--linker", "clang", "--reference", ref_clang, "--driver", drv_exit, "--driver", drv_segv,
-                "--driver", drv_stack, NULL
+                "--driver", drv_stack, "--driver", drv_opt_segv, "--compiler-path", "opt-segv=wavefront-O2",
+                "--compiler-opt-verify", "opt-segv", "--compiler-opt-report", "opt-segv", NULL
             };
             ProcessResult res = run_process_io(argv, root, 30000, 0, 0);
             st_check(&checks, &failures, !res.harness_error && !res.timed_out && res.exit_code == 1,
@@ -4054,18 +4226,21 @@ static int run_self_test(const char* self_argv0)
             st_check(&checks, &failures,
                      tsv_contains_row(tsv_fail, "lexer-handwritten", "exit-drv", "exec-failure", "run:exit:7") &&
                          tsv_contains_row(tsv_fail, "lexer-handwritten", "segv-drv", "exec-failure", "run:signal:11") &&
-                         tsv_contains_row(tsv_fail, "lexer-handwritten", "stack-drv", "exec-failure", "run:signal:11"),
-                     "exit failure, SIGSEGV and 8 MiB stack overflow classified as exec-failure");
+                         tsv_contains_row(tsv_fail, "lexer-handwritten", "stack-drv", "exec-failure", "run:signal:11") &&
+                         tsv_contains_row(tsv_fail, "lexer-handwritten", "opt-segv", "exec-failure", "run:signal:11"),
+                     "exit failure, SIGSEGV, 8 MiB stack overflow and fallback-SIGSEGV classified as exec-failure");
             st_check(&checks, &failures,
                      strstr(res.err_data, "workload=lexer") != NULL &&
                          strstr(res.err_data, "compiler=exit-drv") != NULL &&
                          strstr(res.err_data, "compiler=segv-drv") != NULL &&
+                         strstr(res.err_data, "compiler=opt-segv") != NULL &&
                          strstr(res.err_data, "command=") != NULL,
                      "failed process flags identify workload, compiler and command");
             free(ref_clang);
             free(drv_exit);
             free(drv_segv);
             free(drv_stack);
+            free(drv_opt_segv);
             process_result_clear(&res);
         }
 
@@ -4245,6 +4420,10 @@ static int run_self_test(const char* self_argv0)
                   "\tpass\tpass\t" },
                 { "refusal disguised as pass", "\trefusal\tcompile:refused\t", "\tpass\tpass\t" },
                 { "contradictory opt_fns vs fallback_fns", "\t3/4\t1\t", "\t4/4\t1\t" },
+                { "fallback with unrelated actual_path", "\twavefront-O2\twavefront-O2-fallback-O0\t",
+                  "\twavefront-O2\tunrelated-path\t" },
+                { "compile build-failure with link stage", "\tcompile:exit:1\tcompile\t", "\tcompile:exit:1\tlink\t" },
+                { "link build-failure with compile stage", "\tlink:failed\tlink\t", "\tlink:failed\tcompile\t" },
             };
             for (size_t ti = 0; ti < sizeof(tampers) / sizeof(tampers[0]); ti += 1)
             {
@@ -4334,29 +4513,239 @@ static int run_self_test(const char* self_argv0)
             char* ftext = read_file_text(tsv_fail, &flen);
             if (ftext != NULL)
             {
-                char* fmut = replace_once(ftext, "\texec-failure\trun:exit:7\t", "\tpass\tpass\t");
-                st_check(&checks, &failures, fmut != NULL, "mutate exec-failure row to pass");
-                if (fmut != NULL)
+                const struct
                 {
-                    char* ft_path = format_alloc("%s/tamper-fail.tsv", root);
-                    (void)write_file_text(ft_path, fmut, strlen(fmut));
-                    char* fargv[] = {
-                        self_exe, "verify", ft_path, "--manifest", manifest_path, "--suite", "lexer",
-                        "--group", "handwritten", "--reference", "clang", "--driver", "exit-drv",
-                        "--driver", "segv-drv", "--driver", "stack-drv", NULL
-                    };
-                    ProcessResult fres = run_process_io(fargv, root, 15000, 0, 0);
-                    st_check(&checks, &failures, !fres.harness_error && !fres.timed_out && fres.exit_code != 0,
-                             "verify rejects exec-failure disguised as pass");
-                    process_result_clear(&fres);
-                    free(ft_path);
-                    free(fmut);
+                    const char* label;
+                    const char* from;
+                    const char* to;
+                } fail_tampers[] = {
+                    { "verify rejects exec-failure disguised as pass", "\texec-failure\trun:exit:7\t", "\tpass\tpass\t" },
+                    { "verify rejects fallback exec-failure rewritten to non-fallback path",
+                      "\twavefront-O2\twavefront-O2-fallback-O0\t", "\twavefront-O2\twavefront-O2\t" },
+                    { "verify rejects non-fallback exec-failure rewritten to fallback path", "\tsegv-drv\tsegv-drv\t",
+                      "\tsegv-drv\tsegv-drv-fallback-O0\t" },
+                };
+                for (size_t fi = 0; fi < sizeof(fail_tampers) / sizeof(fail_tampers[0]); fi += 1)
+                {
+                    char* fmut = replace_once(ftext, fail_tampers[fi].from, fail_tampers[fi].to);
+                    st_check(&checks, &failures, fmut != NULL, fail_tampers[fi].label);
+                    if (fmut != NULL)
+                    {
+                        char* ft_path = format_alloc("%s/tamper-fail-%zu.tsv", root, fi);
+                        (void)write_file_text(ft_path, fmut, strlen(fmut));
+                        char* fargv[] = {
+                            self_exe, "verify", ft_path, "--manifest", manifest_path, "--suite", "lexer",
+                            "--group", "handwritten", "--reference", "clang", "--driver", "exit-drv",
+                            "--driver", "segv-drv", "--driver", "stack-drv", "--driver", "opt-segv", NULL
+                        };
+                        ProcessResult fres = run_process_io(fargv, root, 15000, 0, 0);
+                        st_check(&checks, &failures, !fres.harness_error && !fres.timed_out && fres.exit_code != 0,
+                                 fail_tampers[fi].label);
+                        process_result_clear(&fres);
+                        free(ft_path);
+                        free(fmut);
+                    }
                 }
                 free(ftext);
             }
+            size_t hwlen = 0;
+            char* hwtext = read_file_text(tsv_hw, &hwlen);
+            if (hwtext != NULL)
+            {
+                const struct
+                {
+                    const char* label;
+                    const char* from;
+                    const char* to;
+                } hw_tampers[] = {
+                    { "verify rejects pass row with fallback actual_path", "\twavefront-O2\twavefront-O2\t",
+                      "\twavefront-O2\twavefront-O2-fallback-O0\t" },
+                    { "verify rejects pass row with fallback requested_path", "\twavefront-O2\twavefront-O2\t",
+                      "\twavefront-O2-fallback-O0\twavefront-O2-fallback-O0\t" },
+                    { "verify rejects opt_fns without fallback_fns", "\t4/4\t0\t", "\t4/4\t-\t" },
+                };
+                for (size_t hi = 0; hi < sizeof(hw_tampers) / sizeof(hw_tampers[0]); hi += 1)
+                {
+                    char* hmut = replace_once(hwtext, hw_tampers[hi].from, hw_tampers[hi].to);
+                    st_check(&checks, &failures, hmut != NULL, hw_tampers[hi].label);
+                    if (hmut != NULL)
+                    {
+                        char* ht_path = format_alloc("%s/tamper-hw-%zu.tsv", root, hi);
+                        (void)write_file_text(ht_path, hmut, strlen(hmut));
+                        char* hargv[] = {
+                            self_exe, "verify", ht_path, "--manifest", manifest_path, "--suite", "lexer",
+                            "--group", "handwritten", "--reference", "clang", "--driver", "buster-cc",
+                            "--driver", "buster-opt", NULL
+                        };
+                        ProcessResult hres = run_process_io(hargv, root, 15000, 0, 0);
+                        st_check(&checks, &failures, !hres.harness_error && !hres.timed_out && hres.exit_code != 0,
+                                 hw_tampers[hi].label);
+                        process_result_clear(&hres);
+                        free(ht_path);
+                        free(hmut);
+                    }
+                }
+                // verify --require-pin without --bend-dir must fail rather than skipping checkout checks.
+                {
+                    char* pin_argv[] = {
+                        self_exe, "verify", tsv_hw, "--manifest", manifest_path, "--suite", "lexer",
+                        "--group", "handwritten", "--require-pin", "--reference", "clang", "--driver", "buster-cc",
+                        "--driver", "buster-opt", NULL
+                    };
+                    ProcessResult pres = run_process_io(pin_argv, root, 15000, 0, 0);
+                    st_check(&checks, &failures, !pres.harness_error && !pres.timed_out && pres.exit_code != 0,
+                             "verify --require-pin rejects missing --bend-dir");
+                    process_result_clear(&pres);
+                }
+                // 24th result column (non-empty and empty trailing tab) must be rejected.
+                const char* first_nl = strchr(hwtext, '\n');
+                const char* second_nl = first_nl != NULL ? strchr(first_nl + 1, '\n') : NULL;
+                if (second_nl != NULL)
+                {
+                    const char* const suffixes[2] = { "\textra", "\t" };
+                    const char* const labels[2] = {
+                        "verify rejects 24th result column",
+                        "verify rejects trailing empty 24th result column",
+                    };
+                    for (size_t ei = 0; ei < 2; ei += 1)
+                    {
+                        Buffer ebuf = { 0 };
+                        buffer_append(&ebuf, hwtext, (size_t)(second_nl - hwtext));
+                        buffer_append_text(&ebuf, suffixes[ei]);
+                        buffer_append_text(&ebuf, second_nl);
+                        char* et_path = format_alloc("%s/tamper-extra-col-%zu.tsv", root, ei);
+                        (void)write_file_text(et_path, ebuf.data, ebuf.length);
+                        buffer_clear(&ebuf);
+                        char* eargv[] = {
+                            self_exe, "verify", et_path, "--manifest", manifest_path, "--suite", "lexer",
+                            "--group", "handwritten", "--reference", "clang", "--driver", "buster-cc",
+                            "--driver", "buster-opt", NULL
+                        };
+                        ProcessResult eres = run_process_io(eargv, root, 15000, 0, 0);
+                        st_check(&checks, &failures, !eres.harness_error && !eres.timed_out && eres.exit_code != 0,
+                                 labels[ei]);
+                        process_result_clear(&eres);
+                        free(et_path);
+                    }
+                }
+                free(hwtext);
+            }
+            size_t tolen = 0;
+            char* totext = read_file_text(tsv_to, &tolen);
+            if (totext != NULL)
+            {
+                const struct
+                {
+                    const char* label;
+                    const char* from;
+                    const char* to;
+                } to_tampers[] = {
+                    { "verify rejects compile:timeout with run stage", "\tcompile:timeout\tcompile\t",
+                      "\tcompile:timeout\trun\t" },
+                    { "verify rejects run:timeout with actual_path=none", "\trto\trto\t", "\trto\tnone\t" },
+                };
+                for (size_t ti = 0; ti < sizeof(to_tampers) / sizeof(to_tampers[0]); ti += 1)
+                {
+                    char* tmut = replace_once(totext, to_tampers[ti].from, to_tampers[ti].to);
+                    st_check(&checks, &failures, tmut != NULL, to_tampers[ti].label);
+                    if (tmut != NULL)
+                    {
+                        char* tt_path = format_alloc("%s/tamper-to-%zu.tsv", root, ti);
+                        (void)write_file_text(tt_path, tmut, strlen(tmut));
+                        char* targv[] = {
+                            self_exe, "verify", tt_path, "--manifest", short_manifest, "--suite", "lexer",
+                            "--group", "handwritten", "--driver", "rto", "--driver", "cto", NULL
+                        };
+                        ProcessResult tres = run_process_io(targv, root, 15000, 0, 0);
+                        st_check(&checks, &failures, !tres.harness_error && !tres.timed_out && tres.exit_code != 0,
+                                 to_tampers[ti].label);
+                        process_result_clear(&tres);
+                        free(tt_path);
+                        free(tmut);
+                    }
+                }
+                free(totext);
+            }
+            // 21st manifest column (case row) and extra meta/pin columns must be rejected.
+            size_t mlen = 0;
+            char* mtext = read_file_text(manifest_path, &mlen);
+            if (mtext != NULL)
+            {
+                const struct
+                {
+                    const char* label;
+                    const char* from;
+                    const char* to;
+                } m_tampers[] = {
+                    { "manifest rejects 21st case column", "\tserial-single-thread\n", "\tserial-single-thread\textra\n" },
+                    { "manifest rejects 4th meta column", "meta\tsource_license\tApache-2.0\n",
+                      "meta\tsource_license\tApache-2.0\textra\n" },
+                    { "manifest rejects 5th pin_file column", "pin_file\tlicense\tLICENSE\t",
+                      "pin_file\tlicense\tLICENSE\textra\t" },
+                };
+                for (size_t mi = 0; mi < sizeof(m_tampers) / sizeof(m_tampers[0]); mi += 1)
+                {
+                    char* mmut = replace_once(mtext, m_tampers[mi].from, m_tampers[mi].to);
+                    st_check(&checks, &failures, mmut != NULL, m_tampers[mi].label);
+                    if (mmut != NULL)
+                    {
+                        char* bad_m = format_alloc("%s/tamper-manifest-%zu.tsv", root, mi);
+                        (void)write_file_text(bad_m, mmut, strlen(mmut));
+                        char* margv[] = {
+                            self_exe, "verify-checkout", "--manifest", bad_m, "--bend-dir", bend_dir, NULL
+                        };
+                        ProcessResult mres = run_process_io(margv, root, 15000, 0, 0);
+                        st_check(&checks, &failures, !mres.harness_error && !mres.timed_out && mres.exit_code != 0,
+                                 m_tampers[mi].label);
+                        process_result_clear(&mres);
+                        free(bad_m);
+                        free(mmut);
+                    }
+                }
+                free(mtext);
+            }
         }
 
-        // 10. Local pinned git fetch (cold and cached) and verify-checkout proof.
+        // 9b. Relative driver, checkout, work directory, and generator paths work from the caller's working directory
+        //     while bare PATH commands (like clang) stay resolved via PATH.
+        {
+            char* rel_hw_argv[] = {
+                self_exe, "run", "--manifest", "manifest.tsv", "--bend-dir", "bend", "--work", "rel-work-hw",
+                "--output", "rel-hw.tsv", "--summary", "rel-hw.md", "--suite", "lexer", "--group", "handwritten",
+                "--mode", "strict", "--require-pin", "--linker", "clang",
+                "--reference", "clang=./tools/drv-ok.sh", "--compiler-path", "clang=clang-O3",
+                "--driver", "buster-cc=tools/drv-ok.sh", "--compiler-path", "buster-cc=wavefront-O0",
+                "--driver", "buster-opt=./tools/drv-ok.sh", "--compiler-path", "buster-opt=wavefront-O2",
+                "--compiler-opt-verify", "buster-opt", "--compiler-opt-report", "buster-opt", NULL
+            };
+            ProcessResult rhw = run_process_io(rel_hw_argv, root, 30000, 0, 0);
+            st_check(&checks, &failures, !rhw.harness_error && !rhw.timed_out && rhw.exit_code == 0,
+                     "relative driver, checkout and work directory run handwritten group cleanly");
+            process_result_clear(&rhw);
+
+            char* rel_gen_argv[] = {
+                self_exe, "run", "--manifest", "./manifest.tsv", "--bend-dir", "./bend", "--work", "./rel-work-gen",
+                "--output", "rel-gen.tsv", "--suite", "lexer", "--group", "generated", "--mode", "strict",
+                "--require-pin", "--generator", "./tools/fake-gen.sh", "--linker", "clang",
+                "--driver", "buster-cc=tools/drv-ok.sh", "--compiler-path", "buster-cc=wavefront-O0", NULL
+            };
+            ProcessResult rgen = run_process_io(rel_gen_argv, root, 30000, 0, 0);
+            st_check(&checks, &failures, !rgen.harness_error && !rgen.timed_out && rgen.exit_code == 0,
+                     "relative driver, generator, checkout and work directory run generated group cleanly");
+            process_result_clear(&rgen);
+
+            char* rel_ver_argv[] = {
+                self_exe, "verify", "rel-hw.tsv", "--manifest", "manifest.tsv", "--bend-dir", "bend",
+                "--suite", "lexer", "--group", "handwritten", "--require-pin",
+                "--reference", "clang", "--driver", "buster-cc", "--driver", "buster-opt", NULL
+            };
+            ProcessResult rver = run_process_io(rel_ver_argv, root, 15000, 0, 0);
+            st_check(&checks, &failures, !rver.harness_error && !rver.timed_out && rver.exit_code == 0,
+                     "relative verify --require-pin passes with relative --bend-dir");
+            process_result_clear(&rver);
+        }
+
+        // 10. Local pinned git fetch (cold, cached, and relative paths) and verify-checkout proof.
         {
             char* local_repo = format_alloc("%s/local-git-repo", root);
             char* repo_lex_dir = format_alloc("%s/bench/runtime/lexer", local_repo);
@@ -4431,6 +4820,10 @@ static int run_self_test(const char* self_argv0)
                 char* f2[] = {
                     self_exe, "fetch", "--manifest", fetch_manifest, "--dest", fetched_b, "--cache", cache_dir, NULL
                 };
+                char* frel[] = {
+                    self_exe, "fetch", "--manifest", "fetch-manifest.tsv", "--dest", "rel-fetched", "--cache",
+                    "rel-git-cache", NULL
+                };
                 char* fdup[] = {
                     self_exe, "fetch", "--manifest", fetch_manifest, "--dest", fetched_a, "--cache", cache_dir, NULL
                 };
@@ -4440,18 +4833,22 @@ static int run_self_test(const char* self_argv0)
                 };
                 ProcessResult rf1 = run_process_io(f1, root, 30000, 0, 0);
                 ProcessResult rf2 = run_process_io(f2, root, 30000, 0, 0);
+                ProcessResult rfrel = run_process_io(frel, root, 30000, 0, 0);
                 ProcessResult rfdup = run_process_io(fdup, root, 15000, 0, 0);
                 ProcessResult rvchk = run_process_io(vchk, root, 15000, 0, 0);
                 st_check(&checks, &failures, !rf1.harness_error && rf1.exit_code == 0,
                          "fetch populates cache mirror and verifies pinned checkout");
                 st_check(&checks, &failures, !rf2.harness_error && rf2.exit_code == 0,
                          "second fetch reuses cache mirror cleanly");
+                st_check(&checks, &failures, !rfrel.harness_error && rfrel.exit_code == 0,
+                         "fetch works with relative --dest and --cache");
                 st_check(&checks, &failures, !rfdup.harness_error && rfdup.exit_code != 0,
                          "fetch refuses existing destination");
                 st_check(&checks, &failures, !rvchk.harness_error && rvchk.exit_code == 0,
                          "verify-checkout --require-git passes on fetched checkout");
                 process_result_clear(&rf1);
                 process_result_clear(&rf2);
+                process_result_clear(&rfrel);
                 process_result_clear(&rfdup);
                 process_result_clear(&rvchk);
                 free(fetched_a);
@@ -4582,6 +4979,11 @@ static bool add_compiler_arg(CompilerList* list, const char* spec, const char* f
         {
             free(comp->fp_off_flag);
             comp->fp_off_flag = xstrdup(value);
+        }
+        else if (!valid_requested_path(value))
+        {
+            fprintf(stderr, "bend-exec: %s invalid requested path '%s'\n", flag_name, value);
+            ok = false;
         }
         else
         {
@@ -4792,7 +5194,9 @@ static int cmd_run(int argc, char** argv)
             }
             else
             {
-                (void)compiler_list_add(&cfg.compilers, name, path, is_ref);
+                char* resolved_path = resolve_path_from_cwd(path, true, false);
+                (void)compiler_list_add(&cfg.compilers, name, resolved_path, is_ref);
+                free(resolved_path);
             }
             free(name);
             free(path);
