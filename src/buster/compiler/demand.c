@@ -226,6 +226,7 @@ struct WfDmEdge
     uint8_t state;    // 1 seen once, 2 kept, 3 can't be kept
     bool saw_float;
     bool quiet;       // cond_quiet after it
+    uint8_t if_peak;  // maximum active #if levels opened across this edge's walked tree
     WfDmSeg macs;     // a record with its whole effect on macros and on the followed conditional header
     uint32_t path;    // its segments, in paths: first those with tokens
     uint16_t op_n;
@@ -2821,7 +2822,14 @@ static uint32_t wf_dm_own_include_cold(WfEngine* eng, uint32_t vidx, bool usable
         }
         else if (e != 0u && dm->edges[e - 1u].state == 2u)
         {
-            result = e;
+            if (eng->pp_if_depth + (uint32_t)dm->edges[e - 1u].if_peak <= 64)
+            {
+                result = e;
+            }
+            else
+            {
+                env = 0;
+            }
         }
     }
     dm->env = wf_dm_mix(env, (uint64_t)vidx + (UINT64_C(1) << 40));

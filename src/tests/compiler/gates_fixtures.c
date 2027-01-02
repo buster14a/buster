@@ -4,7 +4,7 @@
 // output
 // (#5992), which tests/compiler/gates.c includes. Run from the repository's root:
 //   wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]
-// SUITE is pragma, cond, attributes (EXTRA: a buster-ld, or a level for linkage.c alone), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
+// SUITE is pragma, cond (EXTRA: a buster-opt), attributes (EXTRA: a buster-ld, or a level for linkage.c alone), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
 // the driver's level, -O2), errors, names, references or tables (EXTRA: a buster-opt), batch, options or driver (EXTRA: a
 // buster-wf), target, or values. The self gate starts each as a process of its own, so that they run at once and keep their logs.
 // Each works in a temporary directory, prints FAIL lines and a summary, and exits 1 after a failure.
@@ -1024,6 +1024,424 @@ static void wf_fx_cond_malformed(WfFx* fx)
     }
 }
 
+static bool wf_fx_find_on_path(const char* name, char out[static PATH_MAX])
+{
+    bool ok = false;
+    const char* const env = getenv("PATH");
+    if (env != NULL && env[0] != '\0')
+    {
+        const char* p = env;
+        bool more = true;
+        while (more && !ok)
+        {
+            const char* const colon = strchr(p, ':');
+            const size_t len = colon != NULL ? (size_t)(colon - p) : strlen(p);
+            char cand[PATH_MAX];
+            int n;
+            if (len == 0)
+            {
+                n = snprintf(cand, sizeof(cand), "./%s", name);
+            }
+            else if (p[len - 1] == '/')
+            {
+                n = snprintf(cand, sizeof(cand), "%.*s%s", (int)len, p, name);
+            }
+            else
+            {
+                n = snprintf(cand, sizeof(cand), "%.*s/%s", (int)len, p, name);
+            }
+            struct stat st;
+            if (n > 0 && n < (int)sizeof(cand) && access(cand, X_OK) == 0 && stat(cand, &st) == 0 && !S_ISDIR(st.st_mode))
+            {
+                ok = wf_fx_program(cand, out) && out[0] != '\0';
+            }
+            if (colon != NULL)
+            {
+                p = colon + 1;
+            }
+            else
+            {
+                more = false;
+            }
+        }
+    }
+    return ok;
+}
+
+static bool wf_fx_sibling_opt(const char* cc_path, char opt[static PATH_MAX])
+{
+    bool ok = false;
+    const char* const slash = strrchr(cc_path, '/');
+    if (slash != NULL)
+    {
+        const size_t dir = (size_t)(slash - cc_path + 1);
+        char sibling[PATH_MAX];
+        struct stat st;
+        if (snprintf(sibling, sizeof(sibling), "%.*sbuster-opt", (int)dir, cc_path) < (int)sizeof(sibling) &&
+            access(sibling, X_OK) == 0 && stat(sibling, &st) == 0 && !S_ISDIR(st.st_mode))
+        {
+            ok = wf_fx_program(sibling, opt) && opt[0] != '\0';
+        }
+    }
+    return ok;
+}
+
+static bool wf_fx_cond_opt_driver(const WfFx* fx, char opt[static PATH_MAX])
+{
+    bool ok = false;
+    if (fx->extra[0] != '\0')
+    {
+        ok = wf_fx_program(fx->extra, opt) && opt[0] != '\0';
+    }
+    else if (strrchr(fx->cc, '/') != NULL)
+    {
+        ok = wf_fx_sibling_opt(fx->cc, opt);
+    }
+    else
+    {
+        char resolved_cc[PATH_MAX];
+        if (wf_fx_find_on_path(fx->cc, resolved_cc))
+        {
+            ok = wf_fx_sibling_opt(resolved_cc, opt);
+        }
+        if (!ok)
+        {
+            ok = wf_fx_find_on_path("buster-opt", opt);
+        }
+    }
+    return ok;
+}
+
+static bool wf_fx_write_cond_depth_body(const char* path, const char* prolog, const char* open_line, uint32_t open_count, const char* body, uint32_t close_count)
+{
+    FILE* const fp = fopen(path, "wb");
+    bool ok = fp != NULL;
+    if (ok)
+    {
+        fputs(prolog, fp);
+        for (uint32_t i = 0; i < open_count; i += 1)
+        {
+            fputs(open_line, fp);
+        }
+        fputs(body, fp);
+        for (uint32_t i = 0; i < close_count; i += 1)
+        {
+            fputs("#endif\n", fp);
+        }
+        ok = fclose(fp) == 0;
+    }
+    return ok;
+}
+
+// Header replay must preserve the 64-level active conditional nesting limit across ordinary variant replay,
+// fast dm_edge replay, same-unit cached-header replay, compositional nested includes and conditional-dispatch
+// headers, in any compilation order (#7278).
+static void wf_fx_cond_replay_depth(WfFx* fx)
+{
+    char opt[PATH_MAX];
+    char rdir[BUSTER_WF_FX_PATH];
+    char odir[BUSTER_WF_FX_PATH];
+    char inc[BUSTER_WF_FX_PATH + 2];
+    wf_fx_out(fx, rdir, "rdepth");
+    wf_fx_out(fx, odir, "rdepth/out");
+    snprintf(inc, sizeof(inc), "-I%s", rdir);
+    bool ok = wf_fx_cond_opt_driver(fx, opt) && wf_mkdir_p(rdir) && wf_mkdir_p(odir);
+    char p_h[BUSTER_WF_FX_PATH];
+    char p_in[BUSTER_WF_FX_PATH];
+    char p_out[BUSTER_WF_FX_PATH];
+    char p_ch[BUSTER_WF_FX_PATH];
+    char p_ch_ff[BUSTER_WF_FX_PATH];
+    char p_ch_vt[BUSTER_WF_FX_PATH];
+    char p_wch[BUSTER_WF_FX_PATH];
+    char p_a[BUSTER_WF_FX_PATH];
+    char p_a2[BUSTER_WF_FX_PATH];
+    char p_a3[BUSTER_WF_FX_PATH];
+    char p_b63[BUSTER_WF_FX_PATH];
+    char p_b64[BUSTER_WF_FX_PATH];
+    char p_t64[BUSTER_WF_FX_PATH];
+    char p_ca[BUSTER_WF_FX_PATH];
+    char p_ca2[BUSTER_WF_FX_PATH];
+    char p_ca3[BUSTER_WF_FX_PATH];
+    char p_cb62[BUSTER_WF_FX_PATH];
+    char p_cb63[BUSTER_WF_FX_PATH];
+    char p_da[BUSTER_WF_FX_PATH];
+    char p_da2[BUSTER_WF_FX_PATH];
+    char p_da3[BUSTER_WF_FX_PATH];
+    char p_db63[BUSTER_WF_FX_PATH];
+    char p_db64[BUSTER_WF_FX_PATH];
+    char p_db64off[BUSTER_WF_FX_PATH];
+    char p_wa[BUSTER_WF_FX_PATH];
+    char p_wa2[BUSTER_WF_FX_PATH];
+    char p_wa3[BUSTER_WF_FX_PATH];
+    char p_wb63[BUSTER_WF_FX_PATH];
+    char p_wb64[BUSTER_WF_FX_PATH];
+    char p_fa[BUSTER_WF_FX_PATH];
+    char p_fa2[BUSTER_WF_FX_PATH];
+    char p_fa3[BUSTER_WF_FX_PATH];
+    char p_fb62[BUSTER_WF_FX_PATH];
+    char p_fb63[BUSTER_WF_FX_PATH];
+    char p_fb63off[BUSTER_WF_FX_PATH];
+    char p_fb64off[BUSTER_WF_FX_PATH];
+    char p_va[BUSTER_WF_FX_PATH];
+    char p_va2[BUSTER_WF_FX_PATH];
+    char p_va3[BUSTER_WF_FX_PATH];
+    char p_vb62[BUSTER_WF_FX_PATH];
+    char p_vb63[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, p_h, "rdepth/h.h");
+    wf_fx_out(fx, p_in, "rdepth/inner.h");
+    wf_fx_out(fx, p_out, "rdepth/outer.h");
+    wf_fx_out(fx, p_ch, "rdepth/ch.h");
+    wf_fx_out(fx, p_ch_ff, "rdepth/ch_ff.h");
+    wf_fx_out(fx, p_ch_vt, "rdepth/ch_vt.h");
+    wf_fx_out(fx, p_wch, "rdepth/wrap_ch.h");
+    wf_fx_out(fx, p_a, "rdepth/a.c");
+    wf_fx_out(fx, p_a2, "rdepth/a2.c");
+    wf_fx_out(fx, p_a3, "rdepth/a3.c");
+    wf_fx_out(fx, p_b63, "rdepth/b63.c");
+    wf_fx_out(fx, p_b64, "rdepth/b64.c");
+    wf_fx_out(fx, p_t64, "rdepth/twice64.c");
+    wf_fx_out(fx, p_ca, "rdepth/ca.c");
+    wf_fx_out(fx, p_ca2, "rdepth/ca2.c");
+    wf_fx_out(fx, p_ca3, "rdepth/ca3.c");
+    wf_fx_out(fx, p_cb62, "rdepth/cb62.c");
+    wf_fx_out(fx, p_cb63, "rdepth/cb63.c");
+    wf_fx_out(fx, p_da, "rdepth/da.c");
+    wf_fx_out(fx, p_da2, "rdepth/da2.c");
+    wf_fx_out(fx, p_da3, "rdepth/da3.c");
+    wf_fx_out(fx, p_db63, "rdepth/db63.c");
+    wf_fx_out(fx, p_db64, "rdepth/db64.c");
+    wf_fx_out(fx, p_db64off, "rdepth/db64off.c");
+    wf_fx_out(fx, p_wa, "rdepth/wa.c");
+    wf_fx_out(fx, p_wa2, "rdepth/wa2.c");
+    wf_fx_out(fx, p_wa3, "rdepth/wa3.c");
+    wf_fx_out(fx, p_wb63, "rdepth/wb63.c");
+    wf_fx_out(fx, p_wb64, "rdepth/wb64.c");
+    wf_fx_out(fx, p_fa, "rdepth/fa.c");
+    wf_fx_out(fx, p_fa2, "rdepth/fa2.c");
+    wf_fx_out(fx, p_fa3, "rdepth/fa3.c");
+    wf_fx_out(fx, p_fb62, "rdepth/fb62.c");
+    wf_fx_out(fx, p_fb63, "rdepth/fb63.c");
+    wf_fx_out(fx, p_fb63off, "rdepth/fb63off.c");
+    wf_fx_out(fx, p_fb64off, "rdepth/fb64off.c");
+    wf_fx_out(fx, p_va, "rdepth/va.c");
+    wf_fx_out(fx, p_va2, "rdepth/va2.c");
+    wf_fx_out(fx, p_va3, "rdepth/va3.c");
+    wf_fx_out(fx, p_vb62, "rdepth/vb62.c");
+    wf_fx_out(fx, p_vb63, "rdepth/vb63.c");
+    static const char ch_text[] =
+        "#ifdef CH_M0\nextern int ch_decl_0_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M1\nextern int ch_decl_1_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M2\nextern int ch_decl_2_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M3\nextern int ch_decl_3_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M4\nextern int ch_decl_4_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M5\nextern int ch_decl_5_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n";
+    static const char ch_ff_text[] =
+        "#ifdef CH_M0\n\f#if 1\nextern int ch_decl_0_0000000000000000000000000000000000000000000000000000000000000000000000;\n\f#endif\n#endif\n"
+        "#ifdef CH_M1\nextern int ch_decl_1_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M2\nextern int ch_decl_2_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M3\nextern int ch_decl_3_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M4\nextern int ch_decl_4_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M5\nextern int ch_decl_5_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n";
+    static const char ch_vt_text[] =
+        "#ifdef CH_M0\n\v#if 1\nextern int ch_decl_0_0000000000000000000000000000000000000000000000000000000000000000000000;\n\v#endif\n#endif\n"
+        "#ifdef CH_M1\nextern int ch_decl_1_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M2\nextern int ch_decl_2_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M3\nextern int ch_decl_3_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M4\nextern int ch_decl_4_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n"
+        "#ifdef CH_M5\nextern int ch_decl_5_0000000000000000000000000000000000000000000000000000000000000000000000;\n#endif\n";
+    ok = ok && wf_write_text(p_h, "#if 1\nextern int x;\n#endif\n") &&
+         wf_write_text(p_in, "#if 1\nextern int inner_x;\n#endif\n") &&
+         wf_write_text(p_out, "#if 1\n#include \"inner.h\"\n#endif\n") &&
+         wf_write_text(p_ch, ch_text) &&
+         wf_write_text(p_ch_ff, ch_ff_text) &&
+         wf_write_text(p_ch_vt, ch_vt_text) &&
+         wf_write_text(p_wch, "#include \"ch.h\"\n") &&
+         wf_write_text(p_a, "#include \"h.h\"\nint a(void) { return 1; }\n") &&
+         wf_write_text(p_a2, "#include \"h.h\"\nint a2(void) { return 2; }\n") &&
+         wf_write_text(p_a3, "#include \"h.h\"\nint a3(void) { return 3; }\n") &&
+         wf_fx_write_cond_depth_body(p_b63, "", "#if 1\n", 63, "#include \"h.h\"\nint b63(void) { return 3; }\n", 63) &&
+         wf_fx_write_cond_depth_body(p_b64, "", "#if 1\n", 64, "#include \"h.h\"\nint b64(void) { return 4; }\n", 64) &&
+         wf_fx_write_cond_depth_body(p_t64, "#include \"h.h\"\n", "#if 1\n", 64, "#include \"h.h\"\nint t64(void) { return 5; }\n", 64) &&
+         wf_write_text(p_ca, "#include \"outer.h\"\nint ca(void) { return 1; }\n") &&
+         wf_write_text(p_ca2, "#include \"outer.h\"\nint ca2(void) { return 2; }\n") &&
+         wf_write_text(p_ca3, "#include \"outer.h\"\nint ca3(void) { return 3; }\n") &&
+         wf_fx_write_cond_depth_body(p_cb62, "", "#if 1\n", 62, "#include \"outer.h\"\nint cb62(void) { return 3; }\n", 62) &&
+         wf_fx_write_cond_depth_body(p_cb63, "", "#if 1\n", 63, "#include \"outer.h\"\nint cb63(void) { return 4; }\n", 63) &&
+         wf_write_text(p_da, "#include \"ch.h\"\nint da(void) { return 1; }\n") &&
+         wf_write_text(p_da2, "#define CH_M0 1\n#include \"ch.h\"\nint da2(void) { return 2; }\n") &&
+         wf_write_text(p_da3, "#define CH_M0 1\n#include \"ch.h\"\nint da3(void) { return 3; }\n") &&
+         wf_fx_write_cond_depth_body(p_db63, "#define CH_M0 1\n", "#if 1\n", 63, "#include \"ch.h\"\nint db63(void) { return 4; }\n", 63) &&
+         wf_fx_write_cond_depth_body(p_db64, "#define CH_M0 1\n", "#if 1\n", 64, "#include \"ch.h\"\nint db64(void) { return 5; }\n", 64) &&
+         wf_fx_write_cond_depth_body(p_db64off, "", "#if 1\n", 64, "#include \"ch.h\"\nint db64off(void) { return 6; }\n", 64) &&
+         wf_write_text(p_wa, "#define CH_M0 1\n#include \"wrap_ch.h\"\nint wa(void) { return 1; }\n") &&
+         wf_write_text(p_wa2, "#define CH_M0 1\n#include \"wrap_ch.h\"\nint wa2(void) { return 2; }\n") &&
+         wf_write_text(p_wa3, "#define CH_M0 1\n#include \"wrap_ch.h\"\nint wa3(void) { return 3; }\n") &&
+         wf_fx_write_cond_depth_body(p_wb63, "#define CH_M0 1\n", "#if 1\n", 63, "#include \"wrap_ch.h\"\nint wb63(void) { return 4; }\n", 63) &&
+         wf_fx_write_cond_depth_body(p_wb64, "#define CH_M0 1\n", "#if 1\n", 64, "#include \"wrap_ch.h\"\nint wb64(void) { return 5; }\n", 64) &&
+         wf_write_text(p_fa, "#include \"ch_ff.h\"\nint fa(void) { return 1; }\n") &&
+         wf_write_text(p_fa2, "#define CH_M0 1\n#include \"ch_ff.h\"\nint fa2(void) { return 2; }\n") &&
+         wf_write_text(p_fa3, "#define CH_M0 1\n#include \"ch_ff.h\"\nint fa3(void) { return 3; }\n") &&
+         wf_fx_write_cond_depth_body(p_fb62, "#define CH_M0 1\n", "#if 1\n", 62, "#include \"ch_ff.h\"\nint fb62(void) { return 4; }\n", 62) &&
+         wf_fx_write_cond_depth_body(p_fb63, "#define CH_M0 1\n", "#if 1\n", 63, "#include \"ch_ff.h\"\nint fb63(void) { return 5; }\n", 63) &&
+         wf_fx_write_cond_depth_body(p_fb63off, "", "#if 1\n", 63, "#include \"ch_ff.h\"\nint fb63off(void) { return 6; }\n", 63) &&
+         wf_fx_write_cond_depth_body(p_fb64off, "", "#if 1\n", 64, "#include \"ch_ff.h\"\nint fb64off(void) { return 7; }\n", 64) &&
+         wf_write_text(p_va, "#include \"ch_vt.h\"\nint va(void) { return 1; }\n") &&
+         wf_write_text(p_va2, "#define CH_M0 1\n#include \"ch_vt.h\"\nint va2(void) { return 2; }\n") &&
+         wf_write_text(p_va3, "#define CH_M0 1\n#include \"ch_vt.h\"\nint va3(void) { return 3; }\n") &&
+         wf_fx_write_cond_depth_body(p_vb62, "#define CH_M0 1\n", "#if 1\n", 62, "#include \"ch_vt.h\"\nint vb62(void) { return 4; }\n", 62) &&
+         wf_fx_write_cond_depth_body(p_vb63, "#define CH_M0 1\n", "#if 1\n", 63, "#include \"ch_vt.h\"\nint vb63(void) { return 5; }\n", 63);
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing rdepth/"))
+    {
+        static const char depth_msg[] = "preprocessor #if nesting depth exceeded";
+        char obj[BUSTER_WF_FX_PATH];
+        char clang_o[BUSTER_WF_FX_PATH];
+        // 1. Standalone refusal cases must fail in both drivers; depth-64 controls must match clang in both drivers.
+        const char* const single_fail[4][2] = {
+            { "rdepth b64.c alone", p_b64 },
+            { "rdepth twice64.c alone", p_t64 },
+            { "rdepth fb63.c alone (form feed)", p_fb63 },
+            { "rdepth vb63.c alone (vertical tab)", p_vb63 },
+        };
+        for (uint32_t i = 0; i < 4; i += 1)
+        {
+            for (uint32_t d = 0; d < 2; d += 1)
+            {
+                wf_fx_out(fx, obj, "rdepth/out/single-%u-%u.o", i, d);
+                (void)unlink(obj);
+                const int rc = d == 0
+                                   ? BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", inc, "-c", single_fail[i][1], "-o", obj)
+                                   : BUSTER_WF_FX_RUN(NULL, fx->log, opt, "-std=c17", "-O2", inc, "-c", single_fail[i][1], "-o", obj);
+                if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, depth_msg) || wf_path_exists(obj))
+                {
+                    wf_fx_fail(fx, "%s (%s): not refused with \"%s\" and no object (exit %d):", single_fail[i][0], d == 0 ? "buster-cc" : "buster-opt -O2", depth_msg, rc);
+                    wf_fx_print_file(fx->log);
+                }
+            }
+        }
+        // 2. Batch refusal cases covering ordinary variant replay, --no-demand, fast dm_edge replay,
+        // compositional nested includes and conditional-dispatch headers (both orders for a.c / b64.c).
+        const struct
+        {
+            const char* label;
+            const char* opt_flag;
+            const char* units[6];
+            const char* forbidden_obj;
+        } fail_batches[] = {
+            { "rdepth batch a.c b64.c", NULL, { p_a, p_b64, NULL, NULL, NULL, NULL }, "rdepth/out/b64.o" },
+            { "rdepth batch b64.c a.c", NULL, { p_b64, p_a, NULL, NULL, NULL, NULL }, "rdepth/out/b64.o" },
+            { "rdepth batch a.c b64.c --no-demand", "--no-demand", { p_a, p_b64, NULL, NULL, NULL, NULL }, "rdepth/out/b64.o" },
+            { "rdepth batch b64.c a.c --no-demand", "--no-demand", { p_b64, p_a, NULL, NULL, NULL, NULL }, "rdepth/out/b64.o" },
+            { "rdepth batch a.c a2.c a3.c b64.c (fast edge)", NULL, { p_a, p_a2, p_a3, p_b64, NULL, NULL }, "rdepth/out/b64.o" },
+            { "rdepth batch ca.c cb63.c", NULL, { p_ca, p_cb63, NULL, NULL, NULL, NULL }, "rdepth/out/cb63.o" },
+            { "rdepth batch ca.c cb63.c --no-demand", "--no-demand", { p_ca, p_cb63, NULL, NULL, NULL, NULL }, "rdepth/out/cb63.o" },
+            { "rdepth batch ca.c ca2.c ca3.c cb63.c (fast edge)", NULL, { p_ca, p_ca2, p_ca3, p_cb63, NULL, NULL }, "rdepth/out/cb63.o" },
+            { "rdepth batch da.c da2.c da3.c db64.c (cond hdr)", NULL, { p_da, p_da2, p_da3, p_db64, NULL, NULL }, "rdepth/out/db64.o" },
+            { "rdepth batch da.c da2.c wa.c wb64.c (dm cond)", NULL, { p_da, p_da2, p_wa, p_wb64, NULL, NULL }, "rdepth/out/wb64.o" },
+            { "rdepth batch da.c da2.c wa.c wa2.c wa3.c wb64.c (dm cond edge)", NULL, { p_da, p_da2, p_wa, p_wa2, p_wa3, p_wb64 }, "rdepth/out/wb64.o" },
+            { "rdepth batch fa.c fa2.c fa3.c fb63.c (form feed)", NULL, { p_fa, p_fa2, p_fa3, p_fb63, NULL, NULL }, "rdepth/out/fb63.o" },
+            { "rdepth batch fa.c fa2.c fa3.c fb63.c --no-demand (form feed)", "--no-demand", { p_fa, p_fa2, p_fa3, p_fb63, NULL, NULL }, "rdepth/out/fb63.o" },
+            { "rdepth batch va.c va2.c va3.c vb63.c (vertical tab)", NULL, { p_va, p_va2, p_va3, p_vb63, NULL, NULL }, "rdepth/out/vb63.o" },
+        };
+        for (uint32_t i = 0; i < BUSTER_WF_FX_COUNT(fail_batches); i += 1)
+        {
+            wf_fx_out(fx, obj, "%s", fail_batches[i].forbidden_obj);
+            (void)unlink(obj);
+            const char* argv[12];
+            uint32_t ac = 0;
+            argv[ac++] = fx->cc;
+            argv[ac++] = "-c";
+            argv[ac++] = inc;
+            if (fail_batches[i].opt_flag != NULL)
+            {
+                argv[ac++] = fail_batches[i].opt_flag;
+            }
+            for (uint32_t u = 0; u < 6 && fail_batches[i].units[u] != NULL; u += 1)
+            {
+                argv[ac++] = fail_batches[i].units[u];
+            }
+            argv[ac] = NULL;
+            const int rc = wf_run_proc((char* const*)argv, odir, NULL, fx->log, fx->log, NULL, 0, BUSTER_WF_FX_TIMEOUT);
+            if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, depth_msg) || wf_path_exists(obj))
+            {
+                wf_fx_fail(fx, "%s: not refused with \"%s\" and no object (exit %d):", fail_batches[i].label, depth_msg, rc);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        // 3. Passing controls at exact depth 64 (and inactive depth-64 conditional header) must succeed and match clang.
+        const struct
+        {
+            const char* label;
+            const char* opt_flag;
+            const char* units[6];
+            const char* check_src;
+            const char* check_obj;
+            bool expect_edge_hit;
+        } pass_batches[] = {
+            { "rdepth b63.c alone", NULL, { p_b63, NULL, NULL, NULL, NULL, NULL }, p_b63, "rdepth/out/b63.o", false },
+            { "rdepth batch a.c a2.c a3.c b63.c (fast edge)", "--demand-stats", { p_a, p_a2, p_a3, p_b63, NULL, NULL }, p_b63, "rdepth/out/b63.o", true },
+            { "rdepth batch a.c a2.c b63.c --no-demand", "--no-demand", { p_a, p_a2, p_b63, NULL, NULL, NULL }, p_b63, "rdepth/out/b63.o", false },
+            { "rdepth batch ca.c ca2.c ca3.c cb62.c (fast edge)", "--demand-stats", { p_ca, p_ca2, p_ca3, p_cb62, NULL, NULL }, p_cb62, "rdepth/out/cb62.o", true },
+            { "rdepth batch ca.c ca2.c cb62.c --no-demand", "--no-demand", { p_ca, p_ca2, p_cb62, NULL, NULL, NULL }, p_cb62, "rdepth/out/cb62.o", false },
+            { "rdepth batch da.c da2.c da3.c db63.c", NULL, { p_da, p_da2, p_da3, p_db63, NULL, NULL }, p_db63, "rdepth/out/db63.o", false },
+            { "rdepth batch da.c da2.c da3.c db64off.c", NULL, { p_da, p_da2, p_da3, p_db64off, NULL, NULL }, p_db64off, "rdepth/out/db64off.o", false },
+            { "rdepth batch da.c da2.c wa.c wa2.c wa3.c wb63.c (dm cond edge)", "--demand-stats", { p_da, p_da2, p_wa, p_wa2, p_wa3, p_wb63 }, p_wb63, "rdepth/out/wb63.o", true },
+            { "rdepth fb62.c alone (form feed)", NULL, { p_fb62, NULL, NULL, NULL, NULL, NULL }, p_fb62, "rdepth/out/fb62.o", false },
+            { "rdepth batch fa.c fa2.c fa3.c fb62.c (form feed)", NULL, { p_fa, p_fa2, p_fa3, p_fb62, NULL, NULL }, p_fb62, "rdepth/out/fb62.o", false },
+            { "rdepth fb63off.c alone (form feed inactive)", NULL, { p_fb63off, NULL, NULL, NULL, NULL, NULL }, p_fb63off, "rdepth/out/fb63off.o", false },
+            { "rdepth batch fa.c fa2.c fa3.c fb63off.c (form feed inactive)", NULL, { p_fa, p_fa2, p_fa3, p_fb63off, NULL, NULL }, p_fb63off, "rdepth/out/fb63off.o", false },
+            { "rdepth batch fa.c fa2.c fa3.c fb64off.c (form feed inactive 64)", NULL, { p_fa, p_fa2, p_fa3, p_fb64off, NULL, NULL }, p_fb64off, "rdepth/out/fb64off.o", false },
+            { "rdepth batch va.c va2.c va3.c vb62.c (vertical tab)", NULL, { p_va, p_va2, p_va3, p_vb62, NULL, NULL }, p_vb62, "rdepth/out/vb62.o", false },
+        };
+        for (uint32_t i = 0; i < BUSTER_WF_FX_COUNT(pass_batches); i += 1)
+        {
+            wf_fx_out(fx, clang_o, "rdepth/out/clang-%u.o", i);
+            wf_fx_out(fx, obj, "%s", pass_batches[i].check_obj);
+            (void)unlink(clang_o);
+            (void)unlink(obj);
+            const char* argv[12];
+            uint32_t ac = 0;
+            argv[ac++] = fx->cc;
+            argv[ac++] = "-c";
+            argv[ac++] = inc;
+            if (pass_batches[i].opt_flag != NULL)
+            {
+                argv[ac++] = pass_batches[i].opt_flag;
+            }
+            for (uint32_t u = 0; u < 6 && pass_batches[i].units[u] != NULL; u += 1)
+            {
+                argv[ac++] = pass_batches[i].units[u];
+            }
+            argv[ac] = NULL;
+            if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", inc, "-c", pass_batches[i].check_src, "-o", clang_o), pass_batches[i].label) &&
+                wf_fx_need(fx, wf_run_proc((char* const*)argv, odir, NULL, fx->log, fx->log, NULL, 0, BUSTER_WF_FX_TIMEOUT), pass_batches[i].label))
+            {
+                if (pass_batches[i].expect_edge_hit && !wf_file_has(fx->log, "includes_taken=1"))
+                {
+                    wf_fx_fail(fx, "%s: expected fast dm_edge replay (includes_taken=1):", pass_batches[i].label);
+                    wf_fx_print_file(fx->log);
+                }
+                wf_fx_same_view(fx, pass_batches[i].label, clang_o, obj, WF_FX_NAMES, "symbols");
+            }
+        }
+        const char* const single_opt_pass[3][2] = {
+            { "rdepth b63.c (buster-opt -O2)", p_b63 },
+            { "rdepth fb62.c (buster-opt -O2)", p_fb62 },
+            { "rdepth fb63off.c (buster-opt -O2)", p_fb63off },
+        };
+        for (uint32_t i = 0; i < 3; i += 1)
+        {
+            wf_fx_out(fx, clang_o, "rdepth/out/clang-opt-%u.o", i);
+            wf_fx_out(fx, obj, "rdepth/out/wf-opt-%u.o", i);
+            (void)unlink(obj);
+            if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", inc, "-c", single_opt_pass[i][1], "-o", clang_o), single_opt_pass[i][0]) &&
+                wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, opt, "-std=c17", "-O2", inc, "-c", single_opt_pass[i][1], "-o", obj), single_opt_pass[i][0]))
+            {
+                wf_fx_same_view(fx, single_opt_pass[i][0], clang_o, obj, WF_FX_NAMES, "symbols");
+            }
+        }
+    }
+}
+
 // good.c's valid conditionals (chains, nested skipped groups, guarded, dispatch and balanced headers included several times)
 // give clang's symbols alone and in a batch, whose second good.c replays its headers; a batch stops at its malformed unit,
 // after valid units that recorded headers.
@@ -1073,6 +1491,7 @@ static void wf_fx_cond_batches(WfFx* fx)
         wf_fx_fail(fx, "a batch with hdr_open_twice.c: exit %d, or it doesn't name the unit, or it left an object:", rc);
         wf_fx_print_file(fx->log);
     }
+    wf_fx_cond_replay_depth(fx);
 }
 
 // Trailing tokens after #ifdef/#ifndef (#6761): ordinary GNU mode keeps accepting them, strict C17 mode refuses
@@ -1216,6 +1635,169 @@ static void wf_fx_cond_trailing(WfFx* fx)
     }
 }
 
+static bool wf_fx_write_cond_depth(const char* path, const char* prolog, const char* open_line, uint32_t open_count, const char* tail_open, uint32_t close_count, bool has_body)
+{
+    FILE* const fp = fopen(path, "wb");
+    bool ok = fp != NULL;
+    if (ok)
+    {
+        fputs(prolog, fp);
+        for (uint32_t i = 0; i < open_count; i += 1)
+        {
+            fputs(open_line, fp);
+        }
+        fputs(tail_open, fp);
+        if (has_body)
+        {
+            fputs("int f(void) { return 1; }\n", fp);
+        }
+        for (uint32_t i = 0; i < close_count; i += 1)
+        {
+            fputs("#endif\n", fp);
+        }
+        ok = fclose(fp) == 0;
+    }
+    return ok;
+}
+
+static void wf_fx_cond_depth_check(WfFx* fx, const char* opt, const char* label, const char* src, const char* expected_err, bool clang_checks)
+{
+    char clang_o[BUSTER_WF_FX_PATH];
+    char wf_o[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, clang_o, "depth-clang.o");
+    wf_fx_out(fx, wf_o, "depth-wf.o");
+    bool have_clang = false;
+    if (clang_checks)
+    {
+        (void)unlink(clang_o);
+        const int crc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", src, "-o", clang_o);
+        if (expected_err == NULL)
+        {
+            have_clang = wf_fx_need(fx, crc, label);
+        }
+        else if (!wf_fx_exited_refusing(crc))
+        {
+            wf_fx_fail(fx, "%s: clang did not refuse (exit %d)", label, crc);
+        }
+    }
+    static const char* const driver_names[2] = {
+        "buster-cc",
+        "buster-opt -O2",
+    };
+    const char* const drivers[2] = {
+        fx->cc,
+        opt,
+    };
+    for (uint32_t d = 0; d < 2; d += 1)
+    {
+        (void)unlink(wf_o);
+        const int rc = d == 0
+                           ? BUSTER_WF_FX_RUN(NULL, fx->log, drivers[d], "-std=c17", "-c", src, "-o", wf_o)
+                           : BUSTER_WF_FX_RUN(NULL, fx->log, drivers[d], "-std=c17", "-O2", "-c", src, "-o", wf_o);
+        if (expected_err == NULL)
+        {
+            char what[160];
+            snprintf(what, sizeof(what), "%s (%s)", label, driver_names[d]);
+            if (wf_fx_need(fx, rc, what))
+            {
+                if (!wf_path_exists(wf_o))
+                {
+                    wf_fx_fail(fx, "%s: no object written", what);
+                }
+                else if (have_clang)
+                {
+                    wf_fx_same_view(fx, what, clang_o, wf_o, WF_FX_NAMES, "symbols");
+                }
+            }
+        }
+        else if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, expected_err) || wf_path_exists(wf_o))
+        {
+            wf_fx_fail(fx, "%s (%s): not refused with \"%s\" and no object (exit %d):", label, driver_names[d], expected_err, rc);
+            wf_fx_print_file(fx->log);
+        }
+    }
+}
+
+// Active conditional nesting boundary at depths 63, 64 and 65 (#7278): balanced and missing #endif across all five
+// #if/#ifdef/#ifndef push sites (fast and slow paths), plus #elif/#else at depth 64 -> 65 and inactive #if 0 at depth 64,
+// in both buster-cc and buster-opt -O2.
+static void wf_fx_cond_depth(WfFx* fx)
+{
+    static const struct
+    {
+        const char* name;
+        const char* prolog;
+        const char* open_line;
+    } forms[] = {
+        { "if1_fast", "", "#if 1\n" },
+        { "ifexpr_fast", "", "#if 1 + 0\n" },
+        { "ifdef_fast", "#define WF_CD_DEF 1\n", "#ifdef WF_CD_DEF\n" },
+        { "ifndef_fast", "", "#ifndef WF_CD_UNDEF\n" },
+        { "if_slow", "", "#/**/if 1\n" },
+        { "ifdef_slow", "#define WF_CD_DEF 1\n", "#ifdef /*c*/ WF_CD_DEF\n" },
+        { "ifndef_slow", "", "#ifndef /*c*/ WF_CD_UNDEF\n" },
+    };
+    static const struct
+    {
+        const char* name;
+        const char* prolog;
+        const char* tail_open;
+        uint32_t close_count;
+        bool has_body;
+        const char* expected_err;
+        bool clang_checks;
+    } extras[] = {
+        { "elif_65_bal", "", "#if 0\n#elif 1\n", 65, true, "preprocessor #if nesting depth exceeded", false },
+        { "elif_65_unterm", "", "#if 0\n#elif 1\n", 64, true, "preprocessor #if nesting depth exceeded", true },
+        { "else_65_bal", "", "#if 0\n#else\n", 65, true, "preprocessor #if nesting depth exceeded", false },
+        { "else_65_unterm", "", "#if 0\n#else\n", 64, true, "preprocessor #if nesting depth exceeded", true },
+        { "inactive_at_64", "", "#if 0\n#endif\n", 64, true, NULL, true },
+        { "if_eof_65_unterm", "", "#if 1\n", 0, false, "preprocessor #if nesting depth exceeded", true },
+        { "ifexpr_slow_65_bal", "", "#/**/if 1 + 0\n", 65, true, "preprocessor #if nesting depth exceeded", false },
+        { "ifexpr_slow_65_unterm", "", "#/**/if 1 + 0\n", 64, true, "preprocessor #if nesting depth exceeded", true },
+        { "ifdef_hashcmt_65_bal", "#define WF_CD_DEF 1\n", "#/**/ifdef WF_CD_DEF\n", 65, true, "preprocessor #if nesting depth exceeded", false },
+        { "ifdef_hashcmt_65_unterm", "#define WF_CD_DEF 1\n", "#/**/ifdef WF_CD_DEF\n", 64, true, "preprocessor #if nesting depth exceeded", true },
+        { "ifndef_hashcmt_65_bal", "", "#/**/ifndef WF_CD_UNDEF\n", 65, true, "preprocessor #if nesting depth exceeded", false },
+        { "ifndef_hashcmt_65_unterm", "", "#/**/ifndef WF_CD_UNDEF\n", 64, true, "preprocessor #if nesting depth exceeded", true },
+    };
+    char opt[PATH_MAX];
+    if (!wf_fx_cond_opt_driver(fx, opt))
+    {
+        wf_fx_fail(fx, "cond needs EXTRA, a buster-opt");
+    }
+    else
+    {
+        char src[BUSTER_WF_FX_PATH];
+        for (uint32_t k = 0; k < BUSTER_WF_FX_COUNT(forms); k += 1)
+        {
+            for (uint32_t depth = 63; depth <= 65; depth += 1)
+            {
+                for (uint32_t missing = 0; missing < 2; missing += 1)
+                {
+                    char label[128];
+                    snprintf(label, sizeof(label), "depth_%s_%u_%s", forms[k].name, depth, missing == 0 ? "bal" : "unterm");
+                    wf_fx_out(fx, src, "gen/%s.c", label);
+                    if (wf_fx_need(fx, wf_fx_write_cond_depth(src, forms[k].prolog, forms[k].open_line, depth, "", depth - missing, true) ? 0 : 1, label))
+                    {
+                        const char* const expected = depth == 65 ? "preprocessor #if nesting depth exceeded"
+                                                                 : (missing == 0 ? NULL : "unterminated conditional directive");
+                        const bool ask_clang = depth < 65 || missing != 0;
+                        wf_fx_cond_depth_check(fx, opt, label, src, expected, ask_clang);
+                    }
+                }
+            }
+        }
+        for (uint32_t i = 0; i < BUSTER_WF_FX_COUNT(extras); i += 1)
+        {
+            wf_fx_out(fx, src, "gen/depth_%s.c", extras[i].name);
+            if (wf_fx_need(fx, wf_fx_write_cond_depth(src, extras[i].prolog, "#if 1\n", 64, extras[i].tail_open, extras[i].close_count, extras[i].has_body) ? 0 : 1, extras[i].name))
+            {
+                wf_fx_cond_depth_check(fx, opt, extras[i].name, src, extras[i].expected_err, extras[i].clang_checks);
+            }
+        }
+    }
+}
+
 static void wf_fx_cond(WfFx* fx)
 {
     static const char* const units[4] = { "good_deep", "good_skip", "good_skip_crlf", "good_long" };
@@ -1229,6 +1811,7 @@ static void wf_fx_cond(WfFx* fx)
     {
         wf_fx_cond_malformed(fx);
         wf_fx_cond_trailing(fx);
+        wf_fx_cond_depth(fx);
         for (uint32_t i = 0u; i < 4u; i += 1u)
         {
             char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];

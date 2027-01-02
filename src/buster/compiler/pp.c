@@ -2372,6 +2372,31 @@ static bool wf_hdr_rec_only_note_cold(const WfEngine* eng, WfHdrInoSlot* slot, u
     return inside;
 }
 
+// Clears the dead tail of pp_if_stack above pp_if_depth so header recordings can read their peak active
+// conditional nesting depth without touching lex.c's hot conditional push sites.
+static inline void wf_hdr_rec_clear_if_tail(WfEngine* eng)
+{
+    if (eng->pp_if_depth < 64)
+    {
+        memset(eng->pp_if_stack + eng->pp_if_depth, 0, 64 - eng->pp_if_depth);
+    }
+}
+
+// Updates rec->if_peak from the highest active pp_if_stack slot written at or above rec->if_depth_base.
+static inline void wf_hdr_rec_sample_if_peak(const WfEngine* eng, WfHdrRecorder* rec)
+{
+    if (rec->if_depth_base < 64)
+    {
+        const __m512i v = _mm512_loadu_si512((const void*)eng->pp_if_stack);
+        const uint64_t nz = (uint64_t)_mm512_test_epi8_mask(v, v) >> rec->if_depth_base;
+        const uint32_t peak = nz != 0 ? (64 - (uint32_t)__builtin_clzll(nz)) : 0;
+        if (peak > rec->if_peak)
+        {
+            rec->if_peak = (uint8_t)peak;
+        }
+    }
+}
+
 // Starts recording a header, whose frame is on top. It keeps at most 16 recordings, whose state before the header differed: clang's
 // stddef.h alone needs one for each set of `__need_*` macros.
 BUSTER_WF_WARM_FE
@@ -2412,6 +2437,8 @@ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uin
             rec->file_off = 0u;
             rec->inc_depth = eng->inc_depth;
             rec->if_depth_base = eng->pp_if_depth;
+            rec->if_peak = 0;
+            wf_hdr_rec_clear_if_tail(eng);
             rec->allowed_sp = eng->pp_allowed_sp;
             rec->hdr_cache_base = hdr_cache_base;
             rec->suspend_depth = 0u;
@@ -2460,6 +2487,7 @@ static WfHdrIncPoint* wf_hdr_rec_note_include_cold(WfEngine* eng, uint64_t q, ui
             {
                 memcpy(ip->if_snap, eng->pp_if_stack + base, rel);
             }
+            wf_hdr_rec_sample_if_peak(eng, rec);
             // A new segment: what it needs is noted again, even of a macro that the header defined itself, since the child may
             // change everything.
             eng->hdr_pool->seg_no += 1u;
@@ -2485,6 +2513,10 @@ static inline void wf_hdr_rec_resume_check(WfEngine* eng)
             rec->suspend_depth = 0u;
             eng->hdr_rec = rec;
             eng->hdr_rec_active = !rec->aborted;
+            if (eng->hdr_rec_active)
+            {
+                wf_hdr_rec_clear_if_tail(eng);
+            }
             if (rec->ip_count > 0u)
             {
                 rec->ips[rec->ip_count - 1u].dx_resume = eng->dep_extra_count;
@@ -2841,6 +2873,8 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
                     }
                     v->has_float = rec->has_float ? 1u : 0u;
                     v->used_inc_next = rec->used_inc_next ? 1u : 0u;
+                    wf_hdr_rec_sample_if_peak(eng, rec);
+                    v->if_peak = rec->if_peak;
                     v->next_var = target->head_var;
                     target->dev = rec->dev;
                     target->ino = rec->ino;
@@ -2859,6 +2893,10 @@ static void wf_hdr_rec_finish_cold(WfEngine* eng)
         }
         eng->hdr_rec = parent;
         eng->hdr_rec_active = parent != NULL && parent->suspend_depth == 0u && !parent->aborted;
+        if (eng->hdr_rec_active)
+        {
+            wf_hdr_rec_clear_if_tail(eng);
+        }
     }
 }
 
@@ -2907,10 +2945,11 @@ static inline bool wf_hdr_seg_ok(WfEngine* eng, const WfHdrVariant* v, uint32_t 
 }
 
 // Whether a recording can stand for a header that was found through directory dir_idx at this path: one whose text has an
-// #include_next belongs to the directory, and one with `__FILE__` to the path.
+// #include_next belongs to the directory, one with `__FILE__` to the path, and its active #if depth must fit in 64 levels.
 static inline bool wf_hdr_fits(const WfEngine* eng, const WfHdrVariant* v, uint32_t dir_idx, const char* path)
 {
-    return (v->used_inc_next == 0u || v->dir_idx == dir_idx) && (v->file_off == 0u || strcmp((const char*)(eng->src_arena + v->file_off), path) == 0);
+    return eng->pp_if_depth + (uint32_t)v->if_peak <= 64 && (v->used_inc_next == 0u || v->dir_idx == dir_idx) &&
+           (v->file_off == 0u || strcmp((const char*)(eng->src_arena + v->file_off), path) == 0);
 }
 
 // The recording of a header file, found through directory dir_idx at PATH, whose first segment holds, or NULL.
@@ -3343,6 +3382,7 @@ static void wf_hdr_part_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino
             WfHdrRecorder* const rec = &pool->rec_stack[pool->rec_depth - 1u];
             rec->part = true;
             rec->if_depth_base = if_base;
+            rec->if_peak = eng->pp_if_depth >= if_base ? (uint8_t)(eng->pp_if_depth - if_base) : 0;
         }
     }
 }
@@ -3437,6 +3477,7 @@ static uint32_t wf_hdr_cont_advance_cold(WfEngine* eng, uint32_t fill)
             continue;
         }
         const WfHdrVariant* v = &eng->hdr_pool->vars[c->var_plus1 - 1u];
+        eng->pp_if_depth = c->if_base;
         bool seg_ok = true;
         if (c->next_ip > 0u && !c->seg_done && !wf_hdr_seg_ok(eng, v, c->next_ip))
         {
@@ -3484,18 +3525,31 @@ static uint32_t wf_hdr_cont_advance_cold(WfEngine* eng, uint32_t fill)
             WfHdrIncPoint* const ip = &eng->hdr_pool->ips[v->ip_start + c->next_ip];
             c->next_ip += 1u;
             c->seg_done = false;
-            const uint64_t np = wf_pp_handle_include_ip_cold(eng, ip);
-            if (eng->inc_depth > d)
+            const uint32_t child_if = c->if_base + ip->rel_if_depth;
+            if (child_if > 64)
             {
-                eng->lex_pos = np;
-                more = eng->inc_cont[eng->inc_depth].var_plus1 != 0u;
+                wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
             }
-            else if (eng->hdr_replay_var != NULL)
+            else
             {
-                const WfHdrVariant* const rv = eng->hdr_replay_var;
-                eng->hdr_replay_var = NULL;
-                fill = wf_hdr_apply_replay_cold(eng, rv, fill);
-                more = eng->inc_depth == d;
+                if (ip->rel_if_depth > 0u)
+                {
+                    memcpy(eng->pp_if_stack + c->if_base, ip->if_snap, ip->rel_if_depth);
+                }
+                eng->pp_if_depth = child_if;
+                const uint64_t np = wf_pp_handle_include_ip_cold(eng, ip);
+                if (eng->inc_depth > d)
+                {
+                    eng->lex_pos = np;
+                    more = eng->inc_cont[eng->inc_depth].var_plus1 != 0u;
+                }
+                else if (eng->hdr_replay_var != NULL)
+                {
+                    const WfHdrVariant* const rv = eng->hdr_replay_var;
+                    eng->hdr_replay_var = NULL;
+                    fill = wf_hdr_apply_replay_cold(eng, rv, fill);
+                    more = eng->inc_depth == d;
+                }
             }
         }
     }
@@ -11882,12 +11936,13 @@ static void wf_cond_hdr_build_cold(
         {
             const uint8_t* const src = eng->src + src_start;
             const uint8_t* const src_end_p = src + len;
-            bool ok = true;
+            bool ok = src[len - 1u] != '\0' && src[len - 1u] != '\v' && src[len - 1u] != '\f' && src[len - 1u] != '\r';
             for (uint32_t i = 0u; ok && i + 1u < len; i += 1u)
             {
                 const uint8_t c0 = src[i];
                 const uint8_t c1 = src[i + 1u];
-                if ((c0 == '?' && c1 == '?') || (c0 == '\\' && (c1 == '\n' || c1 == '\r' || wf_nl_tail_lut[c1] != 0u)) || (c0 == '/' && c1 == '*'))
+                if (c0 == '\0' || c0 == '\v' || c0 == '\f' || (c0 == '\r' && c1 != '\n') ||
+                    (c0 == '?' && c1 == '?') || (c0 == '\\' && (c1 == '\n' || c1 == '\r' || wf_nl_tail_lut[c1] != 0u)) || (c0 == '/' && c1 == '*'))
                 {
                     ok = false;
                 }
@@ -11908,6 +11963,7 @@ static void wf_cond_hdr_build_cold(
                 uint32_t cond_count = 0u;
                 uint32_t skipped_bytes = 0u;
                 uint32_t depth = 0u;
+                uint32_t max_depth = 0;
                 bool in_cond = false;
                 bool in_wrap = false;
                 bool in_wrap_inner = false;
@@ -12058,6 +12114,10 @@ static void wf_cond_hdr_build_cold(
                                 in_wrap = false;
                             }
                             depth += 1u;
+                            if (depth > max_depth)
+                            {
+                                max_depth = depth;
+                            }
                         }
                         else if ((kw_len == 4u && memcmp(kw, "else", 4u) == 0) ||
                                  (kw_len == 4u && memcmp(kw, "elif", 4u) == 0))
@@ -12256,6 +12316,7 @@ static void wf_cond_hdr_build_cold(
                     memset(ch, 0, sizeof(*ch));
                     ch->item_count = (uint16_t)item_count;
                     ch->cond_count = (uint16_t)cond_count;
+                    ch->max_if_depth = (uint8_t)(max_depth < 255 ? max_depth : 255);
                     for (uint32_t i = 0u; i < item_count; i += 1u)
                     {
                         ch->items[i] = (WfCondItem){
@@ -12349,7 +12410,8 @@ static bool wf_cond_hdr_try_cold(
         }
     }
     const uint32_t cond = target != NULL ? target->cond_state : 0u;
-    const bool result = cond != 0u && cond <= BUSTER_WF_CH_MAX && wf_dm_ensure_cold(eng) != NULL;
+    const bool result = cond != 0u && cond <= BUSTER_WF_CH_MAX &&
+                        eng->pp_if_depth + (uint32_t)pool->conds[cond - 1u].max_if_depth <= 64 && wf_dm_ensure_cold(eng) != NULL;
     if (result)
     {
         const uint32_t cidx = cond - 1u;
@@ -13468,6 +13530,7 @@ struct WfDmLevel
     uint32_t i64_base;
     uint32_t f64_base;
     uint32_t path_off;
+    uint32_t if_base;         // pp_if_depth when this header was entered
 };
 
 enum WfDmStep
@@ -13541,92 +13604,97 @@ static uint32_t wf_dm_run_cond_cold(WfEngine* eng, const WfVfsEntry* ve, uint32_
     const char* const path = (const char*)(eng->src_arena + ve->path_off);
     const uint32_t cidx = dm->cond - 1u;
     WfCondHeader* const ch = &eng->hdr_pool->conds[cidx];
-    uint32_t step = WF_DM_SKIP;
-    if (!dm->cond_known)
+    uint32_t step = eng->pp_if_depth + (uint32_t)ch->max_if_depth <= 64 ? (uint32_t)WF_DM_SKIP : (uint32_t)WF_DM_STUCK;
+    if (step == WF_DM_SKIP)
     {
-        wf_dm_cond_read_cold(eng);
-    }
-    uint64_t run[4] = { 0u, 0u, 0u, 0u };
-    uint64_t any = 0u;
-    for (uint32_t w = 0u; w < 4u; w += 1u)
-    {
-        any |= dm->cond_need[w] & ~dm->cond_have[w];
-    }
-    if (any != 0u)
-    {
+        if (!dm->cond_known)
+        {
+            wf_dm_cond_read_cold(eng);
+        }
+        uint64_t run[4] = { 0u, 0u, 0u, 0u };
+        uint64_t any = 0u;
         for (uint32_t w = 0u; w < 4u; w += 1u)
         {
-            for (uint64_t m = dm->cond_need[w] & ~dm->cond_have[w]; m != 0u; m &= m - 1u)
+            any |= dm->cond_need[w] & ~dm->cond_have[w];
+        }
+        if (any != 0u)
+        {
+            for (uint32_t w = 0u; w < 4u; w += 1u)
             {
-                const uint32_t item = ch->guards[(w << 6) + (uint32_t)__builtin_ctzll(m)].item_slot;
-                run[item >> 6] |= UINT64_C(1) << (item & 63u);
+                for (uint64_t m = dm->cond_need[w] & ~dm->cond_have[w]; m != 0u; m &= m - 1u)
+                {
+                    const uint32_t item = ch->guards[(w << 6) + (uint32_t)__builtin_ctzll(m)].item_slot;
+                    run[item >> 6] |= UINT64_C(1) << (item & 63u);
+                }
             }
         }
-    }
-    const WfHdrVariant* const vars = eng->hdr_pool->vars;
-    bool all = any != 0u || !dm->cond_quiet;
-    for (uint32_t w = 0u; w < 4u; w += 1u)
-    {
-        // An unconditional item with conditions of its own may have something to do.
-        for (uint64_t m = all ? 0u : dm->cond_open[w]; m != 0u; m &= m - 1u)
+        const WfHdrVariant* const vars = eng->hdr_pool->vars;
+        bool all = any != 0u || !dm->cond_quiet;
+        for (uint32_t w = 0u; w < 4u; w += 1u)
         {
-            const uint32_t i = (w << 6) + (uint32_t)__builtin_ctzll(m);
-            const uint32_t last = ch->item_var[i];
-            const WfHdrVariant* v = last != 0u ? &vars[last - 1u] : NULL;
-            if (v == NULL || !wf_hdr_fits(eng, v, ve->dir_idx, path) || !wf_dm_holds(eng, v, 0u))
-            {
-                v = wf_hdr_try_match_cold(eng, wf_hdr_part_dev(cidx), (uint64_t)i + 1u, ve->dir_idx, path);
-                ch->item_var[i] = v != NULL ? (uint16_t)(v - vars + 1) : 0u;
-            }
-            all = all || v == NULL || v->count.tok != 0u || v->count.mac != 0u;
-        }
-    }
-    if (all)
-    {
-        uint32_t fill = *io_fill;
-        for (uint32_t w = 0u; w < 4u && step == WF_DM_SKIP; w += 1u)
-        {
-            uint64_t m = run[w] | ch->span_mask[w];
-            while (m != 0u && step == WF_DM_SKIP)
+            // An unconditional item with conditions of its own may have something to do.
+            for (uint64_t m = all ? 0u : dm->cond_open[w]; m != 0u; m &= m - 1u)
             {
                 const uint32_t i = (w << 6) + (uint32_t)__builtin_ctzll(m);
                 const uint32_t last = ch->item_var[i];
                 const WfHdrVariant* v = last != 0u ? &vars[last - 1u] : NULL;
-                if (BUSTER_UNLIKELY(v == NULL || !wf_hdr_fits(eng, v, ve->dir_idx, path) || !wf_dm_holds(eng, v, 0u)))
+                if (v == NULL || !wf_hdr_fits(eng, v, ve->dir_idx, path) || !wf_dm_holds(eng, v, 0u))
                 {
                     v = wf_hdr_try_match_cold(eng, wf_hdr_part_dev(cidx), (uint64_t)i + 1u, ve->dir_idx, path);
                     ch->item_var[i] = v != NULL ? (uint16_t)(v - vars + 1) : 0u;
                 }
-                if (BUSTER_LIKELY(v != NULL))
+                all = all || v == NULL || v->count.tok != 0u || v->count.mac != 0u;
+            }
+        }
+        if (all)
+        {
+            uint32_t fill = *io_fill;
+            for (uint32_t w = 0u; w < 4u && step == WF_DM_SKIP; w += 1u)
+            {
+                uint64_t m = run[w] | ch->span_mask[w];
+                while (m != 0u && step == WF_DM_SKIP)
                 {
-                    uint32_t i64_base = UINT32_MAX;
-                    uint32_t f64_base = UINT32_MAX;
-                    fill = wf_dm_take_seg(eng, v, 0u, fill, open, &i64_base, &f64_base);
-                    m &= m - 1u;
-                }
-                else
-                {
-                    step = WF_DM_PART;
-                    dm->cond_left[w] = m;
-                    for (uint32_t r = 0u; r < 4u; r += 1u)
+                    const uint32_t i = (w << 6) + (uint32_t)__builtin_ctzll(m);
+                    const uint32_t last = ch->item_var[i];
+                    const WfHdrVariant* v = last != 0u ? &vars[last - 1u] : NULL;
+                    if (BUSTER_UNLIKELY(v == NULL || !wf_hdr_fits(eng, v, ve->dir_idx, path) || !wf_dm_holds(eng, v, 0u)))
                     {
-                        dm->cond_left[r] = r < w ? 0u : (r == w ? m : run[r] | ch->span_mask[r]);
+                        v = wf_hdr_try_match_cold(eng, wf_hdr_part_dev(cidx), (uint64_t)i + 1u, ve->dir_idx, path);
+                        ch->item_var[i] = v != NULL ? (uint16_t)(v - vars + 1) : 0u;
+                    }
+                    if (BUSTER_LIKELY(v != NULL))
+                    {
+                        uint32_t i64_base = UINT32_MAX;
+                        uint32_t f64_base = UINT32_MAX;
+                        fill = wf_dm_take_seg(eng, v, 0u, fill, open, &i64_base, &f64_base);
+                        m &= m - 1u;
+                    }
+                    else
+                    {
+                        step = WF_DM_PART;
+                        dm->cond_left[w] = m;
+                        for (uint32_t r = 0u; r < 4u; r += 1u)
+                        {
+                            dm->cond_left[r] = r < w ? 0u : (r == w ? m : run[r] | ch->span_mask[r]);
+                        }
                     }
                 }
             }
+            dm->cond_quiet = step == WF_DM_SKIP;
+            *io_fill = fill;
         }
-        dm->cond_quiet = step == WF_DM_SKIP;
-        *io_fill = fill;
     }
     return step;
 }
 
 // What to do at an include point of a header at path_off. ENTER gives the recording and its header's entry.
-static inline uint32_t wf_dm_step(WfEngine* eng, const WfHdrIncPoint* ip, uint32_t path_off, uint32_t* out_vidx, const WfHdrVariant** out_v, uint32_t* open, uint32_t* io_fill)
+static inline uint32_t wf_dm_step(WfEngine* eng, const WfHdrIncPoint* ip, uint32_t path_off, uint32_t* out_vidx,
+                                  const WfHdrVariant** out_v, uint32_t* out_if_peak, uint32_t* open, uint32_t* io_fill)
 {
     WfDemand* const dm = eng->dm;
     WfHdrReplayPool* const pool = eng->hdr_pool;
     uint32_t step = WF_DM_STUCK;
+    *out_if_peak = 0;
     if (ip->cached_vidx_plus1 != 0u && ip->vfs_inc_hash == eng->vfs_inc_hash && (ip->cached_is_angled != 0u || ip->parent_path_off == path_off))
     {
         const uint32_t vidx = (uint32_t)ip->cached_vidx_plus1 - 1u;
@@ -13670,12 +13738,16 @@ static inline uint32_t wf_dm_step(WfEngine* eng, const WfHdrIncPoint* ip, uint32
                     wf_dm_cond_follow_cold(eng, cond - 1u);
                 }
                 step = dm->cond == cond ? wf_dm_run_cond_cold(eng, ve, open, io_fill) : (uint32_t)WF_DM_STUCK;
+                if (step == WF_DM_SKIP)
+                {
+                    *out_if_peak = pool->conds[cond - 1u].max_if_depth;
+                }
             }
             else
             {
                 // The recording that held last, then the others.
                 const WfHdrVariant* v = h->last != 0u ? &pool->vars[h->last - 1u] : NULL;
-                bool holds = v != NULL && wf_dm_holds(eng, v, 0u);
+                bool holds = v != NULL && eng->pp_if_depth + (uint32_t)v->if_peak <= 64 && wf_dm_holds(eng, v, 0u);
                 for (uint32_t n = holds ? 0u : slot->head_var; n != 0u && !holds; n = v->next_var)
                 {
                     v = &pool->vars[n - 1u];
@@ -13685,6 +13757,7 @@ static inline uint32_t wf_dm_step(WfEngine* eng, const WfHdrIncPoint* ip, uint32
                 {
                     h->last = (uint16_t)(v - pool->vars + 1);
                     *out_v = v;
+                    *out_if_peak = v->if_peak;
                     step = WF_DM_ENTER;
                 }
             }
@@ -13726,7 +13799,7 @@ static uint32_t wf_dm_hand_over_cold(WfEngine* eng, const WfDmLevel* st, uint32_
             nf->virt_file_len = ce->path_len;
             const WfIncFrame* const previous = &eng->inc_stack[eng->inc_depth - 1u];
             nf->include_level = previous->include_level + previous->marker_depth + 1u;
-            nf->if_depth_base = eng->pp_if_depth;
+            nf->if_depth_base = l->if_base;
             nf->hdr_idx = -1;
             // A level that waits for its include point's header goes on with the segment after it, and so does the last one
             // when a conditional header is cut short.
@@ -13736,11 +13809,19 @@ static uint32_t wf_dm_hand_over_cold(WfEngine* eng, const WfDmLevel* st, uint32_
                 .var_plus1 = (uint32_t)(l->v - eng->hdr_pool->vars) + 1u,
                 .next_ip = waits ? l->next + 1u : l->next,
                 .hdr_idx = hidx,
-                .if_base = eng->pp_if_depth,
+                .if_base = l->if_base,
                 .i64_base = l->i64_base,
                 .f64_base = l->f64_base,
                 .seg_done = !waits && seg_done,
             };
+            if (waits)
+            {
+                const WfHdrIncPoint* const wip = &eng->hdr_pool->ips[l->v->ip_start + l->next];
+                if (wip->rel_if_depth > 0u && l->if_base + wip->rel_if_depth <= 64)
+                {
+                    memcpy(eng->pp_if_stack + l->if_base, wip->if_snap, wip->rel_if_depth);
+                }
+            }
         }
     }
     if (step == WF_DM_PART && !eng->failed)
@@ -13768,6 +13849,10 @@ static uint32_t wf_dm_hand_over_cold(WfEngine* eng, const WfDmLevel* st, uint32_
         eng->cond_active_cidx = (uint8_t)(eng->dm->cond - 1u);
         eng->cond_active_inc_depth = (uint8_t)d;
     }
+    else if (!eng->failed)
+    {
+        eng->pp_if_depth = st[n - 1u].if_base;
+    }
     eng->cur_src_start = 0u;
     eng->cur_src_end = 0u;
     eng->cur_cr_end = BUSTER_WF_CR_DONE;
@@ -13782,6 +13867,8 @@ static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t 
 {
     WfDmLevel st[BUSTER_WF_MAX_INC_DEPTH];
     const uint32_t room = BUSTER_WF_MAX_INC_DEPTH - 3u > eng->inc_depth ? BUSTER_WF_MAX_INC_DEPTH - 3u - eng->inc_depth : 1u;
+    const uint32_t entry_if_depth = eng->pp_if_depth;
+    uint32_t max_if_depth = entry_if_depth + (uint32_t)v0->if_peak;
     uint32_t n = 1u;
     bool seg_done = false; // the last level has taken its segment next
     bool more = true;
@@ -13789,7 +13876,7 @@ static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t 
     eng->dm->stat_walks += 1u;
     eng->dm->walking = eng->inc_depth == 0u;
     eng->dm->walk_n = 0u;
-    st[0] = (WfDmLevel){ .v = v0, .root = v0, .i64_base = UINT32_MAX, .f64_base = UINT32_MAX, .path_off = path_off };
+    st[0] = (WfDmLevel){ .v = v0, .root = v0, .i64_base = UINT32_MAX, .f64_base = UINT32_MAX, .path_off = path_off, .if_base = entry_if_depth };
     while (more && !eng->failed)
     {
         WfDmLevel* const l = &st[n - 1u];
@@ -13804,19 +13891,39 @@ static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t 
             n -= 1u;
             back = n != 0u;
             more = back;
+            eng->pp_if_depth = back ? st[n - 1u].if_base : entry_if_depth;
         }
         else
         {
+            const WfHdrIncPoint* const ip = &eng->hdr_pool->ips[l->v->ip_start + l->next];
+            const uint32_t child_if = l->if_base + ip->rel_if_depth;
             uint32_t vidx = 0u;
+            uint32_t step_if_peak = 0;
             const WfHdrVariant* child = NULL;
-            uint32_t step = n < room ? wf_dm_step(eng, &eng->hdr_pool->ips[l->v->ip_start + l->next], l->path_off, &vidx, &child, &open, &fill) : (uint32_t)WF_DM_STUCK;
+            uint32_t step = WF_DM_STUCK;
+            if (n < room && child_if <= 64)
+            {
+                eng->pp_if_depth = child_if;
+                step = wf_dm_step(eng, ip, l->path_off, &vidx, &child, &step_if_peak, &open, &fill);
+            }
             if (step == WF_DM_SKIP)
             {
+                const uint32_t peak = child_if + step_if_peak;
+                if (peak > max_if_depth)
+                {
+                    max_if_depth = peak;
+                }
+                eng->pp_if_depth = l->if_base;
                 back = true;
             }
             else if (step == WF_DM_ENTER)
             {
-                st[n] = (WfDmLevel){ .v = child, .root = child, .i64_base = UINT32_MAX, .f64_base = UINT32_MAX, .path_off = eng->vfs_entries[vidx].path_off };
+                const uint32_t peak = child_if + step_if_peak;
+                if (peak > max_if_depth)
+                {
+                    max_if_depth = peak;
+                }
+                st[n] = (WfDmLevel){ .v = child, .root = child, .i64_base = UINT32_MAX, .f64_base = UINT32_MAX, .path_off = eng->vfs_entries[vidx].path_off, .if_base = child_if };
                 n += 1u;
                 seg_done = false;
             }
@@ -13839,6 +13946,11 @@ static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t 
                 const WfHdrVariant* const tail = vi >= 0 ? wf_hdr_try_match_cold(eng, wf_hdr_part_dev(p->root->dev), wf_hdr_tail_ino(p->root->ino, ip->next - eng->vfs_entries[vi].src_start), p->root->dir_idx, (const char*)(eng->src_arena + p->path_off)) : NULL;
                 if (tail != NULL)
                 {
+                    const uint32_t peak = p->if_base + (uint32_t)tail->if_peak;
+                    if (peak > max_if_depth)
+                    {
+                        max_if_depth = peak;
+                    }
                     p->v = tail;
                     p->next = 0u;
                     p->i64_base = UINT32_MAX;
@@ -13855,7 +13967,9 @@ static uint32_t wf_dm_walk_cold(WfEngine* eng, const WfHdrVariant* v0, uint32_t 
     eng->dm->walking = false;
     if (eng->dm->building != 0u && eng->inc_depth == 0u && !eng->failed)
     {
-        eng->dm->edges[eng->dm->building - 1u].saw_float = eng->tile->saw_float;
+        WfDmEdge* const be = &eng->dm->edges[eng->dm->building - 1u];
+        be->saw_float = eng->tile->saw_float;
+        be->if_peak = (uint8_t)(max_if_depth - entry_if_depth);
         wf_dm_edge_keep_cold(eng);
     }
     return fill;
