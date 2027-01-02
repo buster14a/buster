@@ -634,6 +634,7 @@ static const WayRule ways[] = {
     { "hosts.yml v3: ", WAY_STEP, { "Other hosts / Linux x86-64 AVX2" }, NULL, NULL },
     { "prepare-hosted-tools.yml ", WAY_STEP, { "prepare-hosted-tools / prepare" }, NULL, NULL },
     { "build.yml ", WAY_CONDITION, { NULL }, NULL, BUSTER_RECEIPT_BUILD },
+    { "ftlc.yml ", WAY_CONDITION, { NULL }, NULL, "it runs beside the queue's run in one of its own, and isn't required" },
 };
 
 typedef struct Way Way;
