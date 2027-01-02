@@ -60,6 +60,74 @@ timed-out child preserves completed observations while `search` ignores any unte
   optimizing `-O2 --opt-verify` engines in process with `BUSTER_WF_FUZZ_OPT_PROBE=1` verifying optimized emission and
   byte-identical warm resets.
 
+## Shared scalar arguments and results (#5715, first part of G2)
+
+The opt-in `abi-v1` cases use the same numbers in all three tools. Case 19, for example, passes a
+`signed char` read through a pointer. [The tables](../../src/tests/compiler/gen_model.h) give each type
+its spelling, width, signedness, default promotion, ABI comparison and positions in the frozen tables.
+The form selects the operand. The place selects which side of a call supplies it.
+
+| Cases | Operand | Place |
+| --- | --- | --- |
+| 1–14 | Object | Argument |
+| 15–28 | Pointer read | Argument |
+| 29–42 | Object | Return value |
+| 43–56 | Pointer read | Return value |
+
+Within each group the order is `int`, `long`, `unsigned`, `unsigned long`, signed and unsigned `char`,
+signed and unsigned `short`, `_Bool`, `float`, `double`, signed and unsigned `__int128`, `long double`.
+The cycle repeats every 56 cases. The case number and optional seed vary the value in `wf_gen` and
+how the call is made and read in `wf_calls`. Neither run uses a numbered `--known` list.
+
+Build the [standalone tools](wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638)
+and the drivers for the selected profile as in the hosted search job. On the vector host, run one cycle
+and replay case 19 with its tokens from seed 5715.
+
+```sh
+modes=src/samples/compiler/search/modes.tsv
+build/wf_gen run --mode abi-v1 --cases 1..56 --seed 5715 --modes "$modes" --profile vector/base/plain --level O0
+build/wf_gen run --mode abi-v1 --cases 1..56 --seed 5715 --modes "$modes" --profile vector/base/plain --level O2
+build/wf_calls run --config base --mode abi-v1 --cases 1..56 --seed 5715 --modes "$modes" --profile vector/base/plain
+build/wf_gen replay abi-v1:41 --modes "$modes" --profile vector/base/plain --level O0
+build/wf_calls replay base:01000061021 --modes "$modes" --profile vector/base/plain
+```
+
+`wf_gen` puts type, form and place first on its new `abi-v1:` tape and uses the wide value generator,
+predictor, judge and shrinker. Both references must agree with the prediction for every case.
+`wf_calls` starts an ordinary signature tape with one argument or one result. The base configuration
+checks all 16 caller–callee pairings per signature, 896 in one cycle. Its `base:` tokens replay
+on G1 too.
+
+`wf_sema --unit abi-v1 N` isolates the same source and destination type in the existing `convert` cell.
+The other side is still built by clang from `convert.c`. Compare the four answers for each case.
+
+```sh
+(
+    set -e
+    clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/sema.c -o build/wf_sema
+    sema=src/samples/compiler/sema
+    clang -std=gnu17 -w -c "$sema/convert.c" -o build/convert.o
+    for n in $(seq 1 56); do
+        build/wf_sema --unit abi-v1 "$n" > build/abi.c
+        for driver in clang gcc build/vector/buster-cc build/vector/buster-opt; do
+            level=-O0
+            if test "$driver" = build/vector/buster-opt; then level=-O2; fi
+            "$driver" "$level" -std=gnu17 -w -I"$sema" -c build/abi.c -o build/abi.o
+            clang -no-pie build/abi.o build/convert.o -latomic -o build/abi
+            build/abi > "build/abi.${driver##*/}"
+            cmp build/abi.clang "build/abi.${driver##*/}"
+        done
+    done
+)
+```
+
+The original modes keep their choice order. The generator self-tests fingerprint the tokens and
+generated lines of all 12,000 programs and 2,700 signatures from G1 (`886c9a140`), including the
+calls' observers. The semantic matrices retain their digest and frozen answers. The shared header
+participates in `version_hash`. The hourly search and queue still select the original modes. This
+slice checks which programs are drawn and the values they produce. A comparison of defect detection needs a later
+[cohort](../coverage-model.md#comparing-two-versions).
+
 ## Fixtures and planted-fault proof
 
 ```sh

@@ -1012,9 +1012,10 @@ static bool test_plan_version_hash(const char* binary, const char* modes, const 
         ok = expect(loaded_known && strcmp(known_plan.modes_hash, base_plan.modes_hash) == 0, "modifying known.tsv leaves modes_hash unchanged") && ok;
 
         // Modifying a frozen generator source under --version-root changes version_hash.
-        static const char* const vfiles[7] = {
+        static const char* const vfiles[] = {
             "src/buster/tools/ci/search.c",
             "src/tests/compiler/search.h",
+            "src/tests/compiler/gen_model.h",
             "src/tests/compiler/gen.c",
             "src/tests/compiler/calls.c",
             "src/tests/compiler/tokfuzz.c",
@@ -1022,7 +1023,7 @@ static bool test_plan_version_hash(const char* binary, const char* modes, const 
             "src/tests/compiler/fuzz.c",
         };
         bool copied_vroot = copy_file(known, known_copy);
-        for (uint32_t i = 0; copied_vroot && i < 7; i += 1)
+        for (uint32_t i = 0; copied_vroot && i < sizeof(vfiles) / sizeof(vfiles[0]); i += 1)
         {
             char src_real[POLICY_MAX_PATH];
             char dst_file[POLICY_MAX_PATH];
@@ -1041,16 +1042,25 @@ static bool test_plan_version_hash(const char* binary, const char* modes, const 
                 copied_vroot = copied_vroot && copy_file(src_real, dst_file);
             }
         }
-        char gen_copy[POLICY_MAX_PATH];
-        copied_vroot = copied_vroot && join_path(gen_copy, sizeof(gen_copy), vroot_dir, "src/tests/compiler/gen.c") &&
-                       append_file(gen_copy, "\n// fixture version bump\n");
         spec.version_root = vroot_dir;
         spec.tsv_path = tsv_src;
-        status = -1;
-        ran = copied_vroot && run_plan(&spec, &status);
-        PolicyPlan src_plan = { 0 };
-        const bool loaded_src = ran && status == 0 && load_plan(tsv_src, &src_plan);
-        ok = expect(loaded_src && strcmp(src_plan.version_hash, base_plan.version_hash) != 0, "modifying generator source changes version_hash") && ok;
+        PolicyPlan copied_plan = { 0 };
+        const bool same = copied_vroot && run_plan(&spec, &status) && status == 0 && load_plan(tsv_src, &copied_plan) &&
+                          strcmp(copied_plan.version_hash, base_plan.version_hash) == 0 && strcmp(copied_plan.modes_hash, base_plan.modes_hash) == 0;
+        ok = expect(same, "copying the version inputs preserves both hashes") && ok;
+        // Change just one input at a time. An edit to the table alone can change a generated program.
+        for (uint32_t i = 0; i < sizeof(vfiles) / sizeof(vfiles[0]); i += 1)
+        {
+            char original[POLICY_MAX_PATH];
+            char copy[POLICY_MAX_PATH];
+            const bool ready = copied_vroot && resolve_repo_file(original, sizeof(original), vfiles[i]) &&
+                               join_path(copy, sizeof(copy), vroot_dir, vfiles[i]) && append_file(copy, "\n// fixture version bump\n");
+            PolicyPlan src_plan = { 0 };
+            const bool changed = ready && run_plan(&spec, &status) && status == 0 && load_plan(tsv_src, &src_plan) &&
+                                 strcmp(src_plan.version_hash, base_plan.version_hash) != 0 && strcmp(src_plan.modes_hash, base_plan.modes_hash) == 0;
+            const bool restored_source = ready && copy_file(original, copy);
+            ok = expect(changed && restored_source, vfiles[i]) && ok;
+        }
     }
     return ok;
 }
