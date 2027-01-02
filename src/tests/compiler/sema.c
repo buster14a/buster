@@ -11,6 +11,7 @@
 //   wf_sema --unit MATRIX ROW PLACE [OTHER_ROW]                                            prints a cell's unit
 //   wf_sema --unit abi-v1 NUMBER                                                           one shared conversion
 //   wf_sema --unit scope-v1 NUMBER                                                         one shared binding trace
+//   wf_sema --unit pp-v1 NUMBER                                                            one shared preprocessing trace
 //   wf_sema --self-test CLANG                                                              planted faults must be found
 //
 // A cell's answer is a text: `refused` (exit 1, a message, no object), the value of the unit's `s` (a number, bytes, or an
@@ -1825,16 +1826,38 @@ static bool sema_scope_unit(uint32_t number, char* unit, uint32_t cap)
     return ok;
 }
 
+static bool sema_pp_unit(uint32_t number, char* unit, uint32_t cap)
+{
+    uint8_t draws[GEN_PP_DRAWS] = { 0 };
+    (void)gen_pp_prefix(draws, number);
+    GenPpCase row;
+    bool ok = gen_pp_case(&row, draws);
+    if (ok)
+    {
+        const char* const type = gen_abi_types[gen_scope_types[draws[GEN_PP_TYPE]]].spelling;
+        const char* const start = row.slot == 0 ? "static unsigned long give(void) { " :
+                                                  "static void take(unsigned long v) { printf(\"%lu\\n\", v); }\nint main(void) { ";
+        const char* const end = row.slot == 0 ? "return trace; }\nint main(void) { printf(\"%lu\\n\", give()); " : "take(trace); ";
+        const int n = snprintf(unit, cap, "int printf(const char *, ...);\n%s%s"
+                               "_Static_assert(_Generic((T)0, %s: 1, default: 0), \"pp type\"); %sreturn 0; }\n",
+                               start, row.text, type, end);
+        ok = n > 0 && (uint32_t)n < cap;
+    }
+    return ok;
+}
+
 static int sema_print_unit(int argc, char** argv)
 {
     static char unit[BUSTER_SEMA_UNIT_BYTES];
     bool ok = false;
-    if (argc == 2 && (strcmp(argv[0], "abi-v1") == 0 || strcmp(argv[0], "scope-v1") == 0))
+    if (argc == 2 && (strcmp(argv[0], "abi-v1") == 0 || strcmp(argv[0], "scope-v1") == 0 || strcmp(argv[0], "pp-v1") == 0))
     {
         char* end = NULL;
         const unsigned long number = strtoul(argv[1], &end, 10);
         ok = argv[1][0] >= '0' && argv[1][0] <= '9' && *end == '\0' && number <= UINT32_MAX;
-        ok = ok && (strcmp(argv[0], "abi-v1") == 0 ? sema_abi_unit((uint32_t)number, unit, sizeof(unit)) : sema_scope_unit((uint32_t)number, unit, sizeof(unit)));
+        ok = ok && (strcmp(argv[0], "abi-v1") == 0 ? sema_abi_unit((uint32_t)number, unit, sizeof(unit)) :
+                    strcmp(argv[0], "scope-v1") == 0 ? sema_scope_unit((uint32_t)number, unit, sizeof(unit)) :
+                                                       sema_pp_unit((uint32_t)number, unit, sizeof(unit)));
     }
     else if (argc >= 3)
     {
@@ -1920,11 +1943,67 @@ static bool sema_test_scopes(const char* clang, const char* dir)
     };
     char unit[BUSTER_SEMA_UNIT_BYTES];
     bool ok = !sema_scope_unit(1, unit, 16);
+    uint64_t hash = UINT64_C(0xcbf29ce484222325);
+    for (uint32_t n = 1; ok && n <= GEN_SCOPE_CASES; n += 1)
+    {
+        ok = sema_scope_unit(n, unit, sizeof(unit));
+        if (ok)
+        {
+            hash = gen_replay_digest(hash, unit);
+        }
+    }
+    ok = ok && hash == UINT64_C(0x66b7bfd7ac6bc5ad);
     for (uint32_t i = 0; ok && i < BUSTER_SEMA_COUNT(checks); i += 1)
     {
         ok = sema_scope_unit(checks[i].number, unit, sizeof(unit)) && sema_answers(clang, clang, dir, unit, true, NULL, checks[i].trace);
     }
-    return sema_expect(ok, "scope-v1 binding traces and bounded unit");
+    return sema_expect(ok, "scope-v1 units at dc328c55f, binding traces and bounded unit");
+}
+
+static bool sema_replace_once(char* dst, size_t cap, const char* src, const char* find, const char* replace)
+{
+    const char* const hit = strstr(src, find);
+    const size_t prefix = hit != NULL ? (size_t)(hit - src) : 0;
+    const size_t rlen = strlen(replace);
+    const size_t tail = hit != NULL ? strlen(hit + strlen(find)) : 0;
+    const bool ok = hit != NULL && prefix + rlen + tail + 1 <= cap;
+    if (ok)
+    {
+        memcpy(dst, src, prefix);
+        memcpy(dst + prefix, replace, rlen);
+        memcpy(dst + prefix + rlen, hit + strlen(find), tail + 1);
+    }
+    return ok;
+}
+
+static bool sema_test_pp(const char* clang, const char* dir)
+{
+    static const uint32_t cases[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 17, 22, 30, 145, 296, 576 };
+    char unit[BUSTER_SEMA_UNIT_BYTES];
+    char mutated[BUSTER_SEMA_UNIT_BYTES];
+    char want[32];
+    char wrong[32];
+    bool ok = !sema_pp_unit(1, unit, 16);
+    for (uint32_t i = 0; ok && i < BUSTER_SEMA_COUNT(cases); i += 1)
+    {
+        uint8_t draws[GEN_PP_DRAWS] = { 0 };
+        (void)gen_pp_prefix(draws, cases[i]);
+        snprintf(want, sizeof(want), "%u", gen_pp_expected(draws[GEN_PP_RULE], 1));
+        ok = sema_pp_unit(cases[i], unit, sizeof(unit)) && sema_answers(clang, clang, dir, unit, true, NULL, want);
+    }
+    if (ok)
+    {
+        // Planted expansion errors across rescanning, token pasting and stringification.
+        ok = sema_pp_unit(1, unit, sizeof(unit)) && sema_replace_once(mutated, sizeof(mutated), unit, "PP_H(PP_H(", "PP_H((") &&
+             sema_answers(clang, clang, dir, mutated, true, NULL, "5") && sema_outcome("9", "5") == BUSTER_SEMA_WRONG_VALUE;
+        ok = ok && sema_pp_unit(4, unit, sizeof(unit)) && sema_replace_once(mutated, sizeof(mutated), unit, "PP_CAT(v_, PP_RAW)", "PP_CAT(v_, PP_EXP)") &&
+             sema_answers(clang, clang, dir, mutated, true, NULL, "707") && sema_outcome("307", "707") == BUSTER_SEMA_WRONG_VALUE;
+        snprintf(want, sizeof(want), "%u", gen_pp_expected(7, 1));
+        snprintf(wrong, sizeof(wrong), "%u", gen_pp_hash("leftright|a b", 3));
+        ok = ok && sema_pp_unit(8, unit, sizeof(unit)) && sema_replace_once(mutated, sizeof(mutated), unit, "/**/", "") &&
+             sema_answers(clang, clang, dir, mutated, true, NULL, wrong) && sema_outcome(want, wrong) == BUSTER_SEMA_WRONG_VALUE;
+    }
+    return sema_expect(ok, "pp-v1 expansion traces, planted errors and bounded unit");
 }
 
 static bool sema_test_judge(void)
@@ -2077,6 +2156,7 @@ static int sema_self_test(const char* clang)
     bool ok = sema_expect(mkdtemp(dir) != NULL, "a scratch directory");
     ok = sema_test_abi() && ok;
     ok = ok && sema_test_scopes(clang, dir);
+    ok = ok && sema_test_pp(clang, dir);
     ok = sema_test_judge() && ok;
     ok = sema_test_files() && ok;
     ok = sema_test_wait() && ok;
@@ -2172,7 +2252,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        fprintf(stderr, "usage: wf_sema --check DRIVER EXPECTED PICKS KNOWN CLANG | --list DRIVER EXPECTED PICKS KNOWN|- CLANG | --refresh CLANG GCC EXPECTED PICKS | --unit MATRIX ROW PLACE [OTHER_ROW] | --unit abi-v1|scope-v1 NUMBER | --self-test CLANG  [--jobs N] [-- DRIVER_ARGUMENT...]\n");
+        fprintf(stderr, "usage: wf_sema --check DRIVER EXPECTED PICKS KNOWN CLANG | --list DRIVER EXPECTED PICKS KNOWN|- CLANG | --refresh CLANG GCC EXPECTED PICKS | --unit MATRIX ROW PLACE [OTHER_ROW] | --unit abi-v1|scope-v1|pp-v1 NUMBER | --self-test CLANG  [--jobs N] [-- DRIVER_ARGUMENT...]\n");
     }
     return result;
 }
