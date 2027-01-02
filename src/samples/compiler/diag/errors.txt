@@ -231,6 +231,36 @@ clz_of_vector|a vector converts only to and from a vector or an integer of its s
 bswap_of_void|a void expression cannot be used as a value||void g(void); unsigned f(void) { return __builtin_bswap32(g()); }
 popcount_of_two|too many arguments to function call||int f(int a) { return __builtin_popcount(a, a); }
 popcount_of_none|too few arguments to function call||int f(int a) { return a + __builtin_popcount(); }
+clrsb_of_none|too few arguments to function call||int f(void) { return __builtin_clrsb(); }
+clrsbl_of_two|too many arguments to function call||int f(long a) { return __builtin_clrsbl(a, 1); }
+clrsbll_of_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; } s; int f(void) { return __builtin_clrsbll(s); }
+clrsb_of_void|a void expression cannot be used as a value||void g(void); int f(void) { return __builtin_clrsb(g()); }
+clrsb_of_vector|a vector converts only to and from a vector or an integer of its size||typedef int V4 __attribute__((vector_size(16))); int f(V4 v) { return __builtin_clrsb(v); }
+clrsb_of_vector4|a vector converts only to and from a vector or an integer of its size||typedef short V4 __attribute__((vector_size(4))); int f(V4 v) { return __builtin_clrsb(v); }
+clrsbl_of_vector8|a vector converts only to and from a vector or an integer of its size||typedef int V8 __attribute__((vector_size(8))); int f(V8 v) { return __builtin_clrsbl(v); }
+clrsbll_of_vector8|a vector converts only to and from a vector or an integer of its size||typedef int V8 __attribute__((vector_size(8))); int f(V8 v) { return __builtin_clrsbll(v); }
+clrsb_of_const_vector4|a vector converts only to and from a vector or an integer of its size||typedef short V4 __attribute__((vector_size(4))); int f(const V4 v) { return __builtin_clrsb(v); }
+clrsbll_of_atomic_vector8|a vector converts only to and from a vector or an integer of its size||typedef int V8 __attribute__((vector_size(8))); int f(_Atomic V8 v) { return __builtin_clrsbll(v); }
+clrsbl_of_vector4|a vector converts only to and from a vector or an integer of its size||typedef short V4 __attribute__((vector_size(4))); int f(V4 v) { return __builtin_clrsbl(v); }
+clrsbll_of_vector16|a vector converts only to and from a vector or an integer of its size||typedef int V16 __attribute__((vector_size(16))); int f(V16 v) { return __builtin_clrsbll(v); }
+clrsb_of_vector4_in_sizeof|a vector converts only to and from a vector or an integer of its size||typedef short V4 __attribute__((vector_size(4))); int f(V4 v) { return sizeof(__builtin_clrsb(v)); }
+clrsbl_of_vector8_in_typeof|a vector converts only to and from a vector or an integer of its size||typedef int V8 __attribute__((vector_size(8))); int f(V8 v) { __typeof__(__builtin_clrsbl(v)) x = 1; return x; }
+clrsbll_of_vector8_in_generic|a vector converts only to and from a vector or an integer of its size||typedef int V8 __attribute__((vector_size(8))); int f(V8 v) { return _Generic(__builtin_clrsbll(v), int: 1, default: 0); }
+clrsbl_of_vector16_in_sizeof|a vector converts only to and from a vector or an integer of its size||typedef int V16 __attribute__((vector_size(16))); int f(V16 v) { return sizeof(__builtin_clrsbl(v)); }
+clrsb_init_vector4|a vector converts only to and from a vector or an integer of its size||typedef short V4 __attribute__((vector_size(4))); int g = __builtin_clrsb((V4){ 1, 2 });
+clrsbl_init_vector8|a vector converts only to and from a vector or an integer of its size||typedef int V8 __attribute__((vector_size(8))); int g = __builtin_clrsbl((V8){ 1, 2 });
+clrsbll_init_vector8|a vector converts only to and from a vector or an integer of its size||typedef int V8 __attribute__((vector_size(8))); int g = __builtin_clrsbll((V8){ 1, 2 });
+clrsb_init_vector4_cast|a vector converts only to and from a vector or an integer of its size||typedef short V4 __attribute__((vector_size(4))); int g = __builtin_clrsb((V4)0x00010002);
+clrsbl_init_vector16|a vector converts only to and from a vector or an integer of its size||typedef int V16 __attribute__((vector_size(16))); int g = __builtin_clrsbl((V16){ 1, 2, 3, 4 });
+clrsbll_init_vector8_dead|a vector converts only to and from a vector or an integer of its size||typedef int V8 __attribute__((vector_size(8))); int g = 1 ? 0 : __builtin_clrsbll((V8){ 1, 2 });
+clrsb_without_call|unknown builtin '__builtin_clrsb'||void f(void) { (void)__builtin_clrsb; }
+clrsb_of_none_in_sizeof|too few arguments to function call||int f(void) { return sizeof(__builtin_clrsb()); }
+clrsbll_of_two_in_sizeof|too many arguments to function call||int f(long long a) { return sizeof(__builtin_clrsbll(a, a)); }
+struct_in_sizeof_clrsb|a struct or union value cannot be converted to a scalar type||struct S { int a; } s; int f(void) { return sizeof(__builtin_clrsb(s)); }
+undeclared_in_sizeof_clrsbl|use of undeclared identifier 'nowhere'||int f(void) { return sizeof(__builtin_clrsbl(nowhere)); }
+clrsb_init_none|too few arguments to function call||int g = __builtin_clrsb();
+clrsbl_init_two|too many arguments to function call||int g = __builtin_clrsbl(1L, 2L);
+clrsbll_init_nonconst|initializer element is not a compile-time constant||int x; int g = __builtin_clrsbll(x);
 ctz_of_two|too many arguments to function call||int f(int a) { return __builtin_ctz(a, a); }
 rotate_of_one|too few arguments to function call||unsigned f(unsigned a) { return __builtin_rotateleft32(a); }
 expect_of_one|too few arguments to function call||long f(int a) { return __builtin_expect(a); }

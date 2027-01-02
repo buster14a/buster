@@ -609,6 +609,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "char_const_crlf", true },
     { "char_residual", true },
     { "cl_elide", true },
+    { "clrsb", true },
     { "compact_encode", true },
     { "compound_wide", false },
     { "cond", false },
@@ -1505,7 +1506,6 @@ static const WfVlRow wf_vl_wrapped_str[] = {
 static const WfVlRow wf_vl_builtins[] = {
     { "int f(int x) { char *p = __builtin_alloca(x); return p != 0; }", "'__builtin_alloca'", false },
     { "int f(int x) { int r; return __builtin_sadd_overflow(x, 1, &r); }", "'__builtin_sadd_overflow'", false },
-    { "int f(long x) { return __builtin_clrsbl(x); }", "'__builtin_clrsbl'", false },
     { "int f(double x) { return __builtin_isfinite(x); }", "'__builtin_isfinite'", false },
     { "int f(const char* s) { return __builtin_strlenx(s); }", "'__builtin_strlenx'", false },
     { "int f(int x) { return __builtin_expect_with_probability(x, 1, 0.5); }", "'__builtin_expect_with_probability'", false },

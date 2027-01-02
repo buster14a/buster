@@ -10297,6 +10297,41 @@ static WfB1Val wf_b1_emit_ffs(WfB1FnCtx* fc, uint32_t x, bool is64)
     return res;
 }
 
+// Leading redundant sign bits of X, 32 or 64 wide: (x ^ (x >>s (W-1))) shifted left by 1 with bit 0 set
+// is always nonzero (1 for 0 and -1), so bsr is defined for every input without relying on lzcnt.
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_b1_emit_clrsb(WfB1FnCtx* fc, uint32_t x, bool is64)
+{
+    WfB1Val res = wf_b1_v_none();
+    if (wf_b1_ok(fc))
+    {
+        const WfOptSsaBuilder* const ssa = fc->ssa;
+        const uint32_t bits_m1 = is64 ? 63u : 31u;
+        if (wf_b1_is_iconst(ssa, x))
+        {
+            const uint64_t raw = ssa->draft_aux[x].imm_u64;
+            const int64_t sx = is64 ? (int64_t)raw : (int64_t)(int32_t)raw;
+            const uint64_t ux = (uint64_t)sx;
+            const uint64_t mag = sx < 0 ? ~ux : ux;
+            const uint64_t nz = is64 ? (mag << 1) | 1u : ((mag << 1) | 1u) & UINT32_MAX;
+            const int64_t folded = (int64_t)(bits_m1 ^ (63u - (uint32_t)__builtin_clzll(nz)));
+            res = wf_b1_make_imm_i(folded, wf_ty_scalar(2u, false));
+        }
+        else
+        {
+            const uint8_t ty = is64 ? WF_IR_TY_I64 : WF_IR_TY_I32;
+            const uint32_t shift_m1 = wf_b1_emit_iconst(fc, ty, bits_m1);
+            const uint32_t one = wf_b1_emit_iconst(fc, ty, 1u);
+            const uint32_t sign = wf_b1_emit_op2(fc, WF_IR_OP_ASHR, ty, x, shift_m1);
+            const uint32_t flipped = wf_b1_emit_op2(fc, WF_IR_OP_XOR, ty, x, sign);
+            const uint32_t nonzero = wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, wf_b1_emit_op2(fc, WF_IR_OP_SHL, ty, flipped, one), one);
+            const uint32_t pos = wf_b1_emit_x86(fc, WF_X86_BSR, nonzero, BUSTER_WF_IR_VAL_NONE);
+            res = wf_b1_int_of(fc, wf_b1_emit_op2(fc, WF_IR_OP_XOR, ty, pos, shift_m1), is64);
+        }
+    }
+    return res;
+}
+
 // The high half of the 256-bit sign/zero extension of a 128-bit bit pattern. Each signed type uses its own sign,
 // not the usual arithmetic conversions: checked arithmetic operates on the mathematical values.
 BUSTER_WF_COLD

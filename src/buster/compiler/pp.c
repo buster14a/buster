@@ -15652,6 +15652,8 @@ static int64_t wf_pp_eval_has_query_resolved_cold(WfEngine* eng, uint32_t qid, c
                           strcmp(s, "__builtin_clz") == 0 || strcmp(s, "__builtin_clzll") == 0 ||
                           strcmp(s, "__builtin_ctz") == 0 || strcmp(s, "__builtin_ctzll") == 0 ||
                           strcmp(s, "__builtin_clzl") == 0 || strcmp(s, "__builtin_ctzl") == 0 ||
+                          strcmp(s, "__builtin_clrsb") == 0 || strcmp(s, "__builtin_clrsbl") == 0 ||
+                          strcmp(s, "__builtin_clrsbll") == 0 ||
                           strcmp(s, "__builtin_ffs") == 0 || strcmp(s, "__builtin_ffsl") == 0 ||
                           strcmp(s, "__builtin_ffsll") == 0 || strcmp(s, "__builtin_parity") == 0 ||
                           strcmp(s, "__builtin_parityl") == 0 || strcmp(s, "__builtin_parityll") == 0 ||
