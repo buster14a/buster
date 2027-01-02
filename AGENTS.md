@@ -371,11 +371,11 @@ index](docs/commands/README.md#detailed-sections).
 
 - `./build.sh, build-work`, `wf_bench --build-times` (against the base's) — [guide](docs/commands/build.md).
 - `check-call-graph, test-call-graph` — `call_graph.c` — [guide](docs/commands/call-graph.md).
-- `correctness.tests, costs, nightly observe, nightly-incident, queue-conflicts, queue-facts, queue-plan, campaign, search, /bench` — `src/buster/tools/ci/` —
+- `correctness.tests, costs, nightly observe, nightly-incident, queue-conflicts, queue-facts, queue-plan, campaign, search, /bench` — `tools/ci/` —
   [guide](docs/commands/ci.md).
-- `dco status, audit, compose` — `src/buster/tools/ci/dco.c` — [guide](docs/commands/dco.md).
-- `fetch-suite`, `gcc-torture` — `src/buster/tools/ci/` — [fetch](docs/commands/fetch-suite.md), [torture](docs/commands/gcc-torture.md).
-- `check-linked` (whether an output of it is right), `sandbox` — `src/buster/tools/ci/` —
+- `dco status, audit, compose` — `tools/ci/dco.c` — [guide](docs/commands/dco.md).
+- `fetch-suite, gcc-torture, bend-exec` — `tools/ci/` — [fetch](docs/commands/fetch-suite.md), [torture](docs/commands/gcc-torture.md), [bend](docs/commands/bend-exec.md).
+- `check-linked` (whether an output of it is right), `sandbox` — `tools/ci/` —
   [guide](docs/commands/check-linked.md).
 - `single_return list, check` (one return per function) — `src/buster/tools/ci/single_return.c` —
   [guide](docs/commands/ci.md).

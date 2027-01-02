@@ -1,0 +1,248 @@
+name: Bend pinned C execution (opt-in)
+
+# Optional hosted execution comparison of Bend's pinned C workloads across Clang, buster-cc and buster-opt (#7183).
+# It is never part of the required contract: run it from the Actions UI on a branch, or add the `bend-exec` label to a
+# pull request. It runs only on GitHub-hosted runners and never uses the 9700X. Hand-written C and Bend-generated C run
+# in separate steps with separate verified TSV tables, recording fallbacks, unsupported extensions, refusals, timeouts,
+# wrong outputs, execution failures and unrun cases separately.
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Manifest workload suite (lexer by default, or all 17 Bend runtime workloads)
+        type: choice
+        default: lexer
+        options:
+          - lexer
+          - all
+      group:
+        description: C input group to run (hand-written and generated always run in separate steps)
+        type: choice
+        default: both
+        options:
+          - both
+          - handwritten
+          - generated
+      handwritten_mode:
+        description: Enforcement mode for hand-written C (auto uses strict for lexer and report for all)
+        type: choice
+        default: auto
+        options:
+          - auto
+          - strict
+          - report
+      generated_mode:
+        description: Enforcement mode for generated C (report enforces Clang strictly and records Buster #7179 status)
+        type: choice
+        default: report
+        options:
+          - report
+          - strict
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: buster-bend-exec-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bend:
+    name: Bend pinned C execution (hosted)
+    if: >-
+      github.repository_id == '1421805693' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' && github.event.label.name == 'bend-exec'))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      BUSTER_HOSTED_LLVM_LIBRARIES: '0'
+      BUSTER_HOST_ARCH: v3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the triggering commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Restore verified hosted release inputs
+        uses: ./.github/actions/hosted-tools
+        with:
+          artifact-name: ''
+          wavefront-inputs: ''
+
+      - name: Install official Clang 23.1.4 and test tools
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
+          "$RUNNER_TEMP/setup-hosted"
+
+      - name: Check the harness's checksum, failure, fallback and refusal fixtures
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/bend-exec.c -o "$RUNNER_TEMP/bend-exec"
+          "$RUNNER_TEMP/bend-exec" --self-test 2>&1 | tee "$RUNNER_TEMP/bend-exec-selftest.log"
+
+      - name: Build the pinned Wavefront drivers
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
+          test "${#host_flags[@]}" -gt 0
+          for pair in 'buster-cc:src/buster/app/cc.c' 'buster-opt:src/buster/app/opt.c'; do
+              driver=${pair%%:*}
+              source=${pair#*:}
+              read -r -a compile_flags < <(sed -n "s/^$driver compile //p" src/buster/app/drivers.flags)
+              read -r -a link_flags < <(sed -n "s/^$driver link //p" src/buster/app/drivers.flags)
+              test "${#compile_flags[@]}" -gt 0
+              test "${#link_flags[@]}" -gt 0
+              clang -fno-stack-protector "${host_flags[@]}" "${compile_flags[@]}" -Isrc -c "$source" -o "$RUNNER_TEMP/$driver.o"
+              clang "$RUNNER_TEMP/$driver.o" -o "$RUNNER_TEMP/$driver" "${link_flags[@]}"
+          done
+
+      - name: Restore the pinned Bend git mirror
+        id: bend-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/bend-cache
+          key: bend-6dda2093ab084e21529e1906b3d0e55b8b5ebe50
+
+      - name: Fetch and verify the pinned Bend checkout
+        id: fetch
+        env:
+          BUSTER_CI_CACHE: ${{ runner.temp }}/bend-cache
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/bend-exec" fetch \
+            --manifest src/buster/tools/ci/bend-exec.tsv \
+            --dest "$RUNNER_TEMP/bend-checkout" \
+            --cache "$RUNNER_TEMP/bend-cache"
+          "$RUNNER_TEMP/bend-exec" verify-checkout \
+            --manifest src/buster/tools/ci/bend-exec.tsv \
+            --bend-dir "$RUNNER_TEMP/bend-checkout" \
+            --require-git
+          test -f "$RUNNER_TEMP/bend-checkout/PIN"
+          cp "$RUNNER_TEMP/bend-checkout/LICENSE" "$RUNNER_TEMP/BEND-LICENSE"
+
+      - name: Keep the pinned Bend git mirror
+        if: steps.bend-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/bend-cache
+          key: bend-6dda2093ab084e21529e1906b3d0e55b8b5ebe50
+
+      - name: Run the pinned Bend hand-written C workloads with Clang and both drivers
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.group != 'generated' }}
+        env:
+          BEND_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.suite || 'lexer' }}
+          BEND_HW_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.handwritten_mode || 'auto' }}
+        run: |
+          set -euo pipefail
+          mode="$BEND_HW_MODE"
+          if [ "$mode" = "auto" ]; then
+              if [ "$BEND_SUITE" = "lexer" ]; then
+                  mode=strict
+              else
+                  mode=report
+              fi
+          fi
+          "$RUNNER_TEMP/bend-exec" run \
+            --manifest src/buster/tools/ci/bend-exec.tsv \
+            --bend-dir "$RUNNER_TEMP/bend-checkout" \
+            --output "$RUNNER_TEMP/bend-handwritten.tsv" \
+            --summary "$RUNNER_TEMP/bend-handwritten-summary.md" \
+            --work "$RUNNER_TEMP/bend-work-handwritten" \
+            --suite "$BEND_SUITE" --group handwritten --mode "$mode" --require-pin \
+            --linker "$(command -v clang)" \
+            --reference "clang=$(command -v clang)" \
+            --compiler-arg "clang=-O3" \
+            --compiler-arg "clang=-fno-pie" \
+            --compiler-fp-off "clang=-ffp-contract=off" \
+            --compiler-path "clang=clang-O3" \
+            --driver "buster-cc=$RUNNER_TEMP/buster-cc" \
+            --compiler-path "buster-cc=wavefront-O0" \
+            --driver "buster-opt=$RUNNER_TEMP/buster-opt" \
+            --compiler-arg "buster-opt=-O2" \
+            --compiler-fp-off "buster-opt=-ffp-contract=off" \
+            --compiler-path "buster-opt=wavefront-O2" \
+            --compiler-opt-verify "buster-opt" \
+            --compiler-opt-report "buster-opt"
+          "$RUNNER_TEMP/bend-exec" verify "$RUNNER_TEMP/bend-handwritten.tsv" \
+            --manifest src/buster/tools/ci/bend-exec.tsv \
+            --bend-dir "$RUNNER_TEMP/bend-checkout" \
+            --suite "$BEND_SUITE" --group handwritten --require-pin \
+            --reference clang --driver buster-cc --driver buster-opt
+
+      - name: Run the pinned Bend generated C workloads with Clang and both drivers
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.group != 'handwritten') }}
+        env:
+          BEND_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.suite || 'lexer' }}
+          BEND_GEN_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.generated_mode || 'report' }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/bend-exec" run \
+            --manifest src/buster/tools/ci/bend-exec.tsv \
+            --bend-dir "$RUNNER_TEMP/bend-checkout" \
+            --output "$RUNNER_TEMP/bend-generated.tsv" \
+            --summary "$RUNNER_TEMP/bend-generated-summary.md" \
+            --work "$RUNNER_TEMP/bend-work-generated" \
+            --suite "$BEND_SUITE" --group generated --mode "$BEND_GEN_MODE" --require-pin \
+            --generator auto --linker "$(command -v clang)" \
+            --reference "clang=$(command -v clang)" \
+            --compiler-arg "clang=-O3" \
+            --compiler-arg "clang=-fno-pie" \
+            --compiler-fp-off "clang=-ffp-contract=off" \
+            --compiler-path "clang=clang-O3" \
+            --driver "buster-cc=$RUNNER_TEMP/buster-cc" \
+            --compiler-path "buster-cc=wavefront-O0" \
+            --driver "buster-opt=$RUNNER_TEMP/buster-opt" \
+            --compiler-arg "buster-opt=-O2" \
+            --compiler-fp-off "buster-opt=-ffp-contract=off" \
+            --compiler-path "buster-opt=wavefront-O2" \
+            --compiler-opt-verify "buster-opt" \
+            --compiler-opt-report "buster-opt"
+          "$RUNNER_TEMP/bend-exec" verify "$RUNNER_TEMP/bend-generated.tsv" \
+            --manifest src/buster/tools/ci/bend-exec.tsv \
+            --bend-dir "$RUNNER_TEMP/bend-checkout" \
+            --suite "$BEND_SUITE" --group generated --require-pin \
+            --reference clang --driver buster-cc --driver buster-opt
+
+      - name: Publish the Bend execution summary
+        if: always()
+        run: |
+          wrote=0
+          for f in "$RUNNER_TEMP/bend-handwritten-summary.md" "$RUNNER_TEMP/bend-generated-summary.md"; do
+              if [ -f "$f" ]; then
+                  cat "$f" >> "$GITHUB_STEP_SUMMARY"
+                  wrote=1
+              fi
+          done
+          if [ "$wrote" -eq 0 ]; then
+              printf 'The Bend pinned C execution run did not produce a summary.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Keep the Bend execution tables, summaries, self-test log and notices
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bend-exec-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/bend-handwritten.tsv
+            ${{ runner.temp }}/bend-handwritten-summary.md
+            ${{ runner.temp }}/bend-generated.tsv
+            ${{ runner.temp }}/bend-generated-summary.md
+            ${{ runner.temp }}/bend-exec-selftest.log
+            ${{ runner.temp }}/BEND-LICENSE
+            LICENSE
+            THIRD_PARTY_NOTICES.md
+            LICENSES/
+          if-no-files-found: warn
+          retention-days: 14

@@ -81,6 +81,24 @@ references, verifies the result table, and uploads the summary and TSV. The
 [gcc-torture guide](gcc-torture.md) has the pin, commands, directives, patch
 actions and result columns.
 
+## Opt-in Bend pinned C execution
+
+`.github/workflows/bend-exec.yml` is an optional GitHub-hosted Ubuntu 26.04 job
+for [Bend](https://github.com/bendlang/bend)'s pinned C workloads
+([#7183](https://github.com/buster14a/buster/issues/7183)). It runs only on
+`workflow_dispatch` or when the `bend-exec` label is added to a pull request;
+it has no push, schedule or merge-queue trigger and is not in the required
+aggregate or `correctness.tests`. It restores the pinned hosted tools, runs
+`src/buster/tools/ci/bend-exec.c`'s self-test, builds `buster-cc` and
+`buster-opt` for the AVX2 (`v3`) host, fetches and verifies the pinned external
+Bend checkout (`6dda2093ab084e21529e1906b3d0e55b8b5ebe50`), runs the
+hand-written C and Bend-generated C groups in separate steps against Clang and
+both Wavefront drivers (starting with the lexer by default, with `all`
+available for the full 17-program group), verifies both TSV tables, and uploads
+the tables, summaries, self-test log and license notices. The
+[bend-exec guide](bend-exec.md) has the manifest, classification rules and
+commands.
+
 ## The merge queue
 
 `9700x.yml` runs on `merge_group` (`checks_requested`, main, no path filter),
