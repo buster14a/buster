@@ -1199,6 +1199,12 @@ test('workflow dependency outcomes preserve manual replays, dry runs, PR fixture
     assert.match(wrangler, /crons = \["25 \* \* \* \*"\]/);
     assert.match(wrangler, /workers_dev = false/);
     assert.doesNotMatch(wrangler, /PRIVATE_KEY\s*=/);
+    const compatMatch = wrangler.match(/^compatibility_date\s*=\s*"(\d{4}-\d{2}-\d{2})"/m);
+    assert.ok(compatMatch, 'wrangler.toml must declare compatibility_date');
+    assert.ok(
+        compatMatch[1] >= '2026-12-22' || /compatibility_flags\s*=\s*\[[^\]]*"fetch_redirect_error"/.test(wrangler),
+        'wrangler.toml must enable fetch redirect: "error" support (compatibility_date >= 2026-12-22 or fetch_redirect_error)',
+    );
 
     const defaults = { budget: '1800', guaranteed: '2', spare: '6', seed: '', dry_run: false };
     const mainRepo = { repository_id: '1421805693', ref: 'refs/heads/main', actor: 'davidgmbb' };
