@@ -5151,11 +5151,10 @@ static void wf_read_attr_ex_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit
                 p = wf_find_rparen_depth(tile->kind, pdepths, inner_s, limit, pd);
                 if (k == WF_TOK_KW_ATTRIBUTE && inner_s < p && kinds[inner_s] == WF_TOK_LPAREN)
                 {
-                    // `__attribute__((item, item(args), ...))`: one pass over the inner list, as cheap a token as
-                    // before #5572. An identifier wf_attr_kind knows, at the list's own paren depth, names an item;
-                    // only it looks for the end of its arguments.
+                    // Depth includes the token itself. In `__attribute__((item(args), ...))` the inner '(',
+                    // the item name and the ')' after args have the same depth, even when args is empty.
                     const uint32_t* const datas = tile->data;
-                    const uint8_t item_pd = pdepths[inner_s + 1u];
+                    const uint8_t item_pd = pdepths[inner_s];
                     for (uint32_t q = inner_s + 1u; q < p; q += 1u)
                     {
                         if (kinds[q] == WF_TOK_IDENT)
@@ -5187,6 +5186,12 @@ static void wf_read_attr_ex_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit
                                     wf_apply_attr_item_cold(eng, kind, name, len, args, args_end, out_align);
                                 }
                             }
+                        }
+                        else if (kinds[q] == WF_TOK_RPAREN && pdepths[q] == item_pd)
+                        {
+                            // Even an ignored attribute needs a comma before the next item.
+                            const uint32_t next = q + 1;
+                            wf_expect(eng, next < p && (kinds[next] == WF_TOK_COMMA || kinds[next] == WF_TOK_RPAREN), next);
                         }
 #if BUSTER_WF_OPT
                         else if (kinds[q] == WF_TOK_KW_CONST && pdepths[q] == item_pd)
