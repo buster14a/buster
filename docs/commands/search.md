@@ -607,27 +607,49 @@ G1 search defaults:
   identical version hashes; alternates `old-first` / `new-first` 50/50 within every snapshot and across
   snapshot indices; derives disjoint non-zero 24-bit seeds for `old` and `new`; and names separate
   `old` and `new` stores disjoint from `operational`.
-- **`compare-run`**: executes both versions sequentially on the same host with identical `--budget`,
-  separate output directories and separate corpus directories, verifies pinned `--expected-old-hash`
-  and `--expected-new-hash`, records child CPU time (`getrusage(RUSAGE_CHILDREN)`), and writes
-  `paired.tsv` and a `snapshot-row.tsv` row (`complete`, `partial` or `lost`).
-- **`compare`**: evaluates a prospective cohort (`--manifest`, `--snapshots`, `--defects`) into a
-  machine-readable TSV (`--out-tsv`) and Markdown four-way report (`--out-md`). Enforces
-  `reported_utc >= freeze_utc` (rejecting pre-freeze defects), equal budgets on complete snapshots,
-  mid-cohort version-drift invalidation (`comparison_valid=0`, `invalid_version_drift`), exclusion of
-  `lost`/`partial` snapshots, domain (`compiler`/`linker`), budget stratum (`full`/`partial`),
-  inclusion (`all` vs `confirmed`-only sensitivity), and population (`stopped`/`introduced`/`older`)
-  separation, separate `unexposed`/`unjudged`/`late` counts, merged-alias deduplication, required
-  explanations for every `only_old` loss, exact 7-reason miss accounting, Wilson 95% intervals, and
-  Newcombe 1998 method 10 paired 95% confidence intervals (`gain` iff `ci_lo > 0`, `loss` iff
-  `ci_hi < 0`, `no_difference` otherwise; `extend_7d` when `exposed_judged < min_exposed`).
+- **`compare-run`**: executes one paired job (`--job N`) for both versions sequentially on the same
+  host with identical `--budget`, separate output directories and separate corpus directories. Always
+  verifies recomputed `version_hash` and `modes_hash` (never echoing unverified labels), passes
+  `--strict-tools` to both arms so missing tools fail loudly instead of silently dropping out, and
+  requires the complete registered workload (`gen,calls,tokfuzz,csmith,fuzz`, all host profiles,
+  uncapped `max_batches=0`, `batch_cases=0`) for scoring (`scoring_eligible=1`, `status=complete`).
+  Filtered or capped runs require `--allow-smoke`, remain visibly non-scoring (`scoring_eligible=0`,
+  `status=smoke`), and write only a per-job `paired.tsv` (never a snapshot row).
+- **`compare-aggregate`**: reconciles all planned job directories (`0..jobs_per_snapshot-1`) against
+  a `compare-plan` TSV and both arms' `old/run.tsv` + `new/run.tsv` into one checked 6-hour snapshot
+  row (`old_budget_sec = new_budget_sec = jobs_complete * per_version_budget_sec`, e.g. `10800` for
+  12 × 900 s). Verifies `cohort_id`, `revision`, `snapshot_id`, job IDs, seeds, alternating order
+  balance, recomputed hashes, arm parity and recomputed `scoring_eligible`; missing, duplicated,
+  half-run, mismatched or smoke-only jobs never produce a `complete` snapshot.
+- **`compare-checkpoint`**: blinded A8 extension checkpoint (`--manifest`, `--snapshots`,
+  `--defects`). Runs the full manifest, snapshot and defect validation and prints only exposure,
+  unexposed, unjudged and late counts plus the `empty` / `extend_7d` / `ready_to_score` decision
+  (never summing separate populations and withholding `both`, `only_old`, `only_new`, `neither`,
+  rates, intervals, miss reasons and losses).
+- **`compare`**: final comparative four-way evaluator (`--manifest`, `--snapshots`, `--defects`,
+  optional `--final-after-extension`). Refuses to unblind a valid underpowered cohort
+  (`0 < primary_exposed_judged < min_exposed`) unless `--final-after-extension` is explicitly passed
+  after the 7-day extension window; rejects snapshots outside `freeze_utc..snapshot_end_utc`,
+  pre-entry defects, inconsistent exposure counts, hits attributed to `lost`/`partial`/`smoke`
+  snapshots, `full_budget=1` claims with lost or intervening non-complete snapshots, `older`
+  exposures after `entry_end_utc` and `introduced` full-budget claims with fewer than 4 complete
+  snapshots; classifies `older`/`stopped` reports after `entry_end_utc` and `introduced` reports
+  after `detect_end_utc` as `late`; enforces mid-cohort version-drift invalidation
+  (`comparison_valid=0`, `invalid_version_drift`), domain/stratum/inclusion/population separation,
+  merged-alias deduplication, required explanations for every `only_old` loss, 7-reason miss
+  accounting, Wilson 95% intervals and Newcombe 1998 method 10 paired 95% confidence intervals
+  (`gain` iff `ci_lo > 0`, `loss` iff `ci_hi < 0`, `no_difference` otherwise).
 
 ```sh
 build/search version-hash --version v0
 build/search version-hash --version v1
 build/search compare-plan --cohort-id g2-2027-01-02 --revision HEAD --snapshot-index 0 --out-tsv build/cplan.tsv
-build/search compare-run --cohort-id g2-2027-01-02 --snapshot-id snap-00 --revision HEAD \
-  --old-seed 571501 --new-seed 571502 --budget 900 --order old-first --out-dir build/paired-00
+build/search compare-run --cohort-id g2-2027-01-02 --snapshot-id snap-00 --job 0 --revision HEAD \
+  --old-seed 571501 --new-seed 571502 --budget 900 --order old-first --out-dir build/snap-00/job-00
+build/search compare-aggregate --plan build/cplan.tsv --in-root build/snap-00 \
+  --snapshot-id snap-00 --timestamp-utc 1800021600 --out-row build/snap-00-row.tsv
+build/search compare-checkpoint --manifest manifest.tsv --snapshots snapshots.tsv --defects defects.tsv \
+  --out-tsv build/checkpoint.tsv --out-md build/checkpoint.md
 build/search compare --manifest manifest.tsv --snapshots snapshots.tsv --defects defects.tsv \
   --out-tsv build/fourway.tsv --out-md build/fourway.md
 ```
